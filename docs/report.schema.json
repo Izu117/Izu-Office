@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IMAO CLI and run report",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "status"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "status": {
+      "enum": [
+        "READY",
+        "AUDITED",
+        "BLOCKED",
+        "FAILED",
+        "COMPLETE"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "READ_ONLY",
+        "MOCK_ONLY"
+      ]
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "project": {
+      "enum": [
+        "auto-cotk",
+        "hoc-list",
+        "lora"
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^AC[1-9][0-9]*$"
+      }
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "DISCOVER",
+          "BASELINE",
+          "IMPACT ANALYSIS",
+          "PLAN",
+          "CONTRACT",
+          "APPROVAL GATE",
+          "IMPLEMENT",
+          "INDEPENDENT REVIEW",
+          "VERIFY",
+          "PROMOTION GATE",
+          "COMPLETE",
+          "ROLLBACK"
+        ]
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "events"
+        ]
+      },
+      "then": {
+        "required": [
+          "mode",
+          "task_id",
+          "project",
+          "evidence",
+          "unresolved",
+          "implementation_grant",
+          "promotion_grant",
+          "review"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "COMPLETE"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "events"
+        ],
+        "properties": {
+          "mode": {
+            "const": "MOCK_ONLY"
+          },
+          "implementation_grant": {
+            "const": true
+          },
+          "promotion_grant": {
+            "const": true
+          }
+        }
+      }
+    }
+  ]
+}
