@@ -12,7 +12,8 @@ Use Python 3.12 and Git. There are no third-party Python dependencies.
 - Run the tests with `python -B -m unittest discover -s tests -v`.
 - Run historical IMAO scenarios with `python -B pilot.py`. This writes only mock receipts under local `runs/`.
 
-The SQLite scheduler is exposed as a Python API. The three-room integration test
-runs three mock children after acquiring three independent leases and checks
-their terminal receipts. See [architecture](docs/architecture.md),
-[security](docs/security.md) and [provenance](docs/migration/imao.md).
+The trusted local mock controller uses the SQLite scheduler through enrolled
+room grants. The integration tests cover three concurrent rooms, exploit
+replays and Windows process-tree cleanup. See [architecture](docs/architecture.md),
+[security](docs/security.md), [Phase 2.6 verification](docs/phase26-verification.md)
+and [provenance](docs/migration/imao.md).
