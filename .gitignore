@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+*.key
+*.pem
+*.pfx
+*.sqlite*
+*.db*
+runs/
+.phase2-checks/
+*.log
