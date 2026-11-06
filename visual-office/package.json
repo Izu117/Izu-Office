@@ -1,0 +1,13 @@
+{
+  "name": "izu-office-visual",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 4173 --strictPort",
+    "build": "vite build",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": { "pixi.js": "8.16.0" },
+  "devDependencies": { "vite": "7.3.1" }
+}

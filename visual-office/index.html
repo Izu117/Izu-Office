@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#10131e">
+    <link rel="icon" href="data:,">
+    <title>Izu Office · Văn phòng mô phỏng</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <svg class="logo" width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M18 5 31 12.5 18 20 5 12.5Z" fill="#e9cc96"/>
+          <path d="M5 17.5 18 25 31 17.5M5 23 18 30.5 31 23" fill="none" stroke="#e9cc96" stroke-width="2.3" stroke-linejoin="round"/>
+        </svg>
+        <div><strong>IZU OFFICE</strong><small>PERSONAL WORKSPACE</small></div>
+      </div>
+      <div class="local"><span></span> Cục bộ <b>DEMO</b></div>
+    </header>
+    <main>
+      <div class="page-heading">
+        <div>
+          <div class="eyebrow"><span></span> WORKSPACE / 01</div>
+          <h1>Văn phòng Izu<span>.</span></h1>
+          <p>Ba dự án, một không gian làm việc. Chọn một khu hoặc một nhân vật để xem nhiệm vụ.</p>
+        </div>
+        <div class="floor-number" aria-hidden="true"><b>01</b><span>TẦNG<br>LÀM VIỆC</span></div>
+      </div>
+
+      <div class="workspace">
+        <section class="stage" aria-label="Sàn văn phòng">
+          <nav id="room-tabs" class="room-tabs" aria-label="Chọn khu"></nav>
+          <div class="viewport">
+            <div id="office-canvas"></div>
+            <div class="scene-caption"><span></span><b id="scene-label">TỔNG QUAN</b></div>
+            <div class="zoom" aria-label="Điều khiển camera">
+              <button id="zoom-in" type="button" aria-label="Phóng to" title="Phóng to">+</button>
+              <button id="zoom-out" type="button" aria-label="Thu nhỏ" title="Thu nhỏ">−</button>
+              <button id="fit" type="button" aria-label="Xem toàn cảnh" title="Xem toàn cảnh">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+            <p id="scene-message" role="status">Đang nạp sàn văn phòng…</p>
+            <div class="canvas-tip">Kéo để di chuyển <span>·</span> Cuộn để thu phóng</div>
+          </div>
+          <div class="stage-footer">
+            <span><i class="status-dot" data-state="idle"></i>Sẵn sàng</span>
+            <span><i class="status-dot" data-state="walking"></i>Đang đi</span>
+            <span><i class="status-dot" data-state="working"></i>Đang làm</span>
+            <span><i class="status-dot" data-state="reviewing"></i>Review</span>
+          </div>
+        </section>
+
+        <aside class="inspector" aria-label="Nhiệm vụ và agent">
+          <div class="panel-head"><span class="eyebrow">BẢNG ĐIỀU PHỐI</span><span class="mini-badge">DỮ LIỆU MẪU</span></div>
+          <section class="agent-detail" aria-labelledby="agent-name">
+            <div class="agent-identity">
+              <span id="agent-monogram" aria-hidden="true"></span>
+              <div><h2 id="agent-name"></h2><p id="agent-role"></p></div>
+            </div>
+            <div class="detail-meta">
+              <span id="agent-status" aria-live="polite"></span>
+              <span id="agent-room"></span>
+            </div>
+            <div class="task">
+              <div class="eyebrow">NHIỆM VỤ HIỆN TẠI</div>
+              <h3 id="task-title"></h3>
+              <p id="task-detail"></p>
+            </div>
+            <div class="demo-control">
+              <div class="eyebrow">ĐỔI TRẠNG THÁI DEMO</div>
+              <div id="state-actions" class="state-actions" aria-label="Đổi trạng thái agent"></div>
+            </div>
+          </section>
+          <section class="roster" aria-labelledby="roster-heading">
+            <div class="roster-header">
+              <h3 id="roster-heading">Agent trên sàn</h3>
+              <span id="agent-count"></span>
+            </div>
+            <div id="agent-list" class="agent-list"></div>
+          </section>
+          <div class="offline-note"><span></span> Himoe chưa kết nối</div>
+        </aside>
+      </div>
+      <footer><span>IZU OFFICE <b>·</b> PHASE 3A</span><span>Mô phỏng cục bộ <b>·</b> 0 lượt gọi AI</span></footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
