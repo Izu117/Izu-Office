@@ -195,6 +195,8 @@ def parse_receipt(value):
                 or not row["task_id"] or not isinstance(row.get("status"), str) or not row["status"]):
             raise ValueError
         if row["schema_version"] == 1:
+            if row["status"] not in {"READY", "AUDITED", "BLOCKED", "FAILED", "COMPLETE"}:
+                raise ValueError
             return row
         if (not isinstance(row.get("project_id"), str) or not row["project_id"]
                 or row["status"] not in {"ACCEPTED", "FAILED", "CANCELLED"}
@@ -202,6 +204,17 @@ def parse_receipt(value):
             raise ValueError
         if row["schema_version"] == 2:
             if not {"digest", "gate", "audit_session"} <= row.keys():
+                raise ValueError
+            gate, digest, auditor = row["gate"], row["digest"], row["audit_session"]
+            if ((digest is not None and not _hex(digest))
+                    or (auditor is not None and (type(auditor) is not str or not auditor))
+                    or (gate is not None and (
+                        type(gate) is not dict or set(gate) != {"digest", "exit_code", "tests"}
+                        or not _hex(gate["digest"]) or not integer(gate["exit_code"], 0, 255)
+                        or not integer(gate["tests"], 0, 10000)))
+                    or (row["status"] == "ACCEPTED" and (
+                        not gate or digest != gate["digest"] or gate["exit_code"] or not gate["tests"]
+                        or not auditor))):
                 raise ValueError
             return row
         if (set(row) != {"schema_version", "mode", "task_id", "project_id", "status",

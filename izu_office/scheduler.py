@@ -315,8 +315,8 @@ class Scheduler:
 
     def execute(self, order, session=None, *, timeout=5, fault=None):
         grant = self._authorize(session, "execute", order.project_id, order.task_id)
-        if not isinstance(timeout, (int, float)) or not 0 < timeout <= 3600:
-            raise Blocked("Invalid mock timeout")
+        if type(timeout) not in (int, float) or not 0 < timeout <= 3600 or fault not in (None, "timeout", "crash"):
+            raise Blocked("Invalid mock execution parameters")
         with self._transaction() as db:
             row = self._live(db, grant, order)
             claimed = db.execute("""UPDATE attempts SET phase='ACTIVE', billing='UNKNOWN'
@@ -431,17 +431,19 @@ class Scheduler:
             return parse_receipt(self._get(db, project, task)["receipt"])
 
     def status(self, project, task, session=None):
-        grant = self._authorize(session, "read", project, task)
-        with self._transaction() as db:
-            self._bind(db, grant)
-            row = self._get(db, project, task)
-            return row["status"], row["attempt"]
+        return self._inspect(project, task, session, include_receipt=False)
 
     def receipt(self, project, task, session=None):
+        return self._inspect(project, task, session, include_receipt=True)
+
+    def _inspect(self, project, task, session, *, include_receipt):
         grant = self._authorize(session, "read", project, task)
         with self._transaction() as db:
             self._bind(db, grant)
             row = self._get(db, project, task)
+            status = row["status"], row["attempt"]
+            if not include_receipt and row["status"] != "ACCEPTED":
+                return status
             if row["receipt"] is None and row["status"] not in _TERMINAL:
                 return None
             try:
@@ -450,7 +452,7 @@ class Scheduler:
                     raise Blocked("Receipt does not match authoritative task state")
                 if row["audit"]:
                     self._evidence(row)
-                return receipt
+                return receipt if include_receipt else status
             except (Blocked, ValueError, TypeError, RecursionError) as exc:
                 reason = str(exc) if isinstance(exc, Blocked) else "Invalid stored evidence"
                 self._event(db, task, "RECEIPT_INVALID")

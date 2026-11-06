@@ -50,7 +50,7 @@ def _run(program, *, timeout, payload=b"", check_live=lambda: None, started=lamb
     try:
         child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, env=env, cwd=Path(sys.executable).parent,
-                                 creationflags=subprocess.CREATE_NO_WINDOW if job else 0)
+                                 close_fds=True, creationflags=subprocess.CREATE_NO_WINDOW if job else 0)
         if job:
             job.assign(child)
             assigned = True
