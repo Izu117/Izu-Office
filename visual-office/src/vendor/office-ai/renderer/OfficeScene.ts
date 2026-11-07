@@ -109,7 +109,7 @@ export class OfficeScene {
   }
 
   setDemoState(id: string, state: DemoState): void {
-    const agent = agents.find((item) => item.id === id);
+    const agent = agents.find((item) => item.id === id && item.room !== "pool");
     const sprite = this.sprites.get(id);
     if (!agent || !sprite) return;
 
@@ -388,7 +388,8 @@ export class OfficeScene {
     const sprite = new AgentSprite(record, this.agentSheets.get(agent.tier) ?? null);
     this.agentLayer.addChild(sprite);
     this.sprites.set(agent.id, sprite);
-    sprite.snapToGrid(agent.state === "idle" ? grid(agent.rest) : this.seat(agent), tileCenter);
+    sprite.snapToGrid(agent.state === "idle" && agent.room !== "pool" ? grid(agent.rest) : this.seat(agent), tileCenter);
     sprite.setState(poses[agent.state]);
+    if (agent.room === "pool") sprite.setDisconnected(agent.avatar === "sky" ? 0xa9ceff : 0xffffff);
   }
 }

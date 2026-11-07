@@ -79,6 +79,7 @@ h2 span { border-radius: 7px; padding: 2px 5px; font-size: 10px; background: #ed
 .portrait[data-tier="expert"] { background-image: url("/static/chibi/expert.png"); background-color: #fff0d1; }
 .portrait[data-tier="middle"] { background-image: url("/static/chibi/middle.png"); }
 .portrait[data-tier="junior"] { background-image: url("/static/chibi/junior.png"); background-color: #dcf7f1; }
+.portrait[data-worker-avatar="sky"] { filter: hue-rotate(30deg); }
 .portrait[data-tier="senior"] { background-image: url("/static/chibi/senior.png"); background-color: #f9e5f7; }
 .agent-copy { display: grid; line-height: 1.23; gap: 2px; min-width: 0; }
 .agent-copy strong { font-size: 13px; }

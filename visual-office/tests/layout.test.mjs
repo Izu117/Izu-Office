@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agents, rooms } from "../src/demo.ts";
+import { agents, createWorkers, deepSeekPool, rooms } from "../src/demo.ts";
 import { desks, floorTheme, grid, SIZE, walkableGrid } from "../src/layout.ts";
 import { DeskManager } from "../src/vendor/office-ai/renderer/DeskManager.ts";
 import { Pathfinder } from "../src/vendor/office-ai/renderer/Pathfinder.ts";
@@ -12,6 +12,27 @@ test("three distinct projects and a central coordinator have separate desks", ()
   assert.equal(agents.find(({ id }) => id === "claude").room, "hub");
   assert.equal(new Set(desks.map(({ position }) => JSON.stringify(position))).size, desks.length);
   assert.equal(new Set(rooms.map(({ focus }) => floorTheme(Math.floor(focus.col), Math.floor(focus.row)).tint)).size, 3);
+});
+
+test("the shared pool has unique reachable desks at every supported size", () => {
+  const staff = agents.filter((agent) => agent.room !== "pool");
+  assert.equal(agents.length - staff.length, deepSeekPool.count);
+  assert.equal(deepSeekPool.maxActive, 2);
+  for (const count of [1, 2, 4, 8]) {
+    const workers = createWorkers(count);
+    const desks = [...staff, ...workers].map((agent) => grid(agent.desk));
+    const paths = new Pathfinder(walkableGrid);
+    paths.setDeskPositions(desks);
+    assert.equal(workers.length, count);
+    assert.equal(new Set(desks.map(({ col, row }) => col + "," + row)).size, desks.length);
+    for (const worker of workers) {
+      assert.equal(worker.room, "pool");
+      const seat = { col: worker.desk[0], row: worker.desk[1] + 1 };
+      const rest = grid(worker.rest);
+      assert.deepEqual(paths.findPath(seat, rest).at(-1), rest, worker.id);
+      assert.deepEqual(paths.findPath(rest, seat).at(-1), seat, worker.id);
+    }
+  }
 });
 
 test("OfficeAI routes each demo agent between its own desk and rest position", () => {

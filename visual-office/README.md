@@ -79,3 +79,13 @@ Git root. Chọn **Gắn phiên** để kiểm lại và lưu ID trong task.
 `UNKNOWN` là chưa kiểm tra hoặc thiếu bằng chứng. Codex chỉ có bằng chứng
 dạng file trong bản này. Cả ba nhãn đều độc lập với nghiệm thu task.
 Bridge chỉ có trên Vite localhost và không nhận văn bản contract.
+
+## Nhóm DeepSeek dùng chung
+
+Chọn một worker trong sidebar để lưu hoặc bỏ phân công đọc và đối chiếu
+cho LoRA, Hốc List hoặc Auto. Phân công cục bộ chiếm một trong hai slot
+đồng thời. Trạng thái worker vẫn là **Chưa kết nối** và quy tắc riêng của
+từng repo vẫn áp dụng. Không có thao tác mở CLI từ bảng worker.
+
+Đổi `deepSeekPool.count` trong `src/demo.ts` thành 1, 2, 4 hoặc 8 để đổi
+số worker hiển thị. Giới hạn phân công `maxActive` là cấu hình riêng.

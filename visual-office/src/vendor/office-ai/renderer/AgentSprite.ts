@@ -159,6 +159,11 @@ export class AgentSprite extends Container {
     this.activityLabel.style.fill = ACTIVITY_INK[status] ?? 0x284a81;
   }
 
+  setDisconnected(tint: number): void {
+    this.body.tint = tint;
+    this.activityLabel.text = "Chưa kết nối";
+  }
+
   /**
    * Feed a multi-step path for walking.
    * Replaces any existing walk in progress.

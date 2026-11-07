@@ -26,7 +26,7 @@
     <aside class="rail team" aria-label="Đội ngũ">
       <div class="rail-heading">
         <div class="eyebrow">NHÂN SỰ</div>
-        <h2>Đội ngũ <span id="agent-count">06</span></h2>
+        <h2>Đội ngũ <span id="agent-count"></span></h2>
       </div>
       <div id="agent-list" class="rail-scroll agent-list"></div>
       <div class="rail-foot"><i data-state="idle"></i> Hoạt động mô phỏng</div>
@@ -108,10 +108,22 @@
               <div><h3 id="agent-name"></h3><p id="agent-role" class="muted"></p></div>
             </div>
             <div class="detail-meta"><span id="agent-status" class="source-badge"></span><span id="agent-room" class="muted"></span></div>
-            <div class="eyebrow">NHIỆM VỤ MÔ PHỎNG</div>
+            <div id="agent-task-label" class="eyebrow">NHIỆM VỤ MÔ PHỎNG</div>
             <h4 id="task-title"></h4>
             <p id="task-detail" class="muted"></p>
             <div id="state-actions" class="state-actions" aria-label="Đổi trạng thái mô phỏng"></div>
+            <form id="worker-form" class="progress-form" hidden>
+              <label for="worker-project">Dự án phân công</label>
+              <select id="worker-project" required></select>
+              <label for="worker-task">Nhiệm vụ đọc và đối chiếu</label>
+              <textarea id="worker-task" rows="3" maxlength="2000" required></textarea>
+              <div class="detail-meta">
+                <button class="secondary" type="submit">Lưu phân công</button>
+                <button id="worker-clear" class="secondary" type="button">Bỏ phân công</button>
+              </div>
+              <p id="worker-policy" class="muted"></p>
+              <p id="worker-feedback" class="muted" role="status"></p>
+            </form>
             <section id="legacy-notes" hidden><h4>Ghi chú Phase 3A</h4><ul></ul></section>
           </section>
         </section>

@@ -1,5 +1,6 @@
 import "./style.css";
-import { agents, rooms, stateNames, type DemoState } from "./demo";
+import { agents, deepSeekPool, rooms, stateNames, type DemoState } from "./demo";
+import { readAssignments, setAssignment } from "./worker-pool";
 import { bindSession, confirmHandoff, currentStatus, enqueue, progressLabels, readLegacyNotes, readQueue, updateTask,
   type LocalTask, type Progress } from "./task-queue";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
@@ -8,6 +9,12 @@ const element = <T extends HTMLElement = HTMLElement>(id: string) => document.ge
 const list = element("agent-list");
 const tabs = element("room-tabs");
 const actions = element("state-actions");
+const workerForm = element<HTMLFormElement>("worker-form");
+const workerProject = element<HTMLSelectElement>("worker-project");
+const workerTask = element<HTMLTextAreaElement>("worker-task");
+const workerFeedback = element("worker-feedback");
+const workerClear = element<HTMLButtonElement>("worker-clear");
+let workerAssignments: ReturnType<typeof readAssignments> = {};
 const composer = element<HTMLFormElement>("task-composer");
 const project = element<HTMLSelectElement>("task-project");
 const recipient = element<HTMLSelectElement>("task-recipient");
@@ -119,17 +126,46 @@ function setPanel(panel: "feed" | "detail"): void {
   element("tab-detail").setAttribute("aria-pressed", String(panel === "detail"));
 }
 
+function refreshAssignments(): void {
+  try { workerAssignments = readAssignments(); } catch { return; }
+  for (const row of list.querySelectorAll<HTMLButtonElement>('button[data-pool="true"]')) {
+    const assignment = workerAssignments[row.dataset.agent!];
+    row.querySelector("small")!.textContent = assignment ? roomName(assignment.project) : "Chưa phân công";
+  }
+}
+
+function showWorkerPolicy(): void {
+  element("worker-policy").textContent = workerProject.value === "hoc"
+    ? "Hốc List: chỉ đọc. Giữ giới hạn và quy trình phê duyệt riêng của repo. OpenCode Go chưa kết nối."
+    : "Chỉ đọc theo quy tắc dự án. OpenCode Go chưa kết nối.";
+}
+
 function selectAgent(id: string, showDetails = true): void {
   const agent = agents.find((item) => item.id === id);
   if (!agent) return;
   selectedAgent = id;
   scene.selectAgent(id);
   element("agent-portrait").dataset.tier = agent.tier;
+  element("agent-portrait").dataset.workerAvatar = agent.room === "pool" ? agent.avatar : "";
   element("agent-name").textContent = agent.name;
   element("agent-role").textContent = agent.role;
-  element("agent-room").textContent = roomName(agent.room);
-  element("task-title").textContent = agent.task;
+  const isWorker = agent.room === "pool";
+  const assignment = isWorker ? workerAssignments[id] : undefined;
+  element("agent-room").textContent = isWorker
+    ? assignment ? "Nhóm dùng chung · " + roomName(assignment.project) : "Nhóm dùng chung"
+    : roomName(agent.room);
+  element("agent-task-label").textContent = isWorker ? "PHÂN CÔNG CỤC BỘ" : "NHIỆM VỤ MÔ PHỎNG";
+  element("task-title").textContent = assignment?.task ?? agent.task;
   element("task-detail").textContent = agent.detail;
+  actions.hidden = isWorker;
+  workerForm.hidden = !isWorker;
+  if (isWorker) {
+    workerProject.value = assignment?.project ?? "";
+    workerTask.value = assignment?.task ?? "";
+    workerClear.disabled = !assignment;
+    workerFeedback.textContent = "";
+    showWorkerPolicy();
+  }
   const legacy = element("legacy-notes");
   const notes = legacy.querySelector("ul")!;
   notes.replaceChildren();
@@ -158,21 +194,24 @@ function selectAgent(id: string, showDetails = true): void {
 function updateState(id: string, state: DemoState): void {
   statuses.set(id, state);
   const row = Array.from(list.querySelectorAll("button")).find((button) => button.dataset.agent === id);
+  const disconnected = row?.dataset.pool === "true";
   if (row) {
-    row.dataset.state = state;
-    row.querySelector<HTMLElement>(".agent-state")!.textContent = stateNames[state];
+    row.dataset.state = disconnected ? "blocked" : state;
+    row.querySelector<HTMLElement>(".agent-state")!.textContent = disconnected ? "Chưa kết nối" : stateNames[state];
   }
   if (id !== selectedAgent) return;
   const badge = element("agent-status");
-  badge.textContent = stateNames[state] + " · Mô phỏng";
-  badge.dataset.state = state;
+  badge.textContent = disconnected ? "Chưa kết nối" : stateNames[state] + " · Mô phỏng";
+  badge.dataset.state = disconnected ? "blocked" : state;
   for (const button of actions.querySelectorAll("button")) {
     button.setAttribute("aria-pressed", String(button.dataset.state === state));
   }
 }
 
 function showRoster(): void {
-  for (const group of [{ id: "hub", name: "Điều phối", color: "#db9a39" }, ...rooms]) {
+  element("agent-count").textContent = String(agents.length).padStart(2, "0");
+  for (const group of [{ id: "hub", name: "Điều phối", color: "#db9a39" }, ...rooms,
+    { id: "pool", name: "DeepSeek dùng chung · tối đa " + deepSeekPool.maxActive, color: "#45988e" }]) {
     const title = document.createElement("h3");
     title.className = "team-group";
     title.style.setProperty("--zone", group.color);
@@ -182,14 +221,16 @@ function showRoster(): void {
       const row = document.createElement("button");
       row.type = "button";
       row.dataset.agent = agent.id;
-      row.dataset.state = statuses.get(agent.id);
+      const isWorker = agent.room === "pool";
+      row.dataset.pool = String(isWorker);
       row.innerHTML = '<i class="portrait" aria-hidden="true"></i><span class="agent-copy"><strong></strong><small></small><span class="agent-state"></span></span><span class="agent-queued" hidden></span>';
       row.querySelector<HTMLElement>(".portrait")!.dataset.tier = agent.tier;
+      if (isWorker) row.querySelector<HTMLElement>(".portrait")!.dataset.workerAvatar = agent.avatar;
       row.querySelector("strong")!.textContent = agent.name;
       row.querySelector("small")!.textContent = agent.role;
-      row.querySelector(".agent-state")!.textContent = stateNames[statuses.get(agent.id)!];
       row.addEventListener("click", () => selectAgent(agent.id));
       list.appendChild(row);
+      updateState(agent.id, agent.state);
     }
   }
 }
@@ -253,7 +294,7 @@ function showQueue(): void {
     feed.appendChild(empty);
   }
   heading("Hoạt động mô phỏng");
-  for (const agent of [agents[0], agents[1], agents[4]]) {
+  for (const agent of agents.filter((item) => ["claude", "sol-game", "gemini"].includes(item.id))) {
     const demo = document.createElement("div");
     demo.className = "feed-entry feed-demo";
     demo.dataset.state = agent.state;
@@ -434,7 +475,27 @@ function focus(id: string): void {
 
 async function start(): Promise<void> {
   setupQueue();
+  workerProject.add(new Option("Chọn dự án", ""));
+  for (const room of rooms) workerProject.add(new Option(room.name, room.id));
+  workerProject.addEventListener("change", showWorkerPolicy);
+  async function saveWorker(clear = false): Promise<void> {
+    const id = selectedAgent;
+    try {
+      await setAssignment(id, clear ? null : { project: workerProject.value, task: workerTask.value.trim() });
+      refreshAssignments();
+      if (selectedAgent === id) {
+        selectAgent(id);
+        workerFeedback.textContent = clear ? "Đã bỏ phân công." : "Đã lưu cục bộ · Chưa gửi OpenCode Go.";
+      }
+    } catch (error) {
+      if (selectedAgent === id) workerFeedback.textContent = error instanceof Error ? error.message : "Chưa lưu được.";
+    }
+  }
+  workerForm.addEventListener("submit", (event) => { event.preventDefault(); void saveWorker(); });
+  workerClear.addEventListener("click", () => void saveWorker(true));
+  window.addEventListener("storage", refreshAssignments);
   showRoster();
+  refreshAssignments();
   showQueue();
   selectAgent("claude", false);
   await scene.init(element("office-canvas"));
@@ -464,7 +525,6 @@ async function start(): Promise<void> {
   element("zoom-out").addEventListener("click", () => scene.zoomBy(-0.15));
   focus("all");
   element("scene-message").hidden = true;
-  scene.setDemoState("deepseek", "working");
 }
 
 start().catch((error: unknown) => {
