@@ -24,6 +24,14 @@ export const furniture = [
   [12, 6, "water_cooler"], [6, 12, "plant_small"],
 ] as const;
 
+export const idleZones = [
+  { id: "coffee", position: { col: 2, row: 3 }, activity: "coffee" },
+  { id: "lounge", position: { col: 1, row: 5 }, activity: "sitting" },
+  { id: "arcade", position: { col: 8, row: 6 }, activity: "gaming" },
+  { id: "meeting", position: { col: 6, row: 4 }, activity: "chatting" },
+  { id: "phone", position: { col: 4, row: 5 }, activity: "phone" },
+] as const;
+
 export const desks = agents.map((agent) => ({
   agentId: agent.id,
   position: grid(agent.desk),

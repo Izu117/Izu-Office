@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { agents, createWorkers, deepSeekPool, rooms } from "../src/demo.ts";
-import { desks, floorTheme, grid, SIZE, walkableGrid } from "../src/layout.ts";
+import { desks, floorTheme, grid, idleZones, SIZE, walkableGrid } from "../src/layout.ts";
 import { DeskManager } from "../src/vendor/office-ai/renderer/DeskManager.ts";
 import { Pathfinder } from "../src/vendor/office-ai/renderer/Pathfinder.ts";
 import { isoToScreen, screenToIso } from "../src/vendor/office-ai/renderer/utils/isometric.ts";
@@ -47,6 +47,19 @@ test("OfficeAI routes each demo agent between its own desk and rest position", (
     const rest = grid(agent.rest);
     assert.deepEqual(paths.findPath(seat, rest).at(-1), rest, agent.id);
     assert.deepEqual(paths.findPath(rest, seat).at(-1), seat, agent.id);
+  }
+});
+
+test("every leisure spot is distinct and reachable from each workstation", () => {
+  const paths = new Pathfinder(walkableGrid);
+  paths.setDeskPositions(desks.map((desk) => desk.position));
+  assert.equal(new Set(idleZones.map(({ position }) => JSON.stringify(position))).size, idleZones.length);
+  for (const { position } of idleZones) {
+    assert.equal(walkableGrid[position.row][position.col], true);
+    for (const { position: desk } of desks) {
+      const seat = { col: desk.col, row: desk.row + 1 };
+      assert.deepEqual(paths.findPath(seat, position).at(-1), position);
+    }
   }
 });
 

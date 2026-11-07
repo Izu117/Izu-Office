@@ -7,7 +7,7 @@ type Snapshot = {
 type Approval = { token: string; root: string; model: string; mode: string; blocked: boolean;
   synthetic: boolean; realSmoke?: boolean; seconds: number; state: string };
 
-export function setupRunner() {
+export function setupRunner(onExecution?: (project: string, state: string) => void) {
   const node = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById("runner-" + id) as T;
   const card = node("card");
   const panel = node("approval");
@@ -35,6 +35,7 @@ export function setupRunner() {
   }
 
   function render(snapshot: Snapshot) {
+    if (draft && snapshot.synthetic === false) onExecution?.(draft.project, snapshot.state);
     const text = [snapshot.state, snapshot.activity, snapshot.command, snapshot.stderr, snapshot.result,
       snapshot.startedAt && "Bắt đầu " + new Date(snapshot.startedAt).toLocaleTimeString(),
       snapshot.finishedAt && "Kết thúc " + new Date(snapshot.finishedAt).toLocaleTimeString(),
@@ -138,7 +139,14 @@ export function setupRunner() {
         draft = prepared;
         card.hidden = false;
         timeout.value = String(prepared.seconds);
-        await review();
+        const snapshot = await request<Snapshot>("status", { id: prepared.id });
+        if (snapshot.state === "DRAFT") await review();
+        else {
+          render(snapshot);
+          if (snapshot.state === "RUNNING" || snapshot.state === "AWAITING_APPROVAL") {
+            void poll(prepared, ++generation);
+          }
+        }
       } catch {
         card.hidden = false;
         render({ state: "UNKNOWN", activity: "Không đọc được smoke draft." });

@@ -344,7 +344,17 @@ function taskContract(task: LocalTask): string {
   ].join("\n");
 }
 
-const runner = setupRunner();
+const runningRooms = new Set<string>();
+const runner = setupRunner((project, state) => {
+  const room = projectRoom(project);
+  if (!room) return;
+  if (state !== "RUNNING") {
+    if (runningRooms.delete(room.id)) scene.setDemoState(room.sol, "idle");
+  } else if (!runningRooms.has(room.id)) {
+    runningRooms.add(room.id);
+    scene.setDemoState(room.sol, "working");
+  }
+});
 
 async function copyContract(task: LocalTask): Promise<void> {
   const contract = taskContract(task);
@@ -514,6 +524,15 @@ async function start(): Promise<void> {
   selectAgent("claude", false);
   await scene.init(element("office-canvas"));
   scene.selectAgent(selectedAgent);
+  const motion = element<HTMLButtonElement>("reduce-motion");
+  const setMotion = (reduced: boolean) => {
+    motion.setAttribute("aria-pressed", String(reduced));
+    motion.textContent = reduced ? "▶" : "Ⅱ";
+    motion.title = reduced ? "Bật lại chuyển động demo" : "Giảm chuyển động demo";
+    scene.setReducedMotion(reduced);
+  };
+  setMotion(matchMedia("(prefers-reduced-motion: reduce)").matches);
+  motion.addEventListener("click", () => setMotion(motion.getAttribute("aria-pressed") !== "true"));
   if (new URLSearchParams(location.search).has("phase4a-smoke")) {
     element("agent-detail").hidden = true;
     setPanel("detail");

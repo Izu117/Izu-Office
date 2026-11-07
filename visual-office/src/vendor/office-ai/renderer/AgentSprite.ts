@@ -16,6 +16,7 @@ import type { GridPosition } from "../types/office";
 import { isoToScreen } from "./utils/isometric";
 import { AnimationController, walkAnimationForDirection } from "./AnimationController";
 import { SpeechBubble } from "./SpeechBubble";
+import { advanceWalk, type WalkPoint } from "./walkMotion";
 
 /** Walking speed in pixels per second */
 const WALK_SPEED_PX = 205;
@@ -63,6 +64,10 @@ const ACTIVITY_LABELS: Partial<Record<Status, string>> = {
 const ACTIVITY_INK: Partial<Record<Status, number>> = {
   walking_to_desk: 0x2957a5, tool_use: 0x21664f, thinking: 0x724499,
 };
+type Leisure = "coffee" | "sitting" | "gaming" | "chatting" | "phone";
+const LEISURE_LABEL: Record<Leisure, string> = {
+  coffee: "Uống cà phê", sitting: "Nghỉ sofa", gaming: "Chơi game", chatting: "Trò chuyện", phone: "Xem điện thoại",
+};
 
 /**
  * Visual representation of a single AI agent in the isometric office.
@@ -72,6 +77,10 @@ export class AgentSprite extends Container {
   readonly agentId: string;
 
   private body: AnimatedSprite;
+  private readonly leisureProp = new Graphics();
+  private leisure?: Leisure;
+  private leisureTime = 0;
+  private reduced = false;
 
   /** Reference to the agent's spritesheet â€” used to switch animations */
   private readonly spritesheet: Spritesheet | null;
@@ -87,6 +96,8 @@ export class AgentSprite extends Container {
 
   // Walking state
   private walkPath: GridPosition[] = [];
+  private walkPoints: WalkPoint[] = [];
+  private walkFacing: 1 | -1 = 1;
   private walkOnArrive: (() => void) | null = null;
   private currentGridPos: GridPosition = { col: 0, row: 0 };
   private pixelOffset = { x: 0, y: 0 };
@@ -110,6 +121,7 @@ export class AgentSprite extends Container {
     // Body â€” animated sprite from spritesheet
     this.body = this.createBody(agent.tier, spritesheet);
     this.addChild(this.body);
+    this.addChild(this.leisureProp);
 
     // Name label below feet
     this.nameLabel = new Text({ text: agent.name, style: NAME_STYLE });
@@ -164,6 +176,52 @@ export class AgentSprite extends Container {
     this.activityLabel.text = "Chưa kết nối";
   }
 
+  setLeisure(activity: Leisure): void {
+    this.setState("idle");
+    this.leisure = activity;
+    this.leisureTime = 0;
+    this.activityLabel.text = LEISURE_LABEL[activity] + " · Demo";
+    this.playAnimation(activity === "gaming" ? "typing" : "idle_stand");
+    this.updateLeisure(0);
+  }
+
+  clearLeisure(): void {
+    this.leisure = undefined;
+    this.leisureProp.clear();
+    this.body.position.set(0, 0);
+    this.body.scale.y = CHIBI_SCALE;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.reduced = reduced;
+    if (reduced) this.body.gotoAndStop(0);
+    else this.body.play();
+  }
+
+  private updateLeisure(delta: number): void {
+    if (!this.leisure) return;
+    this.leisureTime += delta;
+    const phase = this.leisureTime / 1000;
+    const wave = this.reduced ? 0 : Math.sin(phase * 3);
+    this.leisureProp.clear();
+    if (this.leisure === "sitting") {
+      this.body.scale.y = CHIBI_SCALE * 0.86;
+      this.leisureProp.ellipse(23, -104 - wave * 4, 11, 7).fill(0xe5edff);
+      this.leisureProp.circle(21, -104 - wave * 4, 2).fill(0x51648d);
+    } else if (this.leisure === "coffee") {
+      const lift = Math.max(0, wave) * 15;
+      this.leisureProp.roundRect(13, -48 - lift, 14, 13, 3).fill(0xffd582)
+        .circle(28, -42 - lift, 4).stroke({ color: 0xffd582, width: 2 });
+    } else if (this.leisure === "gaming" || this.leisure === "phone") {
+      const color = this.leisure === "gaming" ? 0xf3b4f3 : 0x83e0f2;
+      this.leisureProp.roundRect(9, -52 + wave * 3, 18, 11, 3).fill(color)
+        .circle(14, -47 + wave * 3, 2).fill(0x3b4672).circle(22, -47 + wave * 3, 2).fill(0x3b4672);
+    } else {
+      this.leisureProp.roundRect(13, -108 - wave * 5, 24, 13, 4).fill(0xf7faff)
+        .circle(20, -102 - wave * 5, 2).fill(0x5792bb).circle(29, -102 - wave * 5, 2).fill(0x5792bb);
+    }
+  }
+
   /**
    * Feed a multi-step path for walking.
    * Replaces any existing walk in progress.
@@ -174,12 +232,17 @@ export class AgentSprite extends Container {
       return;
     }
     this.walkPath = [...path];
+    this.walkPoints = path.map(({ col, row }) => {
+      const point = isoToScreen(col, row);
+      return { x: point.x + this.pixelOffset.x, y: point.y + this.pixelOffset.y };
+    });
     this.walkOnArrive = onArrive ?? null;
     this.animController.walkStarted();
   }
 
   cancelWalk(): void {
     this.walkPath = [];
+    this.walkPoints = [];
     this.walkOnArrive = null;
     this.animController.walkComplete();
   }
@@ -226,7 +289,8 @@ export class AgentSprite extends Container {
     // Bouncing animation â€” staggered sine wave
     let elapsed = 0;
     const bounce = (ticker: Ticker): void => {
-      elapsed += ticker.deltaMS / 1000;
+      if (document.hidden || this.reduced) return;
+      elapsed += Math.min(ticker.deltaMS, 50) / 1000;
       for (let i = 0; i < dots.length; i++) {
         dots[i].y = -Math.abs(Math.sin((elapsed * 4) + i * 0.8)) * 4;
       }
@@ -348,13 +412,15 @@ export class AgentSprite extends Container {
 
     const frames = this.spritesheet.animations[name];
     if (!frames || frames.length === 0) return;
-    if (name !== "walk_side") this.body.scale.x = CHIBI_SCALE;
+    this.body.scale.x = (name.startsWith("walk_") ? this.walkFacing : 1) * CHIBI_SCALE;
 
     // Avoid restarting the same animation
     if (this.body.textures === frames) return;
 
     this.body.textures = frames;
-    if (!this.body.playing) {
+    this.body.animationSpeed = name === "idle_stand" ? 0.045 : 0.12;
+    if (this.reduced) this.body.gotoAndStop(0);
+    else if (!this.body.playing) {
       this.body.play();
     }
   }
@@ -388,41 +454,27 @@ export class AgentSprite extends Container {
   // ---------------------------------------------------------------------------
 
   private readonly onTick = (ticker: Ticker): void => {
+    if (document.hidden) return;
+    if (this.leisure) this.updateLeisure(Math.min(ticker.deltaMS, 50));
     if (this.walkPath.length === 0) return;
 
-    const nextGrid = this.walkPath[0];
-    const nextScreen = isoToScreen(nextGrid.col, nextGrid.row);
-    nextScreen.x += this.pixelOffset.x;
-    nextScreen.y += this.pixelOffset.y;
-    const dx = nextScreen.x - this.x;
-    const dy = nextScreen.y - this.y;
-    const dist = Math.sqrt(dx * dx + dy * dy);
-    const step = (WALK_SPEED_PX * ticker.deltaMS) / 1000;
-
-    // Update walk animation direction
-    const animName = walkAnimationForDirection(dx, dy);
-    this.playAnimation(animName);
-    if (animName === "walk_side") this.body.scale.x = dx < 0 ? -CHIBI_SCALE : CHIBI_SCALE;
-
-    if (dist <= step) {
-      // Snap to tile
-      this.x = nextScreen.x;
-      this.y = nextScreen.y;
-      this.currentGridPos = { ...nextGrid };
-      this.zIndex = nextGrid.col + nextGrid.row;
-      this.walkPath.shift();
-
-      if (this.walkPath.length === 0) {
-        // Arrived at destination
-        this.animController.walkComplete();
-        const cb = this.walkOnArrive;
-        this.walkOnArrive = null;
-        cb?.();
-      }
-    } else {
-      const factor = step / dist;
-      this.x += dx * factor;
-      this.y += dy * factor;
+    const budget = WALK_SPEED_PX * Math.min(ticker.deltaMS, 50) / 1000;
+    const step = advanceWalk(this.position, this.walkPoints, budget, this.walkFacing);
+    this.position.set(step.x, step.y);
+    this.walkFacing = step.facing;
+    if (step.moved) this.playAnimation(walkAnimationForDirection(step.dx, step.dy));
+    if (step.consumed) {
+      const reached = this.walkPath[step.consumed - 1];
+      this.currentGridPos = { ...reached };
+      this.zIndex = reached.col + reached.row;
+      this.walkPath.splice(0, step.consumed);
+      this.walkPoints.splice(0, step.consumed);
+    }
+    if (step.arrived) {
+      this.animController.walkComplete();
+      const callback = this.walkOnArrive;
+      this.walkOnArrive = null;
+      callback?.();
     }
   };
 
@@ -433,7 +485,7 @@ export class AgentSprite extends Container {
         const sprite = new AnimatedSprite(frames);
         sprite.anchor.set(0.5, 1);
         sprite.scale.set(CHIBI_SCALE);
-        sprite.animationSpeed = 0.1;
+        sprite.animationSpeed = 0.045;
         sprite.play();
         return sprite;
       }

@@ -8,7 +8,8 @@ import { DeskManager } from "./DeskManager";
 import { Pathfinder } from "./Pathfinder";
 import { isoToScreen } from "./utils/isometric";
 import { agents, rooms, type DemoState } from "../../../demo";
-import { desks, floorTheme, furniture, grid, SIZE, walkableGrid } from "../../../layout";
+import { desks, floorTheme, furniture, grid, idleZones, SIZE, walkableGrid } from "../../../layout";
+import { IdleBehavior } from "../../../idle-behavior";
 
 const poses: Record<DemoState, Status> = {
   idle: "idle",
@@ -35,6 +36,8 @@ export class OfficeScene {
   private resizeObserver!: ResizeObserver;
   private focusId = "all";
   private selectedId: string | null = null;
+  private behavior?: IdleBehavior;
+  private reduced = false;
 
   constructor(
     private readonly onSelect: (id: string) => void,
@@ -78,6 +81,24 @@ export class OfficeScene {
     await this.loadAssets();
     this.loadLayout();
     for (const agent of agents) this.addAgent(agent);
+    this.behavior = new IdleBehavior(agents.map((agent) => agent.id), idleZones, {
+      travel: (id, zone, arrived) => this.travel(id, zone.position, () => {
+        this.sprites.get(id)?.setLeisure(zone.activity);
+        arrived();
+      }),
+      returnToDesk: (id, arrived) => {
+        const agent = agents.find((item) => item.id === id)!;
+        return this.travel(id, this.seat(agent), () => {
+          const sprite = this.sprites.get(id)!;
+          sprite.setState("idle");
+          if (agent.room === "pool") sprite.setDisconnected(agent.avatar === "sky" ? 0xa9ceff : 0xffffff);
+          arrived();
+        });
+      },
+    });
+    this.app.ticker.add((ticker) => {
+      if (!document.hidden && !this.reduced) this.behavior?.tick(Math.min(ticker.deltaMS, 50));
+    });
     this.focus("all");
   }
 
@@ -113,26 +134,45 @@ export class OfficeScene {
     const sprite = this.sprites.get(id);
     if (!agent || !sprite) return;
 
-    sprite.cancelWalk();
     const position = sprite.getGridPosition();
     const rest = grid(agent.rest);
     const seat = this.seat(agent);
     const atRest = position.col === rest.col && position.row === rest.row;
     const target = state === "walking" ? (atRest ? seat : rest) : state === "idle" ? rest : seat;
     const finalState = state === "walking" ? "idle" : state;
+    this.behavior?.suspend(id);
     const arrive = () => {
-      sprite.snapToGrid(target, tileCenter);
       sprite.setState(poses[finalState]);
       this.onState(id, finalState);
+      if (finalState === "idle") this.behavior?.resume(id);
     };
+    if (this.travel(id, target, arrive) && (position.col !== target.col || position.row !== target.row)) {
+      this.onState(id, "walking");
+    }
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.reduced = reduced;
+    for (const sprite of this.sprites.values()) sprite.setReducedMotion(reduced);
+  }
+
+  private travel(id: string, target: GridPosition, arrive: () => void): boolean {
+    const sprite = this.sprites.get(id)!;
+    const position = sprite.getGridPosition();
     const path = this.pathfinder.findPath(position, target);
     if (!path.length) {
-      if (position.col === target.col && position.row === target.row) arrive();
-      return;
+      if (position.col !== target.col || position.row !== target.row) return false;
+      sprite.cancelWalk();
+      sprite.clearLeisure();
+      // A redirected walk may be partway off its last tile. Walk back rather than snap.
+      sprite.walkAlongPath([target], arrive);
+      return true;
     }
+    sprite.cancelWalk();
+    sprite.clearLeisure();
     sprite.setState(poses.walking);
-    this.onState(id, "walking");
     sprite.walkAlongPath(path, arrive);
+    return true;
   }
 
   private getAgentAtPosition(screenX: number, screenY: number): string | null {

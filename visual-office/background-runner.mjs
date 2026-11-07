@@ -16,6 +16,13 @@ const smokeTimeout = 60;
 const directory = join(lab, "runner-logs");
 const host = fileURLToPath(new URL("./runner-host.py", import.meta.url));
 const origin = "http://127.0.0.1:4173";
+const readSentinel = "Izu smoke fixture: the paper kite is blue.";
+
+export function classifySmoke(state) {
+  if (state.id !== smokeId || state.state !== "COMPLETED" || state.readmeRead === true) return state;
+  return { ...state, state: "FAILED", processCompleted: true,
+    activity: "Tiến trình đã kết thúc · Task Failed: chưa có bằng chứng đọc README.md thành công." };
+}
 
 function runnerEnv(smoke) {
   const names = ["systemroot", "systemdrive", "path", "windir", "temp", "tmp"];
@@ -83,7 +90,7 @@ export function backgroundRunner(verifyRoot, verifyGitRoot) {
         try {
           const state = JSON.parse(readFileSync(log(id), "utf8"));
           return state.state === "RUNNING" || state.state === "AWAITING_APPROVAL"
-            ? { ...state, state: "UNKNOWN", activity: "Backend mất dấu tiến trình. Không chạy lại." } : state;
+            ? { ...state, state: "UNKNOWN", activity: "Backend mất dấu tiến trình. Không chạy lại." } : classifySmoke(state);
         } catch { return { id, state: "DRAFT" }; }
       }
       function target(project) {
@@ -136,6 +143,10 @@ export function backgroundRunner(verifyRoot, verifyGitRoot) {
             } else if (event.type === "item.started") {
               state.command = native ? "Đã nhận hoạt động từ Codex." : "git status --short (sự kiện fixture)";
               state.activity = "Đã nhận sự kiện command.";
+            } else if (native && event.type === "item.completed" && event.item?.type === "command_execution"
+                && event.item.exit_code === 0 && typeof event.item.aggregated_output === "string"
+                && event.item.aggregated_output.includes(readSentinel)) {
+              state.readmeRead = true;
             } else if (event.type === "item.completed" && event.item?.type === "agent_message") {
               state.result = native ? String(event.item.text ?? "").slice(0, 1500) : "Fixture hoàn tất. Chưa có nghiệm thu task.";
               state.activity = native ? "Đã nhận kết quả Codex." : "Đã nhận kết quả fixture.";
@@ -167,6 +178,7 @@ export function backgroundRunner(verifyRoot, verifyGitRoot) {
               (!native || state.sessionId && state.result && state.repoUnchanged) ? "COMPLETED"
             : !run.exited && state.startedAt ? "UNKNOWN" : "FAILED";
           state.activity = run.reason || (state.state === "COMPLETED" ? "Tiến trình và sự kiện kết thúc hợp lệ." : "Tiến trình kết thúc bất thường.");
+          Object.assign(state, classifySmoke(state));
           state.finishedAt = now();
           active = undefined;
           record();

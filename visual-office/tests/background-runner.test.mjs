@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { backgroundRunner } from "../background-runner.mjs";
+import { backgroundRunner, classifySmoke } from "../background-runner.mjs";
+
+test("smoke process completion alone does not prove a successful README read", () => {
+  const state = { id: "2cad104a-e0f5-4e80-9a5a-7272181a4e47", state: "COMPLETED", result: "Could not open README" };
+  assert.equal(classifySmoke(state).state, "FAILED");
+  assert.equal(classifySmoke(state).processCompleted, true);
+  assert.equal(classifySmoke({ ...state, readmeRead: true }).state, "COMPLETED");
+});
 
 function client() {
   let handler;
