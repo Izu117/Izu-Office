@@ -4,7 +4,8 @@ param([switch]$Install)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'runs/phase3a-lab/app'
-$items = 'package.json', 'package-lock.json', 'index.html', 'src', 'public', 'tests'
+$items = 'package.json', 'package-lock.json', 'index.html', 'src', 'public', 'tests',
+    'vite.config.mjs', 'cli-bridge.mjs', 'Open-ProjectCli.ps1'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 foreach ($item in $items) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination $app -Recurse -Force

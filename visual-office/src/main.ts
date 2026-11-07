@@ -1,6 +1,6 @@
 import "./style.css";
 import { agents, rooms, stateNames, type DemoState } from "./demo";
-import { currentStatus, enqueue, progressLabels, readLegacyNotes, readQueue, updateTask,
+import { confirmHandoff, currentStatus, enqueue, progressLabels, readLegacyNotes, readQueue, updateTask,
   type LocalTask, type Progress } from "./task-queue";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
 
@@ -28,6 +28,41 @@ const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi b
 const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" });
 const scene = new OfficeScene(selectAgent, updateState);
 const shortId = (id: string) => "IZU-" + id.slice(0, 8).toUpperCase();
+const solByRoom: Record<string, string> = { cotk: "sol-game", hoc: "sol-web", trainer: "sol-lab" };
+const cliClient = (task: LocalTask) => task.recipient === "claude" ? "claude"
+  : task.recipient === solByRoom[task.room] ? "codex" : undefined;
+const cliStatus = element("cli-status");
+
+async function requestCli(operation: "open" | "status"): Promise<void> {
+  const task = tasks.find((item) => item.id === selectedTask);
+  const client = task && cliClient(task);
+  if (!task || !client || task.room === "trainer") return;
+  const button = element<HTMLButtonElement>(operation === "open" ? "open-cli" : "check-cli");
+  button.disabled = true;
+  cliStatus.textContent = operation === "open" ? "Đang mở terminal…" : "Đang đọc dấu vết phiên…";
+  try {
+    const params = new URLSearchParams({ project: task.room, client });
+    const response = await fetch("/__izu/cli/" + operation + "?" + params, {
+      method: "POST", headers: { "X-Izu-Cli": "1" },
+    });
+    const data = await response.json();
+    if (selectedTask !== task.id) return;
+    if (!response.ok) {
+      cliStatus.textContent = data.error ?? "UNKNOWN · Không đọc được CLI.";
+    } else if (operation === "open") {
+      cliStatus.textContent = "Đã yêu cầu mở terminal. Nhập OPEN trong cửa sổ đó để vào CLI. Chưa gửi task.";
+    } else {
+      cliStatus.textContent = data.source
+        ? "UNKNOWN · " + data.source + " · File cập nhật " + new Date(data.lastActivity).toLocaleString("vi-VN")
+          + ". Dấu vết dự án, chưa gắn với task."
+        : "UNKNOWN · Chưa thấy dấu vết phiên phù hợp.";
+    }
+  } catch {
+    if (selectedTask === task.id) cliStatus.textContent = "UNKNOWN · Bridge chưa sẵn sàng. Hãy sao chép contract.";
+  } finally {
+    button.disabled = false;
+  }
+}
 
 function setPanel(panel: "feed" | "detail"): void {
   element("feed-panel").hidden = panel !== "feed";
@@ -120,11 +155,12 @@ function showQueue(): void {
     return;
   }
   for (const status of Object.keys(progressLabels) as Progress[]) {
-    element(status + "-count").textContent = String(tasks.filter((task) => currentStatus(task) === status).length);
+    element(status + "-count").textContent = String(tasks.filter((task) =>
+      currentStatus(task) === status && (status !== "queued" || !task.handedOffAt)).length);
   }
   for (const row of list.querySelectorAll("button")) {
     const counter = row.querySelector<HTMLElement>(".agent-queued")!;
-    const queued = tasks.filter((task) => task.recipient === row.dataset.agent && currentStatus(task) === "queued").length;
+    const queued = tasks.filter((task) => task.recipient === row.dataset.agent && currentStatus(task) === "queued" && !task.handedOffAt).length;
     counter.hidden = !queued;
     counter.textContent = String(queued);
     counter.title = "Việc đang chờ gửi";
@@ -151,7 +187,8 @@ function showQueue(): void {
     entry.dataset.state = event.status;
     entry.innerHTML = "<strong></strong><p></p><small></small>";
     entry.querySelector("strong")!.textContent = event.manual
-      ? progressLabels[event.status] + " · Ghi tay" : "Đã lưu — chưa gửi AI";
+      ? progressLabels[event.status] + " · Ghi tay"
+      : event.task.handedOffAt ? "Đã bàn giao · Ghi tay" : "Đã lưu — chưa gửi AI";
     entry.querySelector("p")!.textContent = event.description;
     const date = new Date(event.at);
     const time = Number.isNaN(date.getTime()) ? "" : " · " + clock.format(date);
@@ -185,6 +222,14 @@ function openTask(id: string): void {
   element("saved-title").textContent = shortId(id);
   element("saved-meta").textContent = roomName(task.room) + " · " + agentName(task.recipient);
   element("saved-body").textContent = task.body;
+  const client = cliClient(task);
+  element("cli-actions").hidden = !client;
+  element<HTMLButtonElement>("open-cli").hidden = task.room === "trainer";
+  element<HTMLButtonElement>("check-cli").hidden = task.room === "trainer";
+  element<HTMLButtonElement>("confirm-handoff").hidden = Boolean(task.handedOffAt) || task.room === "trainer";
+  element("handoff-state").textContent = task.handedOffAt ? "Đã bàn giao · Ghi tay" : "Chưa gửi AI";
+  cliStatus.textContent = task.room === "trainer" ? "UNKNOWN · Himoe chưa kết nối."
+    : client ? "UNKNOWN · Chưa kiểm tra phiên CLI." : "CLI chưa kết nối cho người nhận này.";
   progress.value = currentStatus(task);
   result.value = task.updates.at(-1)?.result ?? "";
   element("contract-text").hidden = true;
@@ -196,10 +241,14 @@ function openTask(id: string): void {
 
 function setupQueue(): void {
   for (const room of rooms) project.add(new Option(room.name, room.id));
-  for (const agent of agents) {
-    recipient.add(new Option(agent.name + " · " + roomName(agent.room), agent.id));
-  }
-  recipient.value = "claude";
+  const setRecipients = () => {
+    const wasSol = recipient.value.startsWith("sol-");
+    recipient.replaceChildren(new Option("Claude Opus · Claude Code", "claude"),
+      new Option("Codex Sol · Codex CLI", solByRoom[project.value]));
+    if (wasSol) recipient.selectedIndex = 1;
+  };
+  setRecipients();
+  project.addEventListener("change", setRecipients);
   for (const [id, name] of Object.entries(progressLabels)) progress.add(new Option(name, id));
 
   draft.addEventListener("input", () => { send.disabled = !draft.value.trim(); });
@@ -226,18 +275,33 @@ function setupQueue(): void {
     element("task-feedback").textContent = "Đã lưu — chưa gửi AI · " + shortId(lastSaved);
     openSaved.hidden = false;
     showQueue();
-    setPanel("feed");
+    openTask(lastSaved);
   });
   openSaved.addEventListener("click", () => { if (lastSaved) openTask(lastSaved); });
   element("tab-feed").addEventListener("click", () => setPanel("feed"));
   element("tab-detail").addEventListener("click", () => setPanel("detail"));
+  element("open-cli").addEventListener("click", () => void requestCli("open"));
+  element("check-cli").addEventListener("click", () => void requestCli("status"));
+  element("confirm-handoff").addEventListener("click", async () => {
+    const id = selectedTask;
+    if (!id || !window.confirm("Bạn đã tự gửi task trong CLI tương ứng?")) return;
+    try {
+      await confirmHandoff(id);
+      showQueue();
+      if (selectedTask === id) openTask(id);
+    } catch {
+      if (selectedTask === id) element("detail-feedback").textContent = "Chưa lưu được xác nhận.";
+    }
+  });
   element("copy-contract").addEventListener("click", async () => {
     const task = tasks.find((item) => item.id === selectedTask);
     if (!task) return;
     const contract = [
       "IZU OFFICE / TASK CONTRACT", "Task ID: " + task.id, "Dự án: " + roomName(task.room),
-      "Người nhận: " + agentName(task.recipient), "Luồng: USER → CLAUDE → SOL → DEEPSEEK/GEMINI",
-      "Nguồn: hàng đợi cục bộ, chưa gửi AI", "", "Yêu cầu", task.body,
+      "Người nhận: " + agentName(task.recipient), "Nguồn: bàn giao thủ công từ Izu Office",
+      "Đọc hướng dẫn dự án và xác minh worktree, nhánh, HEAD trước khi làm.",
+      "Chỉ phân tích cho đến khi chủ dự án duyệt phạm vi, quyền sửa và bước kiểm tra theo quy tắc repo.",
+      "", "Yêu cầu", task.body,
       "", "Trả về kết quả, bằng chứng kiểm tra và phần còn vướng.",
     ].join("\n");
     try {

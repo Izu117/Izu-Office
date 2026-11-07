@@ -20,7 +20,11 @@ export interface LocalTask {
   body: string;
   createdAt: string;
   updates: TaskUpdate[];
+  handedOffAt?: string;
 }
+
+// Personal contract. The IMAO contract is reserved for mock workers.
+export type TaskContract = Pick<LocalTask, "id" | "room" | "recipient" | "body" | "createdAt">;
 
 const prefix = "izu-office:queue:v1:";
 export const currentStatus = (task: LocalTask): Progress => task.updates.at(-1)?.status ?? "queued";
@@ -35,6 +39,7 @@ export function readQueue(): LocalTask[] {
       if (task && key === prefix + task.id && typeof task.body === "string"
         && typeof task.room === "string" && typeof task.recipient === "string"
         && typeof task.createdAt === "string" && Array.isArray(task.updates)
+        && (task.handedOffAt === undefined || typeof task.handedOffAt === "string")
         && task.updates.every((update) => update && Object.hasOwn(progressLabels, update.status)
           && typeof update.at === "string" && typeof update.result === "string")) tasks.push(task);
     } catch {
@@ -45,22 +50,29 @@ export function readQueue(): LocalTask[] {
 }
 
 export function enqueue(room: string, recipient: string, body: string): LocalTask {
-  const task: LocalTask = {
-    id: crypto.randomUUID(), room, recipient, body, createdAt: new Date().toISOString(), updates: [],
-  };
+  const contract: TaskContract = { id: crypto.randomUUID(), room, recipient, body, createdAt: new Date().toISOString() };
+  const task: LocalTask = { ...contract, updates: [] };
   localStorage.setItem(prefix + task.id, JSON.stringify(task));
   return task;
 }
 
-export async function updateTask(id: string, status: Progress, result: string): Promise<LocalTask> {
+async function saveTask(id: string, change: (task: LocalTask) => void): Promise<LocalTask> {
   const save = () => {
     const task = readQueue().find((entry) => entry.id === id);
     if (!task) throw new Error("Task not found");
-    task.updates.push({ at: new Date().toISOString(), status, result });
+    change(task);
     localStorage.setItem(prefix + id, JSON.stringify(task));
     return task;
   };
   return navigator.locks ? navigator.locks.request(prefix + id, save) : save();
+}
+
+export function updateTask(id: string, status: Progress, result: string): Promise<LocalTask> {
+  return saveTask(id, (task) => task.updates.push({ at: new Date().toISOString(), status, result }));
+}
+
+export function confirmHandoff(id: string): Promise<LocalTask> {
+  return saveTask(id, (task) => { task.handedOffAt ??= new Date().toISOString(); });
 }
 
 export function readLegacyNotes(recipient: string): string[] {

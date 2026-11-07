@@ -52,3 +52,23 @@ requires WebGL. The current prototype uses in-memory demo state and a single
 desktop/mobile layout.
 
 See [third-party attribution](THIRD_PARTY.md) for the pinned renderer and art.
+# Bàn giao CLI cá nhân
+
+Mở ứng dụng qua `Start-VisualOffice.ps1` và truy cập `http://127.0.0.1:4173/`.
+Chọn dự án và Claude Code hoặc Codex CLI, lưu task, rồi sao chép task contract
+trong bảng chi tiết. **Mở trong CLI** mở Windows Terminal tại Git root đã
+xác minh. Nhập `OPEN` trong terminal để chạy CLI tương ứng. Sau khi đọc
+quy tắc repo và kiểm tra scope, tự dán và gửi contract. Chọn **Xác nhận đã
+bàn giao** sau khi gửi. Xác nhận này là ghi tay, độc lập với kết quả task.
+
+- COTK dùng worktree `COTK-Auto-Bot-wt-live-harden` theo điểm vào COTK.
+- Hốc List dùng checkout `Hoc-List` và quy trình phê duyệt task của repo đó.
+- AI Trainer lưu task và sao chép contract được. Himoe chưa có runner.
+
+**Kiểm tra phiên CLI** chỉ chạy khi bấm. Nó đọc bản ghi phiên cục bộ của
+Claude và metadata đầu file của tối đa 100 phiên Codex gần nhất trong
+bảy ngày, đối chiếu đúng thư mục. Thời điểm hiển thị là lúc file đổi,
+không xác nhận process còn sống hay task đã được xử lý. Trạng thái task
+vẫn là `UNKNOWN` ở nguồn CLI. Dán diff và test evidence vào kết quả ghi
+tay khi có. Bridge chỉ có trên Vite localhost, không nhận nội dung
+contract hay đường dẫn tự nhập và không dùng API model.

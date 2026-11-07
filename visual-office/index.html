@@ -78,9 +78,15 @@
             <div class="eyebrow">NHIỆM VỤ CỤC BỘ</div>
             <h3 id="saved-title"></h3>
             <p id="saved-meta" class="muted"></p>
-            <span class="source-badge">Chưa gửi AI</span>
+            <span id="handoff-state" class="source-badge">Chưa gửi AI</span>
             <p id="saved-body" class="task-body"></p>
             <button id="copy-contract" class="secondary" type="button">Sao chép task contract</button>
+            <div id="cli-actions" class="detail-meta" hidden>
+              <button id="open-cli" class="secondary" type="button">Mở trong CLI</button>
+              <button id="confirm-handoff" class="secondary" type="button">Xác nhận đã bàn giao</button>
+              <button id="check-cli" class="secondary" type="button">Kiểm tra phiên CLI</button>
+            </div>
+            <p id="cli-status" class="muted" role="status"></p>
             <textarea id="contract-text" class="contract-text" aria-label="Task contract để sao chép thủ công" rows="6" readonly hidden></textarea>
             <form id="progress-form" class="progress-form">
               <label for="task-progress">Tiến độ ghi tay</label>
@@ -105,7 +111,7 @@
           </section>
         </section>
       </div>
-      <div class="rail-foot"><i data-state="blocked"></i> CLI và Himoe chưa kết nối</div>
+      <div class="rail-foot"><i data-state="blocked"></i> CLI thủ công · Himoe chưa kết nối</div>
     </aside>
   </main>
   <script type="module" src="/src/main.ts"></script>
