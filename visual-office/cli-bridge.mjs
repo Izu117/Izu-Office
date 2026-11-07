@@ -18,8 +18,11 @@ const processProbe = fileURLToPath(new URL("./Test-ClaudeProcess.ps1", import.me
 const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const sessionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-function verifiedRoot(project) {
-  const root = projects.get(project);
+export function verifiedRoot(project) {
+  return verifyGitRoot(projects.get(project));
+}
+
+export function verifyGitRoot(root) {
   if (!root || process.platform !== "win32") return;
   try {
     if (!samePath(realpathSync(root), root)) return;

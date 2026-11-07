@@ -89,3 +89,17 @@ từng repo vẫn áp dụng. Không có thao tác mở CLI từ bảng worker.
 
 Đổi `deepSeekPool.count` trong `src/demo.ts` thành 1, 2, 4 hoặc 8 để đổi
 số worker hiển thị. Giới hạn phân công `maxActive` là cấu hình riêng.
+
+## Phase 4A · Codex chạy nền
+
+Task giao cho Sol mở bản phê duyệt. Chạy repo thật hiện ở trạng thái
+**BLOCKED**. Codex CLI báo đã đăng nhập bằng ChatGPT. Probe Windows đọc
+được file mẫu và bị từ chối ghi, nhưng chưa xác minh được cách ly hook
+và tool của `codex exec` trong cùng luồng chạy nền.
+
+Để thử luồng cục bộ, chạy `.\visual-office\Start-VisualOffice.ps1 -RunnerFixture`
+và giao một task tổng hợp cho Sol. Chế độ này chỉ chạy chương trình fixture
+cố định trong một Git root tổng hợp, không gọi Codex hay model. Windows Job
+Object đóng cả cây khi dừng hoặc mất host. Backend xử lý một job, lưu
+snapshot lọc dữ liệu trong `runs/phase3a-lab/runner-logs` và không tự chạy lại.
+Kết thúc fixture không xác nhận task đã được nghiệm thu.

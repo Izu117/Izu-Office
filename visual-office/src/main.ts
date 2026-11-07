@@ -1,6 +1,7 @@
 import "./style.css";
 import { agents, deepSeekPool, rooms, stateNames, type DemoState } from "./demo";
 import { readAssignments, setAssignment } from "./worker-pool";
+import { setupRunner } from "./runner-ui";
 import { bindSession, confirmHandoff, currentStatus, enqueue, progressLabels, readLegacyNotes, readQueue, updateTask,
   type LocalTask, type Progress } from "./task-queue";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
@@ -328,10 +329,11 @@ function openTask(id: string): void {
   element("task-detail-card").hidden = false;
   element("agent-detail").hidden = true;
   setPanel("detail");
+  runner.show(cliClient(task) === "codex" ? { id, project: task.room, prompt: taskContract(task) } : undefined);
 }
 
-async function copyContract(task: LocalTask): Promise<void> {
-  const contract = [
+function taskContract(task: LocalTask): string {
+  return [
     "IZU OFFICE / TASK CONTRACT", "Task ID: " + task.id,
     "Dự án: " + roomName(task.room),
     "Người nhận: " + agentName(task.recipient), "Nguồn: bàn giao thủ công từ Izu Office",
@@ -340,6 +342,12 @@ async function copyContract(task: LocalTask): Promise<void> {
     "", "Yêu cầu", task.body,
     "", "Trả về kết quả, bằng chứng kiểm tra và phần còn vướng.",
   ].join("\n");
+}
+
+const runner = setupRunner();
+
+async function copyContract(task: LocalTask): Promise<void> {
+  const contract = taskContract(task);
   try {
     await navigator.clipboard.writeText(contract);
     if (selectedTask === task.id) {
@@ -359,6 +367,9 @@ async function copyContract(task: LocalTask): Promise<void> {
 
 function setupQueue(): void {
   for (const room of rooms) project.add(new Option(room.name, room.id));
+  const updateSubmitLabel = () => {
+    send.textContent = recipient.value === "claude" ? "Giao việc · Mở CLI" : "Giao việc · Xem duyệt";
+  };
   const setRecipients = () => {
     const wasSol = recipient.value.startsWith("sol-");
     const room = projectRoom(project.value);
@@ -366,9 +377,11 @@ function setupQueue(): void {
     recipient.replaceChildren(new Option("Claude Opus · Claude Code", "claude"),
       new Option("Codex Sol · Codex CLI", room.sol));
     if (wasSol) recipient.selectedIndex = 1;
+    updateSubmitLabel();
   };
   setRecipients();
   project.addEventListener("change", setRecipients);
+  recipient.addEventListener("change", updateSubmitLabel);
   for (const [id, name] of Object.entries(progressLabels)) progress.add(new Option(name, id));
 
   draft.addEventListener("input", () => { send.disabled = !draft.value.trim(); });
@@ -398,7 +411,8 @@ function setupQueue(): void {
     openSaved.hidden = false;
     showQueue();
     openTask(lastSaved);
-    void copyContract(task).then(() => {
+    if (cliClient(task) === "codex") void runner.review();
+    else void copyContract(task).then(() => {
       if (cliClient(task)) return openCli(task);
     });
   });

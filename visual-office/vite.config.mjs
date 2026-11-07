@@ -1,7 +1,8 @@
 import { defineConfig } from "vite";
-import { cliBridge } from "./cli-bridge.mjs";
+import { cliBridge, verifiedRoot, verifyGitRoot } from "./cli-bridge.mjs";
+import { backgroundRunner } from "./background-runner.mjs";
 
 export default defineConfig({
   server: { cors: false },
-  plugins: [cliBridge()],
+  plugins: [cliBridge(), backgroundRunner(verifiedRoot, verifyGitRoot)],
 });
