@@ -63,11 +63,13 @@ Nhập `OPEN` trong terminal để chạy CLI tương ứng. Sau khi đọc quy 
 và kiểm tra scope, tự dán và gửi contract. Chọn **Xác nhận đã bàn giao**
 sau khi gửi. Xác nhận này là ghi tay, độc lập với kết quả task.
 
-- COTK Auto Bot dùng worktree `COTK-Auto-Bot-wt-live-harden` theo điểm vào COTK.
-- COTK Restoration dùng checkout V3 `COTK/COTK_SHARED_DEV`. Hai đích cùng
-  dùng phòng COTK trên sàn văn phòng. Task COTK cũ giữ đích Auto Bot.
-- Hốc List dùng checkout `Hoc-List` và quy trình phê duyệt task của repo đó.
-- AI Trainer lưu task và sao chép contract được. Himoe chưa có runner.
+- LoRA dùng checkout `Projects/AI_Anime` của `LoRA-training`.
+- Hốc List dùng checkout `Projects/Hoc-List`.
+- Auto dùng worktree `Projects/COTK-Auto-Bot-wt-live-harden`.
+
+Task của các mã dự án đã ngừng sử dụng vẫn xem được trong nhật ký với nhãn
+**Dự án cũ · ngoài phạm vi**. Mã dự án và dữ liệu đã lưu được giữ nguyên.
+Các task này không mở CLI, kiểm tra phiên hay tính vào số việc của ba phòng.
 
 **Kiểm tra phiên CLI** đọc tối đa 100 file gần nhất cho mỗi lần tra, và
 giới hạn Codex ở bảy ngày. Danh sách chỉ hiển thị phiên có metadata trùng

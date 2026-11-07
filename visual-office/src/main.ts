@@ -22,16 +22,18 @@ let selectedTask: string | undefined;
 let lastSaved: string | undefined;
 let tasks: LocalTask[] = [];
 
-const roomName = (id: string) => id === "cotk-restoration" ? "COTK Restoration"
-  : rooms.find((room) => room.id === id)?.name ?? "Điều phối";
+const projectRoom = (id: string) => rooms.find((room) => room.id === id);
+const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Điều phối" : "Dự án cũ · ngoài phạm vi");
 const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? id;
 const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi bộ", working: "Làm việc", reviewing: "Review" };
 const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" });
 const scene = new OfficeScene(selectAgent, updateState);
 const shortId = (id: string) => "IZU-" + id.slice(0, 8).toUpperCase();
-const solByRoom: Record<string, string> = { cotk: "sol-game", "cotk-restoration": "sol-game", hoc: "sol-web", trainer: "sol-lab" };
-const cliClient = (task: LocalTask) => task.recipient === "claude" ? "claude"
-  : task.recipient === solByRoom[task.room] ? "codex" : undefined;
+const cliClient = (task: LocalTask) => {
+  const room = projectRoom(task.room);
+  if (!room) return;
+  return task.recipient === "claude" ? "claude" : task.recipient === room.sol ? "codex" : undefined;
+};
 const cliStatus = element("cli-status");
 const sessionBinding = element("session-binding");
 const sessionOptions = element<HTMLSelectElement>("cli-sessions");
@@ -47,7 +49,7 @@ type Observation = {
 
 async function cliRequest(task: LocalTask, operation: "open" | "status", session?: string): Promise<Observation> {
   const client = cliClient(task);
-  if (!client || task.room === "trainer") throw new Error("CLI chưa kết nối.");
+  if (!client) throw new Error("CLI chưa kết nối.");
   const params = new URLSearchParams({ project: task.room, client });
   if (session) params.set("session", session);
   const response = await fetch("/__izu/cli/" + operation + "?" + params, {
@@ -200,13 +202,14 @@ function showQueue(): void {
     feed.textContent = "Không thể mở dữ liệu cục bộ trong trình duyệt.";
     return;
   }
+  const activeTasks = tasks.filter((task) => projectRoom(task.room));
   for (const status of Object.keys(progressLabels) as Progress[]) {
-    element(status + "-count").textContent = String(tasks.filter((task) =>
+    element(status + "-count").textContent = String(activeTasks.filter((task) =>
       currentStatus(task) === status && (status !== "queued" || !task.handedOffAt)).length);
   }
   for (const row of list.querySelectorAll("button")) {
     const counter = row.querySelector<HTMLElement>(".agent-queued")!;
-    const queued = tasks.filter((task) => task.recipient === row.dataset.agent && currentStatus(task) === "queued" && !task.handedOffAt).length;
+    const queued = activeTasks.filter((task) => task.recipient === row.dataset.agent && currentStatus(task) === "queued" && !task.handedOffAt).length;
     counter.hidden = !queued;
     counter.textContent = String(queued);
     counter.title = "Việc đang chờ gửi";
@@ -266,22 +269,20 @@ function openTask(id: string): void {
   if (!task) return;
   selectedTask = id;
   element("saved-title").textContent = shortId(id);
-  element("saved-meta").textContent = (task.room === "cotk" ? "COTK Auto Bot" : roomName(task.room))
-    + " · " + agentName(task.recipient);
+  element("saved-meta").textContent = roomName(task.room) + " · " + agentName(task.recipient);
   element("saved-body").textContent = task.body;
   const client = cliClient(task);
   element("cli-actions").hidden = !client;
-  element<HTMLButtonElement>("open-cli").hidden = task.room === "trainer";
-  element<HTMLButtonElement>("check-cli").hidden = task.room === "trainer";
-  element<HTMLButtonElement>("confirm-handoff").hidden = Boolean(task.handedOffAt) || task.room === "trainer";
+  element<HTMLButtonElement>("confirm-handoff").hidden = Boolean(task.handedOffAt);
   element("handoff-state").textContent = task.handedOffAt ? "Đã bàn giao · Ghi tay" : "Chưa gửi AI";
-  cliStatus.textContent = task.room === "trainer" ? "UNKNOWN · Himoe chưa kết nối."
+  cliStatus.textContent = !projectRoom(task.room) ? "Task cũ được giữ nguyên. Đích CLI đã ngừng sử dụng."
     : client ? "UNKNOWN · Chưa kiểm tra phiên CLI." : "CLI chưa kết nối cho người nhận này.";
   progress.value = currentStatus(task);
   result.value = task.updates.at(-1)?.result ?? "";
   element("contract-text").hidden = true;
   element("session-actions").hidden = true;
-  showBinding(task);
+  if (client) showBinding(task);
+  else sessionBinding.textContent = task.sessionId ? "Phiên đã lưu · không kiểm tra lại cho task này." : "";
   element("detail-feedback").textContent = "";
   element("task-detail-card").hidden = false;
   element("agent-detail").hidden = true;
@@ -291,7 +292,7 @@ function openTask(id: string): void {
 async function copyContract(task: LocalTask): Promise<void> {
   const contract = [
     "IZU OFFICE / TASK CONTRACT", "Task ID: " + task.id,
-    "Dự án: " + (task.room === "cotk" ? "COTK Auto Bot" : roomName(task.room)),
+    "Dự án: " + roomName(task.room),
     "Người nhận: " + agentName(task.recipient), "Nguồn: bàn giao thủ công từ Izu Office",
     "Đọc hướng dẫn dự án và xác minh worktree, nhánh, HEAD trước khi làm.",
     "Chỉ phân tích cho đến khi chủ dự án duyệt phạm vi, quyền sửa và bước kiểm tra theo quy tắc repo.",
@@ -316,16 +317,14 @@ async function copyContract(task: LocalTask): Promise<void> {
 }
 
 function setupQueue(): void {
-  for (const room of rooms) {
-    project.add(new Option(room.id === "cotk" ? "COTK Auto Bot" : room.name, room.id));
-    if (room.id === "cotk") project.add(new Option("COTK Restoration", "cotk-restoration"));
-  }
+  for (const room of rooms) project.add(new Option(room.name, room.id));
   const setRecipients = () => {
     const wasSol = recipient.value.startsWith("sol-");
+    const room = projectRoom(project.value);
+    if (!room) return;
     recipient.replaceChildren(new Option("Claude Opus · Claude Code", "claude"),
-      new Option("Codex Sol · Codex CLI", solByRoom[project.value]));
+      new Option("Codex Sol · Codex CLI", room.sol));
     if (wasSol) recipient.selectedIndex = 1;
-    send.textContent = project.value === "trainer" ? "Giao việc · Lưu" : "Giao việc · Mở CLI";
   };
   setRecipients();
   project.addEventListener("change", setRecipients);
@@ -341,7 +340,7 @@ function setupQueue(): void {
   composer.addEventListener("submit", (event) => {
     event.preventDefault();
     const body = draft.value.trim();
-    if (!body) return;
+    if (!body || !projectRoom(project.value)) return;
     let task: LocalTask;
     try {
       task = enqueue(project.value, recipient.value, body);
@@ -359,7 +358,7 @@ function setupQueue(): void {
     showQueue();
     openTask(lastSaved);
     void copyContract(task).then(() => {
-      if (cliClient(task) && task.room !== "trainer") return openCli(task);
+      if (cliClient(task)) return openCli(task);
     });
   });
   openSaved.addEventListener("click", () => { if (lastSaved) openTask(lastSaved); });

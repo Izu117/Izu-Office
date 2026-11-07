@@ -202,12 +202,12 @@ export class OfficeScene {
 
     this.drawBackWalls();
     this.board(2.1, 0.5, "IZU OFFICE", "BÀN ĐIỀU PHỐI", 0x4168bd, 1.65);
-    this.board(8, 1, "GAME STUDIO", "BUILD DEMO", 0xb95428);
+    this.board(8, 1, "AUTO BOT", "DEMO", 0xb95428);
     this.board(4, 7, "WEB STUDIO", "VISUAL QA", 0x197c71);
-    this.board(8, 7, "BENCHMARK", "HIMOE OFF", 0x6656b6);
-    this.sign(10.2, 4.7, "01  /  COTK", 0xb95428);
+    this.board(8, 7, "LoRA", "DEMO", 0x6656b6);
+    this.sign(10.2, 4.7, "03  /  AUTO", 0xb95428);
     this.sign(3.0, 11.3, "02  /  HỐC LIST", 0x197c71);
-    this.sign(8.5, 10.7, "03  /  AI TRAINER", 0x6656b6, -30);
+    this.sign(8.5, 10.7, "01  /  LoRA", 0x6656b6, -30);
   }
 
   private createTileSprite(kind: string, col: number, row: number): Sprite {

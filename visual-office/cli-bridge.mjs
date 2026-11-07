@@ -5,9 +5,9 @@ import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const projects = new Map([
-  ["cotk", "G:\\AI-Workstation\\Projects\\COTK-Auto-Bot-wt-live-harden"],
-  ["cotk-restoration", "G:\\AI-Workstation\\Projects\\COTK\\COTK_SHARED_DEV"],
+  ["lora", "G:\\AI-Workstation\\Projects\\AI_Anime"],
   ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
+  ["auto", "G:\\AI-Workstation\\Projects\\COTK-Auto-Bot-wt-live-harden"],
 ]);
 const clients = new Set(["claude", "codex"]);
 const origin = "http://127.0.0.1:4173";

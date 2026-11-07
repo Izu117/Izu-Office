@@ -60,7 +60,7 @@ test("session observations match the exact checkout, CLI and liveness evidence",
   assert.deepEqual(observeSessions(root, "codex", undefined, options).map(({ id }) => id), [codex]);
 });
 
-test("the bridge denies cross-origin, unknown clients, arbitrary paths and Himoe launches", async () => {
+test("the bridge denies cross-origin, unknown clients, arbitrary paths and retired project launches", async () => {
   let handler;
   cliBridge().configureServer({ middlewares: { use: (_, callback) => { handler = callback; } } });
   const origin = "http://127.0.0.1:4173";
@@ -78,6 +78,8 @@ test("the bridge denies cross-origin, unknown clients, arbitrary paths and Himoe
   assert.equal((await call("/open?project=hoc&client=codex", { socket: { remoteAddress: "192.0.2.1" } })).code, 403);
   assert.equal((await call("/open?project=hoc&client=powershell")).code, 400);
   assert.equal((await call("/open?project=C%3A%5CWindows&client=codex")).code, 409);
-  assert.equal((await call("/open?project=trainer&client=claude")).code, 409);
-  assert.deepEqual(await call("/status?project=trainer&client=claude"), { code: 200, body: { state: "UNKNOWN" } });
+  for (const project of ["cotk", "cotk-restoration", "trainer"]) {
+    assert.equal((await call("/open?project=" + project + "&client=claude")).code, 409);
+    assert.deepEqual(await call("/status?project=" + project + "&client=claude"), { code: 200, body: { state: "UNKNOWN" } });
+  }
 });

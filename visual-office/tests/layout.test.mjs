@@ -7,7 +7,8 @@ import { Pathfinder } from "../src/vendor/office-ai/renderer/Pathfinder.ts";
 import { isoToScreen, screenToIso } from "../src/vendor/office-ai/renderer/utils/isometric.ts";
 
 test("three distinct projects and a central coordinator have separate desks", () => {
-  assert.deepEqual(rooms.map(({ id }) => id), ["cotk", "hoc", "trainer"]);
+  assert.deepEqual(rooms.map(({ id, name }) => [id, name]), [["lora", "LoRA"], ["hoc", "Hốc List"], ["auto", "Auto"]]);
+  for (const room of rooms) assert.equal(agents.find(({ id }) => id === room.sol)?.room, room.id);
   assert.equal(agents.find(({ id }) => id === "claude").room, "hub");
   assert.equal(new Set(desks.map(({ position }) => JSON.stringify(position))).size, desks.length);
   assert.equal(new Set(rooms.map(({ focus }) => floorTheme(Math.floor(focus.col), Math.floor(focus.row)).tint)).size, 3);
