@@ -12,6 +12,7 @@ if ($PWD.Provider.Name -ne 'FileSystem' -or $PWD.Path -ine $ExpectedRoot) {
 }
 Write-Host "Git worktree: $($PWD.Path)"
 Write-Host 'Izu Office has not sent a prompt. Review project rules before submitting the copied contract.'
+Write-Host 'After the CLI opens, paste the contract into its prompt and press Enter yourself.'
 if ((Read-Host "Type OPEN to start $Client (anything else closes this window)") -cne 'OPEN') { return }
 
 try {

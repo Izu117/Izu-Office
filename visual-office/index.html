@@ -54,7 +54,7 @@
           <select id="task-project" aria-label="Dự án" required></select>
           <select id="task-recipient" aria-label="Agent nhận việc" required></select>
           <textarea id="task-draft" rows="1" maxlength="1000" aria-label="Nội dung công việc" placeholder="Mô tả việc cần làm…"></textarea>
-          <button id="task-save" class="primary" type="submit" disabled>Giao việc <span aria-hidden="true">↗</span></button>
+          <button id="task-save" class="primary" type="submit" disabled>Giao việc · Mở CLI</button>
         </div>
         <div class="composer-foot"><p id="task-feedback" role="status">Lưu cục bộ · 0 lượt gọi AI</p><button id="open-saved-task" class="text-button" type="button" hidden>Xem nhiệm vụ</button><span class="key-hint">Enter để lưu · Shift+Enter xuống dòng</span></div>
       </form>
@@ -87,6 +87,11 @@
               <button id="check-cli" class="secondary" type="button">Kiểm tra phiên CLI</button>
             </div>
             <p id="cli-status" class="muted" role="status"></p>
+            <p id="session-binding" class="muted" role="status"></p>
+            <div id="session-actions" class="detail-meta" hidden>
+              <select id="cli-sessions" aria-label="Phiên CLI đã quan sát"></select>
+              <button id="bind-session" class="secondary" type="button">Gắn phiên</button>
+            </div>
             <textarea id="contract-text" class="contract-text" aria-label="Task contract để sao chép thủ công" rows="6" readonly hidden></textarea>
             <form id="progress-form" class="progress-form">
               <label for="task-progress">Tiến độ ghi tay</label>

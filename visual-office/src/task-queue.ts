@@ -21,6 +21,8 @@ export interface LocalTask {
   createdAt: string;
   updates: TaskUpdate[];
   handedOffAt?: string;
+  sessionId?: string;
+  sessionObservedAt?: string;
 }
 
 // Personal contract. The IMAO contract is reserved for mock workers.
@@ -73,6 +75,13 @@ export function updateTask(id: string, status: Progress, result: string): Promis
 
 export function confirmHandoff(id: string): Promise<LocalTask> {
   return saveTask(id, (task) => { task.handedOffAt ??= new Date().toISOString(); });
+}
+
+export function bindSession(id: string, sessionId: string, observedAt: string): Promise<LocalTask> {
+  return saveTask(id, (task) => {
+    task.sessionId = sessionId;
+    task.sessionObservedAt = observedAt;
+  });
 }
 
 export function readLegacyNotes(recipient: string): string[] {

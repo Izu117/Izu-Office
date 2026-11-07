@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cliBridge } from "../cli-bridge.mjs";
-import { confirmHandoff, currentStatus, enqueue, readQueue, updateTask } from "../src/task-queue.ts";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cliBridge, observeSessions } from "../cli-bridge.mjs";
+import { bindSession, confirmHandoff, currentStatus, enqueue, readQueue, updateTask } from "../src/task-queue.ts";
 
 test("a handoff preserves older tasks and records no inferred result", async () => {
   const items = new Map();
@@ -24,6 +27,37 @@ test("a handoff preserves older tasks and records no inferred result", async () 
   const updated = await updateTask(task.id, "done", "Manual test evidence");
   assert.equal(updated.handedOffAt, saved.handedOffAt);
   assert.equal(readQueue()[0].body, task.body);
+  await bindSession(task.id, "10000000-0000-4000-8000-000000000001", new Date().toISOString());
+  assert.equal(readQueue()[0].sessionId, "10000000-0000-4000-8000-000000000001");
+  assert.equal(readQueue()[0].updates.length, 1);
+});
+
+test("session observations match the exact checkout, CLI and liveness evidence", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-sessions-"));
+  const root = join(home, "project");
+  const other = join(home, "other-worktree");
+  const claude = "10000000-0000-4000-8000-000000000001";
+  const codex = "10000000-0000-4000-8000-000000000002";
+  const desktop = "10000000-0000-4000-8000-000000000003";
+  const options = { claudeHome: home, codexHome: home, processMatches: () => false };
+  const sessions = join(home, "sessions");
+  mkdirSync(sessions);
+  writeFileSync(join(sessions, "123.json"), JSON.stringify({ sessionId: claude, cwd: root, pid: 123 }));
+  const date = new Date();
+  const day = join(sessions, String(date.getFullYear()), String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"));
+  mkdirSync(day, { recursive: true });
+  for (const [id, source] of [[codex, "cli"], [desktop, "vscode"]]) {
+    writeFileSync(join(day, id + ".jsonl"),
+      JSON.stringify({ type: "session_meta", payload: { id, cwd: root, source } }) + "\n{}\n");
+  }
+  assert.equal(observeSessions(root, "claude", claude, options).state, "LAST SEEN");
+  assert.equal(observeSessions(root, "claude", claude, { ...options, processMatches: () => true }).state, "ACTIVE VERIFIED");
+  assert.equal(observeSessions(other, "claude", claude, options).state, "UNKNOWN");
+  assert.equal(observeSessions(root, "codex", codex, options).state, "LAST SEEN");
+  assert.equal(observeSessions(root, "codex", claude, options).state, "UNKNOWN");
+  assert.equal(observeSessions(root, "codex", desktop, options).state, "UNKNOWN");
+  assert.deepEqual(observeSessions(root, "codex", undefined, options).map(({ id }) => id), [codex]);
 });
 
 test("the bridge denies cross-origin, unknown clients, arbitrary paths and Himoe launches", async () => {

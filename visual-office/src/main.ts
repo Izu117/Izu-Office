@@ -1,6 +1,6 @@
 import "./style.css";
 import { agents, rooms, stateNames, type DemoState } from "./demo";
-import { confirmHandoff, currentStatus, enqueue, progressLabels, readLegacyNotes, readQueue, updateTask,
+import { bindSession, confirmHandoff, currentStatus, enqueue, progressLabels, readLegacyNotes, readQueue, updateTask,
   type LocalTask, type Progress } from "./task-queue";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
 
@@ -22,43 +22,89 @@ let selectedTask: string | undefined;
 let lastSaved: string | undefined;
 let tasks: LocalTask[] = [];
 
-const roomName = (id: string) => rooms.find((room) => room.id === id)?.name ?? "Điều phối";
+const roomName = (id: string) => id === "cotk-restoration" ? "COTK Restoration"
+  : rooms.find((room) => room.id === id)?.name ?? "Điều phối";
 const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? id;
 const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi bộ", working: "Làm việc", reviewing: "Review" };
 const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" });
 const scene = new OfficeScene(selectAgent, updateState);
 const shortId = (id: string) => "IZU-" + id.slice(0, 8).toUpperCase();
-const solByRoom: Record<string, string> = { cotk: "sol-game", hoc: "sol-web", trainer: "sol-lab" };
+const solByRoom: Record<string, string> = { cotk: "sol-game", "cotk-restoration": "sol-game", hoc: "sol-web", trainer: "sol-lab" };
 const cliClient = (task: LocalTask) => task.recipient === "claude" ? "claude"
   : task.recipient === solByRoom[task.room] ? "codex" : undefined;
 const cliStatus = element("cli-status");
+const sessionBinding = element("session-binding");
+const sessionOptions = element<HTMLSelectElement>("cli-sessions");
 
-async function requestCli(operation: "open" | "status"): Promise<void> {
-  const task = tasks.find((item) => item.id === selectedTask);
-  const client = task && cliClient(task);
-  if (!task || !client || task.room === "trainer") return;
-  const button = element<HTMLButtonElement>(operation === "open" ? "open-cli" : "check-cli");
+type Observation = {
+  id?: string;
+  state: "ACTIVE VERIFIED" | "LAST SEEN" | "UNKNOWN";
+  source?: string;
+  lastActivity?: string;
+  observedAt?: string;
+  sessions?: Observation[];
+};
+
+async function cliRequest(task: LocalTask, operation: "open" | "status", session?: string): Promise<Observation> {
+  const client = cliClient(task);
+  if (!client || task.room === "trainer") throw new Error("CLI chưa kết nối.");
+  const params = new URLSearchParams({ project: task.room, client });
+  if (session) params.set("session", session);
+  const response = await fetch("/__izu/cli/" + operation + "?" + params, {
+    method: "POST", headers: { "X-Izu-Cli": "1" },
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+
+function showBinding(task: LocalTask, observation?: Observation): void {
+  const observedAt = observation?.observedAt ?? task.sessionObservedAt;
+  sessionBinding.textContent = task.sessionId
+    ? "Phiên " + task.sessionId + " · " + (observation?.state ?? "UNKNOWN") +
+      (observation?.lastActivity
+        ? " · " + observation.source + " · File cập nhật " + new Date(observation.lastActivity).toLocaleString("vi-VN")
+        : "") + (observedAt ? " · Quan sát " + new Date(observedAt).toLocaleString("vi-VN") : "")
+    : "";
+}
+
+async function checkSessions(task: LocalTask): Promise<void> {
+  const button = element<HTMLButtonElement>("check-cli");
   button.disabled = true;
-  cliStatus.textContent = operation === "open" ? "Đang mở terminal…" : "Đang đọc dấu vết phiên…";
+  cliStatus.textContent = "Đang đọc dấu vết phiên…";
   try {
-    const params = new URLSearchParams({ project: task.room, client });
-    const response = await fetch("/__izu/cli/" + operation + "?" + params, {
-      method: "POST", headers: { "X-Izu-Cli": "1" },
-    });
-    const data = await response.json();
+    const listing = await cliRequest(task, "status");
+    const bound = task.sessionId ? await cliRequest(task, "status", task.sessionId) : undefined;
     if (selectedTask !== task.id) return;
-    if (!response.ok) {
-      cliStatus.textContent = data.error ?? "UNKNOWN · Không đọc được CLI.";
-    } else if (operation === "open") {
-      cliStatus.textContent = "Đã yêu cầu mở terminal. Nhập OPEN trong cửa sổ đó để vào CLI. Chưa gửi task.";
-    } else {
-      cliStatus.textContent = data.source
-        ? "UNKNOWN · " + data.source + " · File cập nhật " + new Date(data.lastActivity).toLocaleString("vi-VN")
-          + ". Dấu vết dự án, chưa gắn với task."
-        : "UNKNOWN · Chưa thấy dấu vết phiên phù hợp.";
-    }
+    const sessions = listing.sessions ?? [];
+    sessionOptions.replaceChildren(...sessions.map((entry) =>
+      new Option(entry.id!.slice(0, 8) + " · " + new Date(entry.lastActivity!).toLocaleString("vi-VN"), entry.id)));
+    if (task.sessionId && sessions.some((entry) => entry.id === task.sessionId)) sessionOptions.value = task.sessionId;
+    element("session-actions").hidden = !sessions.length;
+    cliStatus.textContent = sessions.length ? "Chọn phiên theo thời điểm quan sát. Liên kết không xác nhận kết quả task."
+      : "UNKNOWN · Chưa thấy phiên phù hợp.";
+    showBinding(task, bound);
   } catch {
-    if (selectedTask === task.id) cliStatus.textContent = "UNKNOWN · Bridge chưa sẵn sàng. Hãy sao chép contract.";
+    if (selectedTask === task.id) {
+      cliStatus.textContent = "UNKNOWN · Chưa đọc được phiên CLI.";
+      element("session-actions").hidden = true;
+      showBinding(task);
+    }
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function openCli(task: LocalTask): Promise<void> {
+  const button = element<HTMLButtonElement>("open-cli");
+  button.disabled = true;
+  try {
+    await cliRequest(task, "open");
+    if (selectedTask === task.id) cliStatus.textContent =
+      "Đã yêu cầu mở terminal. Nhập OPEN, rồi tự dán và gửi contract trong CLI.";
+  } catch (error) {
+    if (selectedTask === task.id) cliStatus.textContent =
+      "Chưa mở được terminal. Task đã lưu. " + (error instanceof Error ? error.message : "");
   } finally {
     button.disabled = false;
   }
@@ -220,7 +266,8 @@ function openTask(id: string): void {
   if (!task) return;
   selectedTask = id;
   element("saved-title").textContent = shortId(id);
-  element("saved-meta").textContent = roomName(task.room) + " · " + agentName(task.recipient);
+  element("saved-meta").textContent = (task.room === "cotk" ? "COTK Auto Bot" : roomName(task.room))
+    + " · " + agentName(task.recipient);
   element("saved-body").textContent = task.body;
   const client = cliClient(task);
   element("cli-actions").hidden = !client;
@@ -233,19 +280,52 @@ function openTask(id: string): void {
   progress.value = currentStatus(task);
   result.value = task.updates.at(-1)?.result ?? "";
   element("contract-text").hidden = true;
+  element("session-actions").hidden = true;
+  showBinding(task);
   element("detail-feedback").textContent = "";
   element("task-detail-card").hidden = false;
   element("agent-detail").hidden = true;
   setPanel("detail");
 }
 
+async function copyContract(task: LocalTask): Promise<void> {
+  const contract = [
+    "IZU OFFICE / TASK CONTRACT", "Task ID: " + task.id,
+    "Dự án: " + (task.room === "cotk" ? "COTK Auto Bot" : roomName(task.room)),
+    "Người nhận: " + agentName(task.recipient), "Nguồn: bàn giao thủ công từ Izu Office",
+    "Đọc hướng dẫn dự án và xác minh worktree, nhánh, HEAD trước khi làm.",
+    "Chỉ phân tích cho đến khi chủ dự án duyệt phạm vi, quyền sửa và bước kiểm tra theo quy tắc repo.",
+    "", "Yêu cầu", task.body,
+    "", "Trả về kết quả, bằng chứng kiểm tra và phần còn vướng.",
+  ].join("\n");
+  try {
+    await navigator.clipboard.writeText(contract);
+    if (selectedTask === task.id) {
+      element("contract-text").hidden = true;
+      element("detail-feedback").textContent = "Đã sao chép task contract.";
+    }
+  } catch {
+    if (selectedTask !== task.id) return;
+    const text = element<HTMLTextAreaElement>("contract-text");
+    text.value = contract;
+    text.hidden = false;
+    text.focus();
+    text.select();
+    element("detail-feedback").textContent = "Bấm Ctrl+C để sao chép nội dung đã chọn.";
+  }
+}
+
 function setupQueue(): void {
-  for (const room of rooms) project.add(new Option(room.name, room.id));
+  for (const room of rooms) {
+    project.add(new Option(room.id === "cotk" ? "COTK Auto Bot" : room.name, room.id));
+    if (room.id === "cotk") project.add(new Option("COTK Restoration", "cotk-restoration"));
+  }
   const setRecipients = () => {
     const wasSol = recipient.value.startsWith("sol-");
     recipient.replaceChildren(new Option("Claude Opus · Claude Code", "claude"),
       new Option("Codex Sol · Codex CLI", solByRoom[project.value]));
     if (wasSol) recipient.selectedIndex = 1;
+    send.textContent = project.value === "trainer" ? "Giao việc · Lưu" : "Giao việc · Mở CLI";
   };
   setRecipients();
   project.addEventListener("change", setRecipients);
@@ -262,8 +342,10 @@ function setupQueue(): void {
     event.preventDefault();
     const body = draft.value.trim();
     if (!body) return;
+    let task: LocalTask;
     try {
-      lastSaved = enqueue(project.value, recipient.value, body).id;
+      task = enqueue(project.value, recipient.value, body);
+      lastSaved = task.id;
     } catch {
       element("task-feedback").dataset.state = "blocked";
       element("task-feedback").textContent = "Chưa lưu được. Nội dung vẫn ở ô nhập.";
@@ -276,12 +358,39 @@ function setupQueue(): void {
     openSaved.hidden = false;
     showQueue();
     openTask(lastSaved);
+    void copyContract(task).then(() => {
+      if (cliClient(task) && task.room !== "trainer") return openCli(task);
+    });
   });
   openSaved.addEventListener("click", () => { if (lastSaved) openTask(lastSaved); });
   element("tab-feed").addEventListener("click", () => setPanel("feed"));
   element("tab-detail").addEventListener("click", () => setPanel("detail"));
-  element("open-cli").addEventListener("click", () => void requestCli("open"));
-  element("check-cli").addEventListener("click", () => void requestCli("status"));
+  element("open-cli").addEventListener("click", () => {
+    const task = tasks.find((item) => item.id === selectedTask);
+    if (task) void copyContract(task).then(() => openCli(task));
+  });
+  element("check-cli").addEventListener("click", () => {
+    const task = tasks.find((item) => item.id === selectedTask);
+    if (task) void checkSessions(task);
+  });
+  element("bind-session").addEventListener("click", async () => {
+    const task = tasks.find((item) => item.id === selectedTask);
+    const id = sessionOptions.value;
+    if (!task || !id) return;
+    const button = element<HTMLButtonElement>("bind-session");
+    button.disabled = true;
+    try {
+      const observation = await cliRequest(task, "status", id);
+      if (observation.id !== id || observation.state === "UNKNOWN" || !observation.observedAt) throw new Error();
+      const saved = await bindSession(task.id, id, observation.observedAt);
+      showQueue();
+      if (selectedTask === task.id) showBinding(saved, observation);
+    } catch {
+      if (selectedTask === task.id) cliStatus.textContent = "UNKNOWN · Phiên chưa được xác minh hoặc chưa lưu được.";
+    } finally {
+      button.disabled = false;
+    }
+  });
   element("confirm-handoff").addEventListener("click", async () => {
     const id = selectedTask;
     if (!id || !window.confirm("Bạn đã tự gửi task trong CLI tương ứng?")) return;
@@ -295,30 +404,7 @@ function setupQueue(): void {
   });
   element("copy-contract").addEventListener("click", async () => {
     const task = tasks.find((item) => item.id === selectedTask);
-    if (!task) return;
-    const contract = [
-      "IZU OFFICE / TASK CONTRACT", "Task ID: " + task.id, "Dự án: " + roomName(task.room),
-      "Người nhận: " + agentName(task.recipient), "Nguồn: bàn giao thủ công từ Izu Office",
-      "Đọc hướng dẫn dự án và xác minh worktree, nhánh, HEAD trước khi làm.",
-      "Chỉ phân tích cho đến khi chủ dự án duyệt phạm vi, quyền sửa và bước kiểm tra theo quy tắc repo.",
-      "", "Yêu cầu", task.body,
-      "", "Trả về kết quả, bằng chứng kiểm tra và phần còn vướng.",
-    ].join("\n");
-    try {
-      await navigator.clipboard.writeText(contract);
-      if (selectedTask === task.id) {
-        element("contract-text").hidden = true;
-        element("detail-feedback").textContent = "Đã sao chép task contract.";
-      }
-    } catch {
-      if (selectedTask !== task.id) return;
-      const text = element<HTMLTextAreaElement>("contract-text");
-      text.value = contract;
-      text.hidden = false;
-      text.focus();
-      text.select();
-      element("detail-feedback").textContent = "Bấm Ctrl+C để sao chép nội dung đã chọn.";
-    }
+    if (task) await copyContract(task);
   });
   element<HTMLFormElement>("progress-form").addEventListener("submit", async (event) => {
     event.preventDefault();
