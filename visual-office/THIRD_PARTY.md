@@ -25,3 +25,11 @@ the built web files.
   generation. The Izu layout, signs and room boards are drawn locally.
 
 PixiJS and Vite are pinned in `package-lock.json` at 8.16.0 and 7.3.1.
+
+## Izu Office Chibi art
+
+`public/static/chibi/` contains four original pixel-art atlases. The local
+generator `tools/build_chibi.py` draws transparent 96×96 frames for the
+OfficeAI animation names. Pillow is needed only to regenerate the atlases.
+The new workstations and plants are drawn in the PixiJS scene. The scene
+still uses OfficeAI's tile atlas for floors and the retained furniture.

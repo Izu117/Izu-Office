@@ -26,6 +26,16 @@ row to see its role and task. The four demo buttons change that character's
 state. **Đi bộ** walks to the other position and returns to **Sẵn sàng** on
 arrival. The preview state resets on refresh.
 
+Phase 3B keeps the composer below the canvas. Pick a project and recipient,
+then press **Giao việc** or Enter. Shift+Enter inserts a line break. The
+recipient defaults to Claude Opus. Each submission gets a local task ID and
+appears in **Nhật ký** with its dispatch status. Open it to copy the contract
+for manual use in Claude Code or Codex CLI, or record progress and a result.
+Tasks and manual updates survive a reload in the same browser. Existing
+Phase 3A notes appear in the selected agent's details.
+
+See [the reference comparison](PHASE-3B.md) for the design changes.
+
 ## Verify
 
 After staging, run these commands from the Izu Office repository root.

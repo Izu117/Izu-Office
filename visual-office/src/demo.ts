@@ -1,7 +1,7 @@
 export const rooms = [
-  { id: "cotk", number: "01", name: "COTK", label: "GAME STUDIO", color: "#ffae83", focus: { col: 9.7, row: 2.7 } },
-  { id: "hoc", number: "02", name: "Hốc List", label: "WEB & DESIGN", color: "#68e4c3", focus: { col: 2.8, row: 9.5 } },
-  { id: "trainer", number: "03", name: "AI Trainer", label: "RESEARCH LAB", color: "#bcb3ff", focus: { col: 9.6, row: 9.5 } },
+  { id: "cotk", number: "01", name: "COTK", label: "GAME STUDIO", color: "#b95428", focus: { col: 9.7, row: 2.7 } },
+  { id: "hoc", number: "02", name: "Hốc List", label: "WEB & DESIGN", color: "#197c71", focus: { col: 2.8, row: 9.5 } },
+  { id: "trainer", number: "03", name: "AI Trainer", label: "RESEARCH LAB", color: "#6656b6", focus: { col: 9.6, row: 9.5 } },
 ] as const;
 
 export const agents = [

@@ -42,9 +42,9 @@ const TIER_DOT_STROKE: Record<Tier, number> = {
 /** Name label text style */
 const NAME_STYLE = new TextStyle({
   fontFamily: "Arial, sans-serif",
-  fontSize: 17,
+  fontSize: 23,
   fill: 0xffffff,
-  stroke: { color: 0x000000, width: 3 },
+  stroke: { color: 0x243e70, width: 4 },
   align: "center",
 });
 
@@ -55,8 +55,11 @@ const INDICATOR_COLORS = {
   error: 0xe74c3c,
 } as const;
 
-/** Sprite size from the agent spritesheet (frame is 64x64 pixels) */
-const FRAME_SIZE = 64;
+const FRAME_SIZE = 96;
+const CHIBI_SCALE = 1.13;
+const ACTIVITY_LABELS: Partial<Record<Status, string>> = {
+  idle: "Sẵn sàng", walking_to_desk: "Đang đi", tool_use: "Đang làm", thinking: "Review",
+};
 
 /**
  * Visual representation of a single AI agent in the isometric office.
@@ -72,6 +75,7 @@ export class AgentSprite extends Container {
 
   private tier: Tier;
   private readonly nameLabel: Text;
+  private readonly activityLabel: Text;
   private readonly statusIndicator: Container;
   private readonly selectionHighlight: Graphics;
   private readonly speechBubble: SpeechBubble;
@@ -82,6 +86,7 @@ export class AgentSprite extends Container {
   private walkPath: GridPosition[] = [];
   private walkOnArrive: (() => void) | null = null;
   private currentGridPos: GridPosition = { col: 0, row: 0 };
+  private pixelOffset = { x: 0, y: 0 };
 
   // Thinking bounce animation
   private _thinkingBounce: ((ticker: Ticker) => void) | null = null;
@@ -106,12 +111,20 @@ export class AgentSprite extends Container {
     // Name label below feet
     this.nameLabel = new Text({ text: agent.name, style: NAME_STYLE });
     this.nameLabel.anchor.set(0.5, 0);
-    this.nameLabel.y = -4;
+    this.nameLabel.y = 1;
     this.addChild(this.nameLabel);
+    this.activityLabel = new Text({
+      text: ACTIVITY_LABELS.idle,
+      style: { fontFamily: "Segoe UI, sans-serif", fontSize: 17, fontWeight: "700",
+        fill: 0x284a81, stroke: { color: 0xffffff, width: 5 } },
+    });
+    this.activityLabel.anchor.set(0.5, 0);
+    this.activityLabel.y = 27;
+    this.addChild(this.activityLabel);
 
     // Status indicator above head
     this.statusIndicator = new Container();
-    this.statusIndicator.y = -FRAME_SIZE - 16;
+    this.statusIndicator.y = -FRAME_SIZE * CHIBI_SCALE - 10;
     this.addChild(this.statusIndicator);
 
     // Speech bubble
@@ -139,6 +152,7 @@ export class AgentSprite extends Container {
    */
   setState(status: Status): void {
     if (this.animController.getStatus() !== status) this.animController.transition(status);
+    this.activityLabel.text = ACTIVITY_LABELS[status] ?? "";
   }
 
   /**
@@ -325,6 +339,7 @@ export class AgentSprite extends Container {
 
     const frames = this.spritesheet.animations[name];
     if (!frames || frames.length === 0) return;
+    if (name !== "walk_side") this.body.scale.x = CHIBI_SCALE;
 
     // Avoid restarting the same animation
     if (this.body.textures === frames) return;
@@ -339,9 +354,10 @@ export class AgentSprite extends Container {
    *  Optional pixel offset prevents visual overlap when multiple agents share a tile. */
   snapToGrid(pos: GridPosition, pixelOffset?: { x: number; y: number }): void {
     this.currentGridPos = { ...pos };
+    this.pixelOffset = pixelOffset ?? { x: 0, y: 0 };
     const screen = isoToScreen(pos.col, pos.row);
-    this.x = screen.x + (pixelOffset?.x ?? 0);
-    this.y = screen.y + (pixelOffset?.y ?? 0);
+    this.x = screen.x + this.pixelOffset.x;
+    this.y = screen.y + this.pixelOffset.y;
     this.zIndex = pos.col + pos.row;
   }
 
@@ -367,6 +383,8 @@ export class AgentSprite extends Container {
 
     const nextGrid = this.walkPath[0];
     const nextScreen = isoToScreen(nextGrid.col, nextGrid.row);
+    nextScreen.x += this.pixelOffset.x;
+    nextScreen.y += this.pixelOffset.y;
     const dx = nextScreen.x - this.x;
     const dy = nextScreen.y - this.y;
     const dist = Math.sqrt(dx * dx + dy * dy);
@@ -375,6 +393,7 @@ export class AgentSprite extends Container {
     // Update walk animation direction
     const animName = walkAnimationForDirection(dx, dy);
     this.playAnimation(animName);
+    if (animName === "walk_side") this.body.scale.x = dx < 0 ? -CHIBI_SCALE : CHIBI_SCALE;
 
     if (dist <= step) {
       // Snap to tile
@@ -404,6 +423,7 @@ export class AgentSprite extends Container {
       if (frames && frames.length > 0) {
         const sprite = new AnimatedSprite(frames);
         sprite.anchor.set(0.5, 1);
+        sprite.scale.set(CHIBI_SCALE);
         sprite.animationSpeed = 0.1;
         sprite.play();
         return sprite;
