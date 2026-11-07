@@ -56,9 +56,12 @@ const INDICATOR_COLORS = {
 } as const;
 
 const FRAME_SIZE = 96;
-const CHIBI_SCALE = 1.13;
+const CHIBI_SCALE = 1.3;
 const ACTIVITY_LABELS: Partial<Record<Status, string>> = {
   idle: "Sẵn sàng", walking_to_desk: "Đang đi", tool_use: "Đang làm", thinking: "Review",
+};
+const ACTIVITY_INK: Partial<Record<Status, number>> = {
+  walking_to_desk: 0x2957a5, tool_use: 0x21664f, thinking: 0x724499,
 };
 
 /**
@@ -153,6 +156,7 @@ export class AgentSprite extends Container {
   setState(status: Status): void {
     if (this.animController.getStatus() !== status) this.animController.transition(status);
     this.activityLabel.text = ACTIVITY_LABELS[status] ?? "";
+    this.activityLabel.style.fill = ACTIVITY_INK[status] ?? 0x284a81;
   }
 
   /**

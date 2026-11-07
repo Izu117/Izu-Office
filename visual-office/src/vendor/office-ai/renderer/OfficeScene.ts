@@ -191,6 +191,7 @@ export class OfficeScene {
     this.pathfinder.setDeskPositions(this.deskManager.getAllDeskPositions());
     for (const [col, row, kind] of furniture) {
       if (kind.startsWith("plant")) this.plant(col, row, kind === "plant_large" ? 1.1 : 0.8);
+      else if (kind === "arcade" || kind === "swatches" || kind === "server") this.studioProp(col, row, kind);
       else if (kind !== "whiteboard") this.placeProp(kind, col, row);
     }
     for (const desk of desks) {
@@ -200,7 +201,7 @@ export class OfficeScene {
     }
 
     this.drawBackWalls();
-    this.board(2.1, 0.5, "IZU OFFICE", "BÀN ĐIỀU PHỐI", 0x4168bd, 1.4);
+    this.board(2.1, 0.5, "IZU OFFICE", "BÀN ĐIỀU PHỐI", 0x4168bd, 1.65);
     this.board(8, 1, "GAME STUDIO", "BUILD DEMO", 0xb95428);
     this.board(4, 7, "WEB STUDIO", "VISUAL QA", 0x197c71);
     this.board(8, 7, "BENCHMARK", "HIMOE OFF", 0x6656b6);
@@ -231,17 +232,51 @@ export class OfficeScene {
     desk.ellipse(6, -2, 52, 18).fill({ color: 0x506c9a, alpha: 0.24 });
     desk.poly([-51,-41, 2,-14, 2,15, -51,-12]).fill(0x8ca6d2);
     desk.poly([2,-14, 52,-39, 52,-11, 2,15]).fill(color);
+    desk.moveTo(11,-8).lineTo(45,-25).stroke({ color: 0x37578c, alpha: 0.45, width: 2 });
     desk.poly([-51,-41, -1,-66, 52,-39, 2,-14]).fill(0xfffbef)
       .stroke({ color: 0x7592be, width: 2 });
     desk.poly([-26,-44, -6,-55, 19,-43, -3,-32]).fill(0x6c8dbd);
     desk.poly([-26,-44, -25,-64, -3,-76, -3,-56]).fill(0x37578c)
       .stroke({ color: 0x233c6e, width: 2 });
     desk.poly([-23,-47, -22,-62, -6,-70, -6,-56]).fill(0xa9dfff);
+    desk.moveTo(-11,-43).lineTo(1,-49).moveTo(-6,-39).lineTo(6,-45)
+      .stroke({ color: 0xdceaff, width: 2 });
     desk.ellipse(31,-41,8,4).fill(0xc8d8ef);
     desk.roundRect(26,-53,10,12,2).fill(0xffbc83).stroke({ color: 0xb77f60, width: 1 });
     desk.position.set(x, y - 12);
+    desk.scale.set(1.1);
     desk.zIndex = col + row + 0.12;
     this.agentLayer.addChild(desk);
+  }
+
+  private studioProp(col: number, row: number, kind: "arcade" | "swatches" | "server"): void {
+    const { x, y } = isoToScreen(col, row);
+    const color = kind === "arcade" ? 0xe28b52 : kind === "swatches" ? 0x59baa0 : 0x8974cf;
+    const prop = new Graphics();
+    prop.ellipse(4, 0, 37, 12).fill({ color: 0x405c85, alpha: 0.21 });
+    prop.poly([25,-58, 43,-67, 43,-9, 25,0]).fill(color)
+      .stroke({ color: 0x344b70, width: 2 });
+    prop.poly([-24,-58, -6,-67, 43,-67, 25,-58]).fill(0xf2f7ff)
+      .stroke({ color: 0x344b70, width: 2 });
+    prop.roundRect(-24,-58,49,58,4).fill(0x344b70);
+    if (kind === "arcade") {
+      prop.roundRect(-17,-49,35,24,3).fill(0xffd695)
+        .rect(-11,-32,23,3).fill(0xc46b46).rect(-5,-40,9,7).fill(0xc46b46);
+      prop.circle(-9,-15,4).fill(0xffaa76).circle(9,-13,3).fill(0x80e1ba);
+    } else if (kind === "swatches") {
+      prop.roundRect(-17,-51,35,42,3).fill(0xf2faf9);
+      [0xffb383, 0x70c9ac, 0xa490e4].forEach((swatch, index) => {
+        prop.roundRect(-12,-46 + index * 11,25,7,2).fill(swatch);
+      });
+    } else {
+      for (const top of [-49, -36, -23]) {
+        prop.roundRect(-17,top,35,9,2).fill(0x58648c)
+          .circle(11,top + 4.5,2).fill(0x86dfb9);
+      }
+    }
+    prop.position.set(x, y - 12);
+    prop.zIndex = col + row + 0.1;
+    this.agentLayer.addChild(prop);
   }
 
   private plant(col: number, row: number, scale: number): void {

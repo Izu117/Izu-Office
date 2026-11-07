@@ -43,7 +43,7 @@ h1, h2, h3, h4, p { margin: 0; }
 [data-state="blocked"] { --dot: #e99b5c; --tone: #fff0df; --ink: #874d27; }
 
 .workspace {
-  display: grid; grid-template-columns: 202px minmax(0,1fr) 294px; gap: 11px;
+  display: grid; grid-template-columns: clamp(200px,14.5vw,248px) minmax(0,1fr) clamp(290px,21vw,358px); gap: 11px;
   height: calc(100dvh - 62px); padding: 11px; max-width: 1920px; margin: auto;
 }
 .rail, .stage {
@@ -65,13 +65,14 @@ h2 span { border-radius: 7px; padding: 2px 5px; font-size: 10px; background: #ed
 .team-group:first-child { margin-top: 1px; }
 .team-group::before { content: ""; width: 8px; height: 8px; background: var(--zone); border-radius: 3px; }
 .agent-list button {
-  position: relative; display: grid; grid-template-columns: 37px minmax(0, 1fr); align-items: center; gap: 7px;
-  width: 100%; min-height: 56px; margin-bottom: 4px; text-align: left; padding: 6px;
+  position: relative; display: grid; grid-template-columns: 42px minmax(0, 1fr); align-items: center; gap: 8px;
+  width: 100%; min-height: 62px; margin-bottom: 5px; text-align: left; padding: 6px;
   border: 1px solid #dce5f3; border-radius: 9px; background: #f9fbff;
 }
-.agent-list button:hover, .agent-list button[aria-pressed="true"] { border-color: #9db6e9; background: #edf3ff; }
+.agent-list button:hover { border-color: #9db6e9; background: #edf3ff; }
+.agent-list button[aria-pressed="true"] { border-color: #6488d1; background: #e8f0ff; box-shadow: inset 3px 0 #4c72c1; }
 .portrait {
-  display: block; width: 37px; height: 37px; flex: none; border-radius: 8px;
+  display: block; width: 42px; height: 42px; flex: none; border-radius: 8px;
   border: 1px solid #d8e4fb; background-color: #e3edff; background-position: 0 0;
   background-size: 800% 400%; background-repeat: no-repeat; image-rendering: pixelated;
 }
@@ -80,9 +81,9 @@ h2 span { border-radius: 7px; padding: 2px 5px; font-size: 10px; background: #ed
 .portrait[data-tier="junior"] { background-image: url("/static/chibi/junior.png"); background-color: #dcf7f1; }
 .portrait[data-tier="senior"] { background-image: url("/static/chibi/senior.png"); background-color: #f9e5f7; }
 .agent-copy { display: grid; line-height: 1.23; gap: 2px; min-width: 0; }
-.agent-copy strong { font-size: 12px; }
-.agent-copy small { font-size: 9.5px; color: var(--muted); }
-.agent-state { font-size: 10px; font-weight: 650; color: var(--ink); }
+.agent-copy strong { font-size: 13px; }
+.agent-copy small { font-size: 10px; color: var(--muted); }
+.agent-state { font-size: 11px; font-weight: 650; color: var(--ink); }
 .agent-state::before { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 4px 1px 0; border-radius: 50%; background: var(--dot); }
 .agent-queued {
   position: absolute; top: 4px; right: 4px; min-width: 16px; padding: 1px 3px; text-align: center;
@@ -124,10 +125,13 @@ h1 { font-size: clamp(19px,2.05vw,30px); line-height: 1.15; letter-spacing: -.04
 .zoom button:hover { background: #edf4ff; }
 #scene-message { position: absolute; top: 45%; left: 0; right: 0; text-align: center; color: var(--deep); }
 
-.task-composer { flex: none; padding: 10px 13px; border-top: 1px solid var(--line); background: #fff; }
+.task-composer {
+  position: relative; z-index: 1; flex: none; padding: 10px 13px;
+  border-top: 2px solid #c2d2ef; background: #f8fbff; box-shadow: 0 -5px 18px #25477e14;
+}
 .composer-heading, .composer-foot { display: flex; align-items: center; gap: 8px; }
 .composer-heading { margin-bottom: 6px; }
-.composer-heading strong { font-size: 13px; color: #2f5088; }
+.composer-heading strong { font-size: 15px; color: #203967; }
 .composer-heading span { color: #637ba2; font-weight: 800; font-size: 8px; letter-spacing: .09em; }
 .composer-inputs { display: grid; grid-template-columns: minmax(88px,.7fr) minmax(112px,1fr) minmax(110px,2fr) auto; gap: 6px; align-items: start; }
 select, textarea {
@@ -141,24 +145,28 @@ textarea { resize: vertical; }
   border: 1px solid #ed9b55; border-radius: 7px; background: #ffc085; color: #502b16;
   padding: 8px 10px; min-height: 36px; font-size: 12px; font-weight: 750; white-space: nowrap;
 }
-.primary:hover { background: #ffad68; }
-.primary:disabled { background: #f4d6b9; border-color: #ebd1b9; color: #765844; }
+.primary { background: #ff9b4f; border-color: #c8702f; padding-inline: 14px; box-shadow: 0 2px 0 #b66530; }
+.primary:hover:not(:disabled) { background: #ffb579; }
+.primary:active:not(:disabled) { box-shadow: none; transform: translateY(2px); }
+.primary:disabled { background: #ffbf8e; border-color: #dfa47b; color: #60402a; box-shadow: none; }
 .primary span { margin-left: 3px; }
-.composer-foot { min-height: 19px; margin-top: 3px; font-size: 10px; color: var(--muted); }
+.composer-foot { min-height: 19px; margin-top: 5px; font-size: 11px; color: var(--muted); }
+#task-feedback[data-state] { padding: 2px 6px; border-radius: 4px; color: var(--ink); background: var(--tone); font-weight: 650; }
 .key-hint { margin-left: auto; white-space: nowrap; }
 .text-button { padding: 0; background: transparent; border: 0; color: #315ab7; font-size: inherit; text-decoration: underline; }
 
 .panel-tabs { display: flex; gap: 5px; margin-top: 9px; }
 .panel-tabs button { padding: 5px 10px; }
 .feed { display: grid; gap: 7px; }
+.feed-heading { margin: 5px 1px 1px; color: #40577d; font-size: 11px; font-weight: 800; }
 .feed-empty { padding: 9px; color: var(--muted); font-size: 12px; }
 .feed-entry {
   display: block; width: 100%; min-width: 0; padding: 8px 9px; border: 1px solid #dce6f5;
   border-left: 3px solid var(--dot, #a1b8e6); border-radius: 8px; background: #f8faff; text-align: left;
 }
 button.feed-entry:hover { background: var(--tone, #eef5ff); }
-.feed-entry strong { color: var(--ink, #38598d); font-size: 11px; }
-.feed-entry p { margin: 3px 0; font-size: 12px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.feed-entry strong { color: var(--ink, #38598d); font-size: 13px; }
+.feed-entry p { margin: 4px 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .feed-entry small { color: #526681; font-size: 11px; }
 .feed-demo { background: #f4f7fc; }
 .detail-card { padding: 11px; background: #f7faff; border: 1px solid #dce6f5; border-radius: 9px; }

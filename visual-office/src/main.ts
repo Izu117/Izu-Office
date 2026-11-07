@@ -130,6 +130,13 @@ function showQueue(): void {
     counter.title = "Việc đang chờ gửi";
   }
   feed.replaceChildren();
+  const heading = (label: string) => {
+    const title = document.createElement("h3");
+    title.className = "feed-heading";
+    title.textContent = label;
+    feed.appendChild(title);
+  };
+  heading("Hàng đợi cục bộ");
   const events = tasks.flatMap((task) => [
     { task, at: task.createdAt, status: "queued" as const, manual: false, description: task.body },
     ...task.updates.map((update) => ({
@@ -159,10 +166,12 @@ function showQueue(): void {
     empty.textContent = "Việc bạn giao sẽ xuất hiện ở đây.";
     feed.appendChild(empty);
   }
+  heading("Hoạt động mô phỏng");
   for (const agent of [agents[0], agents[1], agents[4]]) {
     const demo = document.createElement("div");
     demo.className = "feed-entry feed-demo";
-    demo.innerHTML = '<strong></strong><p></p><small>Mô phỏng</small>';
+    demo.dataset.state = agent.state;
+    demo.innerHTML = "<strong></strong><p></p>";
     demo.querySelector("strong")!.textContent = agent.name + " · " + stateNames[agent.state];
     demo.querySelector("p")!.textContent = agent.task;
     feed.appendChild(demo);
@@ -207,11 +216,13 @@ function setupQueue(): void {
     try {
       lastSaved = enqueue(project.value, recipient.value, body).id;
     } catch {
+      element("task-feedback").dataset.state = "blocked";
       element("task-feedback").textContent = "Chưa lưu được. Nội dung vẫn ở ô nhập.";
       return;
     }
     draft.value = "";
     send.disabled = true;
+    element("task-feedback").dataset.state = "done";
     element("task-feedback").textContent = "Đã lưu — chưa gửi AI · " + shortId(lastSaved);
     openSaved.hidden = false;
     showQueue();
