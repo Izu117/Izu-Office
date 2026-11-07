@@ -46,3 +46,16 @@
 - Vite build, 8 visual tests and 53 IMAO tests passed. The existing
   runner fixture passed Stop, timeout and backend interruption with no
   surviving fixture process. No model turn was sent.
+
+### T007 · Real exec smoke awaiting approval
+
+- `Start-VisualOffice.ps1 -RealRunnerSmoke` enables one fixed task
+  at `/?phase4a-smoke=1`. It targets a separate Git root containing
+  only the committed synthetic README. Business roots stay blocked.
+- Preflight resolved native Codex 0.165.0, verified ChatGPT login in
+  the allowlisted child environment, verified the clean README root
+  and read it under the named MXC read-only profile. The Windows Job
+  host ran the exact native binary with `--version` as a no-model check.
+- The UI shows the exact contract, root, model, 60-second timeout
+  and quota warning. Edge reached AWAITING_APPROVAL without sending
+  an approval. T007/T008 remain open pending real runtime evidence.

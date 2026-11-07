@@ -514,6 +514,11 @@ async function start(): Promise<void> {
   selectAgent("claude", false);
   await scene.init(element("office-canvas"));
   scene.selectAgent(selectedAgent);
+  if (new URLSearchParams(location.search).has("phase4a-smoke")) {
+    element("agent-detail").hidden = true;
+    setPanel("detail");
+    void runner.prepareSmoke();
+  }
   for (const zone of [{ id: "all", number: "⌗", name: "Toàn cảnh", color: "#5782c6" }, ...rooms]) {
     const button = document.createElement("button");
     button.type = "button";

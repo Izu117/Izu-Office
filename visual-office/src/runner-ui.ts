@@ -1,10 +1,11 @@
-type Draft = { id: string; project: string; prompt: string };
+type Draft = { id: string; project: string; prompt: string; seconds?: number };
 type Snapshot = {
   id?: string; state: string; activity?: string; command?: string; result?: string; stderr?: string;
   startedAt?: string; finishedAt?: string; usage?: { input: number; output: number };
+  sessionId?: string; synthetic?: boolean;
 };
 type Approval = { token: string; root: string; model: string; mode: string; blocked: boolean;
-  synthetic: boolean; seconds: number; state: string };
+  synthetic: boolean; realSmoke?: boolean; seconds: number; state: string };
 
 export function setupRunner() {
   const node = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById("runner-" + id) as T;
@@ -37,12 +38,13 @@ export function setupRunner() {
     const text = [snapshot.state, snapshot.activity, snapshot.command, snapshot.stderr, snapshot.result,
       snapshot.startedAt && "Bắt đầu " + new Date(snapshot.startedAt).toLocaleTimeString(),
       snapshot.finishedAt && "Kết thúc " + new Date(snapshot.finishedAt).toLocaleTimeString(),
-      snapshot.usage && "Token fixture: " + snapshot.usage.input + " vào / " + snapshot.usage.output + " ra",
+      snapshot.sessionId && "Session " + snapshot.sessionId,
+      snapshot.usage && (snapshot.synthetic ? "Token fixture: " : "Token Codex: ") + snapshot.usage.input + " vào / " + snapshot.usage.output + " ra",
     ].filter(Boolean).join(" · ");
     node("state").textContent = text;
     stop.hidden = snapshot.state !== "RUNNING";
     node<HTMLButtonElement>("review").disabled = snapshot.state === "RUNNING";
-    timeout.disabled = snapshot.state === "RUNNING";
+    timeout.disabled = snapshot.state === "RUNNING" || draft?.project === "smoke";
     if (snapshot.id && snapshot.state !== "DRAFT") {
       activity.hidden = false;
       activity.textContent = "Codex Sol · " + snapshot.id.slice(0, 8) + " · " + text;
@@ -77,7 +79,7 @@ export function setupRunner() {
       approve.disabled = reviewed.blocked;
       node("target").textContent = [
         "Project " + current.project, reviewed.root, "Codex Sol", reviewed.mode, reviewed.model,
-        reviewed.seconds + " giây", reviewed.synthetic ? "FIXTURE · 0 quota" :
+        reviewed.seconds + " giây", reviewed.realSmoke ? "SMOKE THẬT · Sẽ dùng quota Codex ChatGPT" : reviewed.synthetic ? "FIXTURE · 0 quota" :
           "Chạy thật sẽ dùng quota Codex · BLOCKED: chưa xác minh cách ly tool/hook khi chạy nền.",
       ].join(" · ");
       node<HTMLTextAreaElement>("contract").value = current.prompt;
@@ -128,6 +130,20 @@ export function setupRunner() {
 
   return {
     review,
+    async prepareSmoke() {
+      try {
+        const prepared = await request<Draft>("smoke", {});
+        if (!prepared.id) return;
+        document.getElementById("detail-panel")!.prepend(card);
+        draft = prepared;
+        card.hidden = false;
+        timeout.value = String(prepared.seconds);
+        await review();
+      } catch {
+        card.hidden = false;
+        render({ state: "UNKNOWN", activity: "Không đọc được smoke draft." });
+      }
+    },
     show(current?: Draft) {
       const epoch = ++generation;
       clearTimeout(timer);

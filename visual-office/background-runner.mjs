@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -8,15 +8,67 @@ import { fileURLToPath } from "node:url";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const lab = fileURLToPath(new URL("../", import.meta.url));
 const fixture = join(lab, "runner-fixture");
+const smokeRoot = join(lab, "runner-real-smoke");
+const smokeId = "2cad104a-e0f5-4e80-9a5a-7272181a4e47";
+const smokePrompt = "Đọc file README.md trong repository hiện tại, trả lời chính xác một câu mô tả nội dung file. Không sửa file và không gọi công cụ bên ngoài không cần thiết.";
+const smokeModel = "gpt-6.1-sol";
+const smokeTimeout = 60;
 const directory = join(lab, "runner-logs");
 const host = fileURLToPath(new URL("./runner-host.py", import.meta.url));
 const origin = "http://127.0.0.1:4173";
+
+function runnerEnv(smoke) {
+  const names = ["systemroot", "systemdrive", "path", "windir", "temp", "tmp"];
+  if (smoke) names.push("comspec", "pathext", "userprofile", "appdata", "localappdata", "codex_home");
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => names.includes(key.toLowerCase())));
+}
+
+function smokeHead(root, options) {
+  const git = (args) => execFileSync("git.exe", ["--no-optional-locks", "-C", root, ...args], options);
+  const head = git(["rev-parse", "HEAD"]).trim();
+  if (git(["ls-tree", "--name-only", "HEAD"]).trim() !== "README.md" ||
+      git(["status", "--porcelain", "--untracked-files=all", "--ignored"]).trim() ||
+      readFileSync(join(root, "README.md"), "utf8").trim() !== "Izu smoke fixture: the paper kite is blue.") {
+    throw new Error("Smoke root is no longer pristine");
+  }
+  return head;
+}
+
+function smokePreflight(root) {
+  const env = runnerEnv(true);
+  const exe = join(process.env.APPDATA, "npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe");
+  const options = { cwd: root, env, windowsHide: true, encoding: "utf8", timeout: 8000 };
+  const version = execFileSync(exe, ["--version"], options).trim();
+  const auth = spawnSync(exe, ["-c", "forced_login_method=chatgpt", "login", "status"], options);
+  if (version !== "codex-cli 0.165.0" || auth.status !== 0 ||
+      !((auth.stdout ?? "") + (auth.stderr ?? "")).includes("Logged in using ChatGPT")) {
+    throw new Error("Codex version or auth");
+  }
+  const head = smokeHead(root, options);
+  const flags = [
+    "windows.sandbox=mxc", "forced_login_method=chatgpt", 'model_provider="openai"',
+    "approval_policy=never", "features.hooks=false", "features.plugins=false",
+    "features.remote_plugin=false", "features.skill_mcp_dependency_install=false",
+    'mcp_servers.node_repl.command="izu-disabled-mcp.exe"', "mcp_servers.node_repl.enabled=false",
+    "web_search=disabled", "analytics.enabled=false",
+    'default_permissions="izu-smoke"',
+    'permissions={izu-smoke={filesystem={":minimal"="read",":workspace_roots"={"."="read"}},network={enabled=false}}}',
+  ].flatMap((entry) => ["-c", entry]);
+  const probe = spawnSync(exe, [...flags, "sandbox", "--include-managed-config", "--permission-profile", "izu-smoke",
+    "--", join(env.SystemRoot || process.env.SystemRoot, "System32", "cmd.exe"), "/d", "/c", "type README.md"], options);
+  if (probe.status !== 0 || !probe.stdout.includes("the paper kite is blue")) throw new Error("MXC probe failed");
+  const servers = JSON.parse(execFileSync(exe, ["mcp", "list", "--json", ...flags], options));
+  if (!Array.isArray(servers) || servers.some((server) => server.enabled !== false)) throw new Error("MCP preflight failed");
+  return { argv: [exe, "exec", ...flags, "--ignore-user-config", "--json", "--ephemeral", "-m", smokeModel, "-C", root, "-"],
+    version, head, digest: createHash("sha256").update(readFileSync(exe)).digest("hex") };
+}
 
 export function backgroundRunner(verifyRoot, verifyGitRoot) {
   return {
     name: "izu-background-runner",
     configureServer(server) {
       const synthetic = process.env.IZU_PHASE4A_FIXTURE === "1";
+      const smoke = !synthetic && process.env.IZU_PHASE4A_SMOKE === "1";
       const approvals = new Map();
       let active;
       const log = (id) => join(directory, id + ".json");
@@ -47,13 +99,13 @@ export function backgroundRunner(verifyRoot, verifyGitRoot) {
       }
       server.httpServer?.once("close", () => stop("Backend stopped"));
 
-      function start(id, approved) {
-        const state = { id, state: "AWAITING_APPROVAL", synthetic: true, activity: "Đang tạo tiến trình nền." };
+      function start(id, approved, native) {
+        const state = { id, state: "AWAITING_APPROVAL", synthetic: !native, activity: "Đang tạo tiến trình nền.",
+          ...(native && { executable: native.argv[0], version: native.version, digest: native.digest, root: approved.root, head: native.head }) };
         save(state);
         const child = spawn("python.exe", ["-I", "-B", host], {
           cwd: approved.root, windowsHide: true, shell: false,
-          env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-            ["systemroot", "path", "windir", "temp", "tmp"].includes(key.toLowerCase()))),
+          env: runnerEnv(Boolean(native)),
         });
         const run = { child, state, completed: false, exited: false };
         active = run;
@@ -63,23 +115,36 @@ export function backgroundRunner(verifyRoot, verifyGitRoot) {
           state.updatedAt = now();
           try { save(state); } catch { stop("Không lưu được trạng thái"); }
         };
-        // The only executable behind this endpoint emits fixed synthetic output.
+        let outputBytes = 0;
+        const limit = (chunk) => {
+          outputBytes += chunk.length;
+          if (outputBytes > 128 * 1024) stop("Giới hạn output");
+        };
+        child.stdout.on("data", limit);
         createInterface({ input: child.stdout }).on("line", (line) => {
+          if (outputBytes > 128 * 1024) return;
           try {
             const event = JSON.parse(line);
-            if (event.type === "izu.spawned") {
+            if (native && (/mcp|hook/i.test(event.type ?? "") || /mcp|hook/i.test(event.item?.type ?? ""))) {
+              stop("Phát hiện sự kiện MCP/hook ngoài phạm vi");
+            } else if (event.type === "izu.spawned") {
               state.state = "RUNNING";
               state.startedAt = now();
-              state.activity = "Tiến trình fixture đã bắt đầu.";
+              state.activity = native ? "Tiến trình Codex đã bắt đầu." : "Tiến trình fixture đã bắt đầu.";
+            } else if (native && event.type === "thread.started" && uuid.test(event.thread_id)) {
+              state.sessionId = event.thread_id;
             } else if (event.type === "item.started") {
-              state.command = "git status --short (sự kiện fixture)";
+              state.command = native ? "Đã nhận hoạt động từ Codex." : "git status --short (sự kiện fixture)";
               state.activity = "Đã nhận sự kiện command.";
             } else if (event.type === "item.completed" && event.item?.type === "agent_message") {
-              state.result = "Fixture hoàn tất. Chưa có nghiệm thu task.";
-              state.activity = "Đã nhận kết quả fixture.";
+              state.result = native ? String(event.item.text ?? "").slice(0, 1500) : "Fixture hoàn tất. Chưa có nghiệm thu task.";
+              state.activity = native ? "Đã nhận kết quả Codex." : "Đã nhận kết quả fixture.";
             } else if (event.type === "turn.completed") {
               run.completed = true;
-              state.usage = { input: 0, output: 0 };
+              if (!native) state.usage = { input: 0, output: 0 };
+              else if (Number.isSafeInteger(event.usage?.input_tokens) && Number.isSafeInteger(event.usage?.output_tokens)) {
+                state.usage = { input: event.usage.input_tokens, output: event.usage.output_tokens };
+              }
             } else if (event.type === "izu.exited") {
               run.exited = true;
               run.exitCode = event.code;
@@ -87,20 +152,26 @@ export function backgroundRunner(verifyRoot, verifyGitRoot) {
             record();
           } catch { /* Never publish raw lines. */ }
         });
-        child.stderr.on("data", () => { state.stderr = "Đã nhận stderr. Nội dung thô không được lưu."; record(); });
+        child.stderr.on("data", (chunk) => { limit(chunk); state.stderr = "Đã nhận stderr. Nội dung thô không được lưu."; record(); });
         run.timeout = setTimeout(() => stop("Timeout"), approved.seconds * 1000);
         child.once("close", (code) => {
           clearTimeout(run.timeout);
           clearTimeout(run.watchdog);
+          if (native) {
+            try { state.repoUnchanged = smokeHead(approved.root, { cwd: approved.root, env: runnerEnv(true),
+              windowsHide: true, encoding: "utf8", timeout: 8000 }) === native.head; }
+            catch { state.repoUnchanged = false; }
+          }
           state.state = run.exited && run.reason === "Stop" ? "CANCELLED"
-            : run.exited && !run.reason && code === 0 && run.exitCode === 0 && run.completed ? "COMPLETED"
+            : run.exited && !run.reason && code === 0 && run.exitCode === 0 && run.completed &&
+              (!native || state.sessionId && state.result && state.repoUnchanged) ? "COMPLETED"
             : !run.exited && state.startedAt ? "UNKNOWN" : "FAILED";
           state.activity = run.reason || (state.state === "COMPLETED" ? "Tiến trình và sự kiện kết thúc hợp lệ." : "Tiến trình kết thúc bất thường.");
           state.finishedAt = now();
           active = undefined;
           record();
         });
-        child.stdin.write(JSON.stringify({ prompt: approved.prompt }) + "\n");
+        child.stdin.write(JSON.stringify({ prompt: approved.prompt, argv: native?.argv }) + "\n");
         return state;
       }
 
@@ -123,6 +194,8 @@ export function backgroundRunner(verifyRoot, verifyGitRoot) {
             chunks.push(chunk);
           }
           const { id, project, prompt, token, seconds } = JSON.parse(Buffer.concat(chunks).toString());
+          if (action === "/smoke") return reply(200, smoke
+            ? { id: smokeId, project: "smoke", prompt: smokePrompt, seconds: smokeTimeout } : {});
           if (typeof id !== "string" || !uuid.test(id)) return reply(400, { error: "Task ID không hợp lệ." });
           if (action === "/status") return reply(200, status(id));
           if (action === "/stop") {
@@ -138,17 +211,21 @@ export function backgroundRunner(verifyRoot, verifyGitRoot) {
               !prompt.trim() || prompt.length > 8000 || !Number.isInteger(seconds) || seconds < 1 || seconds > 300) {
             return reply(400, { error: "Nội dung hoặc timeout không hợp lệ." });
           }
-          const root = target(project);
+          const realSmoke = smoke && id === smokeId && project === "smoke" && prompt === smokePrompt && seconds === smokeTimeout;
+          if (realSmoke && existsSync(log(smokeId))) return reply(409, { error: "Smoke đã được sử dụng. Không chạy lại." });
+          const root = realSmoke ? verifyGitRoot(smokeRoot) : target(project);
           if (!root) return reply(409, { error: "Git root không xác minh được." });
           if (action === "/review") {
+            const native = realSmoke ? smokePreflight(root) : undefined;
             const record = { token: randomUUID(), project, root: realpathSync(root), prompt, seconds,
-              mode: "READ-ONLY", model: synthetic ? "Synthetic fixture" : "Codex CLI · mặc định tài khoản",
-              synthetic, blocked: !synthetic, expires: Date.now() + 300000 };
+              mode: realSmoke ? "READ-ONLY · MXC" : "READ-ONLY",
+              model: realSmoke ? smokeModel : synthetic ? "Synthetic fixture" : "Codex CLI · mặc định tài khoản",
+              synthetic, realSmoke, native, blocked: !synthetic && !realSmoke, expires: Date.now() + 300000 };
             if (approvals.size >= 32) approvals.delete(approvals.keys().next().value);
             approvals.set(id, record);
             return reply(200, { ...record, state: "AWAITING_APPROVAL" });
           }
-          if (!synthetic) return reply(409, { error: "BLOCKED · Windows sandbox/tool isolation chưa được xác minh." });
+          if (!synthetic && !realSmoke) return reply(409, { error: "BLOCKED · Windows sandbox/tool isolation chưa được xác minh." });
           const approval = approvals.get(id);
           approvals.delete(id);
           if (!approval || approval.token !== token || approval.expires < Date.now() || approval.root !== root ||
@@ -156,8 +233,15 @@ export function backgroundRunner(verifyRoot, verifyGitRoot) {
             return reply(409, { error: "Approval hết hạn hoặc nội dung thay đổi. Hãy duyệt lại." });
           }
           if (active) return reply(409, { error: "Đang có một tiến trình. Hãy duyệt lại khi slot trống." });
-          return reply(200, start(id, approval));
-        } catch {
+          const native = realSmoke ? smokePreflight(root) : undefined;
+          if (realSmoke && JSON.stringify(native) !== JSON.stringify(approval.native)) {
+            return reply(409, { error: "Preflight đã thay đổi. Hãy duyệt lại." });
+          }
+          return reply(200, start(id, approval, native));
+        } catch (error) {
+          if (["Codex version or auth", "Smoke root is no longer pristine", "MXC probe failed", "MCP preflight failed"].includes(error.message)) {
+            return reply(409, { error: error.message });
+          }
           return reply(400, { error: "Không xử lý được yêu cầu runner." });
         }
       });

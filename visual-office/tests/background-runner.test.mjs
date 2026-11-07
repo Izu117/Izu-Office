@@ -24,7 +24,9 @@ function client() {
 
 test("background approvals are exact, revocable, and lost on server restart", async () => {
   const saved = process.env.IZU_PHASE4A_FIXTURE;
+  const savedSmoke = process.env.IZU_PHASE4A_SMOKE;
   try {
+    process.env.IZU_PHASE4A_SMOKE = "0";
     process.env.IZU_PHASE4A_FIXTURE = "1";
     const request = client();
     const draft = { id: randomUUID(), project: "hoc", prompt: "fixture contract", seconds: 60 };
@@ -44,12 +46,22 @@ test("background approvals are exact, revocable, and lost on server restart", as
 
     process.env.IZU_PHASE4A_FIXTURE = "0";
     const production = client();
+    assert.deepEqual((await production("smoke", {})).response, {});
     const preview = (await production("review", draft)).response;
     assert.equal(preview.blocked, true);
     assert.equal((await production("approve", { ...draft, token: preview.token })).code, 409);
     assert.equal((await production("status", draft)).response.state, "DRAFT");
+    process.env.IZU_PHASE4A_SMOKE = "1";
+    const smoke = client();
+    const fixed = (await smoke("smoke", {})).response;
+    assert.equal(fixed.seconds, 60);
+    assert.equal((await smoke("review", { ...fixed, prompt: "Different prompt" })).code, 409);
+    assert.equal((await smoke("review", { ...fixed, id: randomUUID() })).code, 409);
+    assert.equal((await smoke("approve", draft)).code, 409);
   } finally {
     if (saved === undefined) delete process.env.IZU_PHASE4A_FIXTURE;
     else process.env.IZU_PHASE4A_FIXTURE = saved;
+    if (savedSmoke === undefined) delete process.env.IZU_PHASE4A_SMOKE;
+    else process.env.IZU_PHASE4A_SMOKE = savedSmoke;
   }
 });

@@ -1,4 +1,5 @@
-"""Local synthetic transport. The Windows Job is closed on host exit."""
+"""Local transport. The Windows Job is closed on host exit."""
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ def run():
     prompt = request["prompt"]
     if not isinstance(prompt, str):
         raise ValueError("Invalid prompt")
+    args = request.get("argv")
     job = WindowsJob()
     child = None
     assigned = False
@@ -45,15 +47,21 @@ def run():
 
     try:
         child = subprocess.Popen(
-            [sys.executable, "-I", "-S", "-B", "-c", FIXTURE],
+            args or [sys.executable, "-I", "-S", "-B", "-c", FIXTURE],
             stdin=subprocess.PIPE, stdout=sys.stdout, stderr=sys.stderr,
-            creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True,
+            creationflags=subprocess.CREATE_NO_WINDOW | (4 if args else 0), close_fds=True,
         )
         job.assign(child)
         assigned = True
+        if args:
+            resume = ctypes.WinDLL("ntdll").NtResumeProcess
+            resume.argtypes = [ctypes.c_void_p]
+            resume.restype = ctypes.c_long
+            if resume(int(child._handle)) != 0:
+                raise OSError("Could not resume Codex inside the job")
         emit({"type": "izu.spawned", "pid": child.pid})
         threading.Thread(target=watch_parent, daemon=True).start()
-        child.stdin.write(json.dumps(prompt, ensure_ascii=True).encode("ascii") + b"\n")
+        child.stdin.write((prompt if args else json.dumps(prompt, ensure_ascii=True)).encode("utf-8") + b"\n")
         child.stdin.close()
         while child.poll() is None:
             if stopping.wait(0.05):

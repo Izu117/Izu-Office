@@ -1,7 +1,8 @@
 [CmdletBinding()]
-param([switch]$Install, [switch]$RunnerFixture)
+param([switch]$Install, [switch]$RunnerFixture, [switch]$RealRunnerSmoke)
 
 $ErrorActionPreference = 'Stop'
+if ($RunnerFixture -and $RealRunnerSmoke) { throw 'Choose only one runner mode.' }
 $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'runs/phase3a-lab/app'
 $items = 'package.json', 'package-lock.json', 'index.html', 'src', 'public', 'tests',
@@ -14,8 +15,23 @@ foreach ($item in $items) {
 
 Push-Location -LiteralPath $app
 $previousFixture = $env:IZU_PHASE4A_FIXTURE
+$previousSmoke = $env:IZU_PHASE4A_SMOKE
 try {
     $env:IZU_PHASE4A_FIXTURE = if ($RunnerFixture) { '1' } else { '0' }
+    $env:IZU_PHASE4A_SMOKE = if ($RealRunnerSmoke) { '1' } else { '0' }
+    if ($RealRunnerSmoke) {
+        $smoke = Join-Path (Split-Path -Parent $app) 'runner-real-smoke'
+        if (-not (Test-Path -LiteralPath $smoke)) {
+            New-Item -ItemType Directory -Path $smoke | Out-Null
+            Set-Content -LiteralPath (Join-Path $smoke 'README.md') -Encoding ascii -Value 'Izu smoke fixture: the paper kite is blue.'
+            git.exe -C $smoke init --quiet --template=
+            if ($LASTEXITCODE) { throw 'Could not initialize the smoke repository.' }
+            git.exe -C $smoke -c core.hooksPath=NUL add -- README.md
+            if ($LASTEXITCODE) { throw 'Could not stage the smoke README.' }
+            git.exe -C $smoke -c core.hooksPath=NUL -c commit.gpgsign=false -c user.name='Izu Fixture' -c user.email='fixture@local.invalid' commit --quiet -m 'Synthetic README'
+            if ($LASTEXITCODE) { throw 'Could not commit the smoke README.' }
+        }
+    }
     if ($RunnerFixture) {
         $fixture = Join-Path (Split-Path -Parent $app) 'runner-fixture'
         New-Item -ItemType Directory -Path $fixture -Force | Out-Null
@@ -34,5 +50,6 @@ try {
 }
 finally {
     $env:IZU_PHASE4A_FIXTURE = $previousFixture
+    $env:IZU_PHASE4A_SMOKE = $previousSmoke
     Pop-Location
 }
