@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -8,7 +8,7 @@ import { verifiedRoot } from "./cli-bridge.mjs";
 const origin = "http://127.0.0.1:4173";
 const active = new Map();
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const tools = ["*", "edit", "write", "bash", "webfetch", "websearch", "read", "glob", "grep", "list", "task", "external_directory"];
+const tools = ["*", "edit", "write", "bash", "webfetch", "websearch", "read", "glob", "grep", "list", "task", "external_directory", "skill"];
 const permission = Object.fromEntries(tools.map((tool) => [tool, "deny"]));
 const redact = (text) => text.replace(/((?:authorization|api[_-]?key|access[_-]?token|password|secret)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s"',}]+/gi, "$1[REDACTED]")
   .replace(/\b(?:sk-|sk_)[a-zA-Z0-9_-]{16,}\b/g, "[REDACTED]");
@@ -17,12 +17,17 @@ function configDirectory(runsRoot) {
   const cwd = join(runsRoot, "deepseek-ro");
   mkdirSync(cwd, { recursive: true });
   const path = join(cwd, "opencode.json");
-  if (!existsSync(path)) writeFileSync(path, JSON.stringify({ permission, agent: {
+  const isSafe = () => {
+    try {
+      const config = JSON.parse(readFileSync(path, "utf8"));
+      return tools.every((tool) => config?.permission?.[tool] === "deny" &&
+        config?.agent?.["izu-ro"]?.permission?.[tool] === "deny");
+    } catch { return false; }
+  };
+  if (!isSafe()) writeFileSync(path, JSON.stringify({ permission, agent: {
     "izu-ro": { description: "Read-only analysis of attached input", mode: "primary", permission },
-  } }, null, 2), { flag: "wx" });
-  const config = JSON.parse(readFileSync(path, "utf8"));
-  if (!tools.every((tool) => config.permission?.[tool] === "deny" &&
-      config.agent?.["izu-ro"]?.permission?.[tool] === "deny")) throw new Error("Unsafe read-only agent configuration.");
+  } }, null, 2));
+  if (!isSafe()) throw new Error("Unsafe read-only agent configuration.");
   return cwd;
 }
 
