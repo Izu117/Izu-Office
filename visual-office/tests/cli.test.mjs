@@ -1,10 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cliBridge, observeSessions } from "../cli-bridge.mjs";
+import { cliBridge, observeSessions, verifiedRoot } from "../cli-bridge.mjs";
 import { bindSession, confirmHandoff, currentStatus, enqueue, readQueue, updateTask } from "../src/task-queue.ts";
+
+test("the bridge allowlist contains the exact project roots and rejects unknown IDs", () => {
+  const source = readFileSync(new URL("../cli-bridge.mjs", import.meta.url), "utf8");
+  const match = source.match(/const projects = new Map\(\[([\s\S]*?)\]\);/);
+  assert.ok(match, "project map must remain an explicit allowlist");
+  const projects = new Map(JSON.parse("[" + match[1].replace(/,\s*$/, "") + "]"));
+  assert.deepEqual([...projects], [
+    ["lora", "G:\\AI-Workstation\\Projects\\LoRA"],
+    ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
+    ["auto", "G:\\AI-Workstation\\Projects\\COTK-Auto-Bot"],
+  ]);
+  for (const project of ["unknown", "cotk", "cotk-restoration", "trainer", "C:\\Windows", "__proto__", "toString", "", null, undefined]) {
+    assert.equal(projects.get(project), undefined);
+    assert.equal(verifiedRoot(project), undefined);
+  }
+});
 
 test("a handoff preserves older tasks and records no inferred result", async () => {
   const items = new Map();

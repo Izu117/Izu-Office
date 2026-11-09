@@ -63,9 +63,9 @@ Nhập `OPEN` trong terminal để chạy CLI tương ứng. Sau khi đọc quy 
 và kiểm tra scope, tự dán và gửi contract. Chọn **Xác nhận đã bàn giao**
 sau khi gửi. Xác nhận này là ghi tay, độc lập với kết quả task.
 
-- LoRA dùng checkout `Projects/AI_Anime` của `LoRA-training`.
-- Hốc List dùng checkout `Projects/Hoc-List`.
-- Auto dùng worktree `Projects/COTK-Auto-Bot-wt-live-harden`.
+- LoRA dùng checkout `G:\AI-Workstation\Projects\LoRA` của `LoRA-training`.
+- Hốc List dùng checkout `G:\AI-Workstation\Projects\Hoc-List` (chỉ đọc).
+- Auto dùng checkout `G:\AI-Workstation\Projects\COTK-Auto-Bot`.
 
 Task của các mã dự án đã ngừng sử dụng vẫn xem được trong nhật ký với nhãn
 **Dự án cũ · ngoài phạm vi**. Mã dự án và dữ liệu đã lưu được giữ nguyên.
