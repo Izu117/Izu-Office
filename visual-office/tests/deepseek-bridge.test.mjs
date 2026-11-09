@@ -8,17 +8,24 @@ import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { deepseekBridge } from "../deepseek-bridge.mjs";
 
-const evidence = resolve("runs/ds-004-a");
+const evidence = resolve("runs/ds-004-skill");
 mkdirSync(evidence, { recursive: true });
 const stub = fileURLToPath(new URL("./fixtures/stub-opencode.mjs", import.meta.url));
 const headers = { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173", "x-izu-cli": "1" };
-function setup(timeoutMs = 4000) {
+function setup(timeoutMs = 4000, verifyConfig = false) {
   const home = mkdtempSync(join(evidence, "fixture-"));
   const root = join(home, "project");
   mkdirSync(root);
+  const cliStub = verifyConfig ? join(home, "check-config.mjs") : stub;
+  if (verifyConfig) writeFileSync(cliStub, `
+    import assert from "node:assert/strict";
+    import { readFileSync } from "node:fs";
+    (${assertSafeConfig.toString()})(JSON.parse(readFileSync("opencode.json", "utf8")));
+    await import(${JSON.stringify(new URL("./fixtures/stub-opencode.mjs", import.meta.url).href)});
+  `);
   let handler;
   deepseekBridge({ resolveRoot: (id) => id === "hoc" ? root : undefined,
-    runsRoot: home, timeoutMs, cli: process.execPath, cliArgsPrefix: [stub] })
+    runsRoot: home, timeoutMs, cli: process.execPath, cliArgsPrefix: [cliStub] })
     .configureServer({ middlewares: { use: (path, fn) => { assert.equal(path, "/__izu/ds"); handler = fn; } } });
   async function call(path = "/run", body = {}, overrides = {}) {
     const req = Object.assign(Readable.from([typeof body === "string" ? body : JSON.stringify(body)]), {
@@ -35,6 +42,12 @@ async function waitFor(predicate) {
   assert.fail("condition did not become true");
 }
 function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
+function assertSafeConfig(config) {
+  for (const tool of ["*", "edit", "write", "bash", "webfetch", "websearch", "read", "glob", "grep", "list", "task", "external_directory", "skill"]) {
+    assert.equal(config.permission[tool], "deny");
+    assert.equal(config.agent["izu-ro"].permission[tool], "deny");
+  }
+}
 
 test("DeepSeek success preserves prompt argv, denies all tools, parses tokens and writes evidence", async () => {
   const { run, root, home } = setup();
@@ -51,12 +64,31 @@ test("DeepSeek success preserves prompt argv, denies all tools, parses tokens an
   assert.equal(args.includes("--auto"), false);
   assert.equal(cwd, join(home, "deepseek-ro"));
   const config = JSON.parse(readFileSync(join(cwd, "opencode.json")));
-  for (const tool of ["*", "edit", "write", "bash", "webfetch", "websearch", "read", "glob", "grep", "list", "task", "external_directory"]) {
-    assert.equal(config.agent["izu-ro"].permission[tool], "deny");
-  }
+  assertSafeConfig(config);
   const saved = join(home, "deepseek-runs", body.runId);
   for (const name of ["stdout.txt", "stderr.txt", "events.jsonl", "result.json"]) assert.ok(existsSync(join(saved, name)));
 });
+
+for (const scenario of ["missing skill", "top-level allow", "agent allow", "invalid JSON", "null JSON"]) {
+  test(`DeepSeek regenerates ${scenario} config before executing the stub`, async () => {
+    const { run, home } = setup(4000, true);
+    const cwd = join(home, "deepseek-ro");
+    mkdirSync(cwd);
+    const permission = Object.fromEntries(["*", "edit", "write", "bash", "webfetch", "websearch", "read", "glob", "grep", "list", "task", "external_directory", "skill"].map((tool) => [tool, "deny"]));
+    const config = { permission: { ...permission }, agent: { "izu-ro": { permission: { ...permission } } } };
+    if (scenario === "missing skill") {
+      delete config.permission.skill;
+      delete config.agent["izu-ro"].permission.skill;
+    }
+    if (scenario === "top-level allow") config.permission.bash = "allow";
+    if (scenario === "agent allow") config.agent["izu-ro"].permission.bash = "allow";
+    const path = join(cwd, "opencode.json");
+    writeFileSync(path, scenario === "invalid JSON" ? "{bad" : scenario === "null JSON" ? "null" : JSON.stringify(config));
+    const { code, body } = await run("success");
+    assert.equal(code, 200); assert.equal(body.ok, true); assert.equal(body.exitCode, 0);
+    assertSafeConfig(JSON.parse(readFileSync(path, "utf8")));
+  });
+}
 
 test("DeepSeek failures include stderr, nonzero exit, malformed JSON, empty output and tool attempts", async () => {
   const { run } = setup();
