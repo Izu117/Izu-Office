@@ -8,7 +8,7 @@ import { DeskManager } from "./DeskManager";
 import { Pathfinder } from "./Pathfinder";
 import { isoToScreen } from "./utils/isometric";
 import { agents, rooms, type DemoState } from "../../../demo";
-import { desks, floorTheme, furniture, grid, idleZones, SIZE, walkableGrid } from "../../../layout";
+import { coordinatorSign, deskApproach, deskDepth, desks, floorBacking, floorTheme, furniture, grid, idleZones, poolLabelOffsets, roomSigns, rugs, scene1Assets, SIZE, walkableGrid } from "../../../layout";
 import { IdleBehavior } from "../../../idle-behavior";
 
 const poses: Record<DemoState, Status> = {
@@ -31,6 +31,7 @@ export class OfficeScene {
   private readonly sprites = new Map<string, AgentSprite>();
   private readonly agentSheets = new Map<Tier, Spritesheet>();
   private tilesheet!: Spritesheet;
+  private readonly scene1Textures = new Map<string, Texture>();
   private camera!: CameraController;
   private container!: HTMLElement;
   private resizeObserver!: ResizeObserver;
@@ -214,16 +215,36 @@ export class OfficeScene {
       this.agentSheets.set(tier, sheet);
     }));
     this.tilesheet = await this.loadSpritesheetFromUrl(root + "tiles/office-tileset.json");
+    await Promise.all(scene1Assets.map(async ({ kind, file }) => {
+      const url = root + "tiles/" + file;
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+      const bitmap = await createImageBitmap(await response.blob());
+      const texture = Texture.from({ resource: bitmap, label: url });
+      texture.source.scaleMode = "linear";
+      this.scene1Textures.set(kind, texture);
+    }));
   }
 
   private loadLayout(): void {
     this.drawFoundation();
     for (let row = 0; row < SIZE; row++) {
       for (let col = 0; col < SIZE; col++) {
-        const { type, tint } = floorTheme(col, row);
+        const { type, tint, alpha } = floorTheme(col, row);
         const tile = this.createTileSprite(type, col, row);
         tile.tint = tint;
+        tile.alpha = alpha;
         this.floorLayer.addChild(tile);
+      }
+    }
+
+    for (const rug of rugs) {
+      for (let row = rug.row; row < rug.row + rug.rows; row++) {
+        for (let col = rug.col; col < rug.col + rug.cols; col++) {
+          const tile = this.createTileSprite("floor_tile", col, row);
+          tile.tint = rug.tint;
+          this.floorLayer.addChild(tile);
+        }
       }
     }
 
@@ -232,28 +253,28 @@ export class OfficeScene {
     for (const [col, row, kind] of furniture) {
       if (kind.startsWith("plant")) this.plant(col, row, kind === "plant_large" ? 1.1 : 0.8);
       else if (kind === "arcade" || kind === "swatches" || kind === "server") this.studioProp(col, row, kind);
-      else if (kind !== "whiteboard") this.placeProp(kind, col, row);
+      else this.placeProp(kind, col, row);
     }
     for (const desk of desks) {
       const { col, row } = desk.position;
-      this.workstation(col, row, desk.agentId === "claude");
-      this.placeProp("chair_s", col, row + 1, -0.2);
+      if (desk.agentId === "claude") this.placeProp("scene1_desk", col, row, deskDepth(desk.position) - col - row);
+      else {
+        this.workstation(col, row, false);
+        const chair = deskApproach(desk.position);
+        this.placeProp("chair_n", chair.col, chair.row, -0.2);
+      }
     }
 
     this.drawBackWalls();
-    this.board(2.1, 0.5, "IZU OFFICE", "BÀN ĐIỀU PHỐI", 0x4168bd, 1.65);
-    this.board(8, 1, "AUTO BOT", "DEMO", 0xb95428);
-    this.board(4, 7, "WEB STUDIO", "VISUAL QA", 0x197c71);
-    this.board(8, 7, "LoRA", "DEMO", 0x6656b6);
-    this.sign(10.2, 4.7, "03  /  AUTO", 0xb95428);
-    this.sign(3.0, 11.3, "02  /  HỐC LIST", 0x197c71);
-    this.sign(8.5, 10.7, "01  /  LoRA", 0x6656b6, -30);
+    this.board(coordinatorSign.col, coordinatorSign.row, "IZU OFFICE", "BÀN ĐIỀU PHỐI", 0x635075, coordinatorSign.scale, coordinatorSign.standHeight);
+    for (const sign of roomSigns) this.sign(sign.col, sign.row, sign.label, sign.color);
   }
 
   private createTileSprite(kind: string, col: number, row: number): Sprite {
     const screen = isoToScreen(col, row);
-    const sprite = new Sprite(this.tilesheet.textures[kind]);
-    sprite.anchor.set(0.5, 1);
+    const asset = scene1Assets.find((item) => item.kind === kind);
+    const sprite = new Sprite(asset ? this.scene1Textures.get(kind)! : this.tilesheet.textures[kind]);
+    sprite.anchor.set(asset?.anchor[0] ?? 0.5, asset?.anchor[1] ?? 1);
     sprite.position.set(screen.x, screen.y);
     sprite.zIndex = col + row;
     return sprite;
@@ -267,7 +288,8 @@ export class OfficeScene {
 
   private workstation(col: number, row: number, leader: boolean): void {
     const { x, y } = isoToScreen(col, row);
-    const color = leader ? 0xe9a84d : floorTheme(col, row).tint;
+    const color = leader ? 0xe9a84d : rugs.find((rug) => col >= rug.col && col < rug.col + rug.cols
+      && row >= rug.row && row < rug.row + rug.rows)?.tint ?? 0xc6ae92;
     const desk = new Graphics();
     desk.ellipse(6, -2, 52, 18).fill({ color: 0x506c9a, alpha: 0.24 });
     desk.poly([-51,-41, 2,-14, 2,15, -51,-12]).fill(0x8ca6d2);
@@ -285,7 +307,7 @@ export class OfficeScene {
     desk.roundRect(26,-53,10,12,2).fill(0xffbc83).stroke({ color: 0xb77f60, width: 1 });
     desk.position.set(x, y - 12);
     desk.scale.set(1.1);
-    desk.zIndex = col + row + 0.12;
+    desk.zIndex = deskDepth({ col, row });
     this.agentLayer.addChild(desk);
   }
 
@@ -344,13 +366,15 @@ export class OfficeScene {
     const top = isoToScreen(-1, -1);
     const slab = new Graphics();
     slab.poly([left.x, left.y, front.x, front.y, front.x, front.y + 29, left.x, left.y + 29])
-      .fill(0x8fa9d0);
+      .fill(0xa57550);
     slab.poly([front.x, front.y, right.x, right.y, right.x, right.y + 29, front.x, front.y + 29])
-      .fill(0xaec4e4);
+      .fill(0xc4996f);
+    slab.poly([top.x, top.y, right.x, right.y, front.x, front.y, left.x, left.y])
+      .fill(floorBacking);
     this.floorLayer.addChild(slab);
     this.signLayer.addChild(new Graphics()
       .poly([top.x, top.y, right.x, right.y, front.x, front.y, left.x, left.y])
-      .stroke({ color: 0x7f9dc8, alpha: 0.75, width: 3 }));
+      .stroke({ color: 0x8d684b, alpha: 0.75, width: 3 }));
   }
 
   private drawBackWalls(): void {
@@ -359,27 +383,27 @@ export class OfficeScene {
     const left = isoToScreen(-1, edge);
     const right = isoToScreen(edge, -1);
     const wall = new Graphics();
-    for (const [end, color] of [[left, 0xd5e5fb], [right, 0xe9f2ff]] as const) {
+    for (const [end, color] of [[left, 0xe4dcc9], [right, 0xfff4de]] as const) {
       wall.poly([top.x, top.y, end.x, end.y, end.x, end.y - 44, top.x, top.y - 44])
-        .fill(color).stroke({ color: 0x9eb7dc, width: 2 });
+        .fill(color).stroke({ color: 0xbda68b, width: 2 });
       for (let i = 1; i < SIZE; i++) {
         const x = end.x * i / SIZE;
         const y = top.y + (end.y - top.y) * i / SIZE;
-        wall.moveTo(x, y - 44).lineTo(x, y).stroke({ color: 0xa5bcde, alpha: 0.65, width: 2 });
+        wall.moveTo(x, y - 44).lineTo(x, y).stroke({ color: 0xc7b69c, alpha: 0.65, width: 2 });
       }
     }
     this.floorLayer.addChild(wall);
   }
 
-  private board(col: number, row: number, label: string, value: string, color: number, scale = 1): void {
+  private board(col: number, row: number, label: string, value: string, color: number, scale = 1, standHeight = 20): void {
     const { x, y } = isoToScreen(col, row);
     const frame = new Container();
     frame.position.set(x, y - 38);
     frame.scale.set(scale);
     frame.zIndex = col + row + 0.2;
     frame.addChild(new Graphics()
-      .ellipse(0, 4, 35, 8).fill({ color: 0x101421, alpha: 0.58 })
-      .rect(-4, -15, 8, 20).fill(0x8491ad)
+      .ellipse(0, standHeight - 16, 35, 8).fill({ color: 0x101421, alpha: 0.58 })
+      .rect(-4, -15, 8, standHeight).fill(0x8491ad)
       .roundRect(-69, -67, 138, 55, 7).fill(0xf5faff)
       .stroke({ color, width: 3 })
       .roundRect(-62, -61, 124, 43, 4).fill(0xe7f1ff));
@@ -416,7 +440,7 @@ export class OfficeScene {
 
   private seat(agent: DemoAgent): GridPosition {
     const desk = this.deskManager.assignDesk(agent.id, agent.tier);
-    return { col: desk.col, row: desk.row + 1 };
+    return deskApproach(desk);
   }
 
   private addAgent(agent: DemoAgent): void {
@@ -429,6 +453,8 @@ export class OfficeScene {
     this.agentLayer.addChild(sprite);
     this.sprites.set(agent.id, sprite);
     sprite.snapToGrid(agent.state === "idle" && agent.room !== "pool" ? grid(agent.rest) : this.seat(agent), tileCenter);
+    sprite.setLabelLayer(this.signLayer, agent.room === "pool"
+      ? { position: this.seat(agent), ...poolLabelOffsets[agent.id] } : undefined);
     sprite.setState(poses[agent.state]);
     if (agent.room === "pool") sprite.setDisconnected(agent.avatar === "sky" ? 0xa9ceff : 0xffffff);
   }

@@ -88,6 +88,8 @@ export class AgentSprite extends Container {
   private tier: Tier;
   private readonly nameLabel: Text;
   private readonly activityLabel: Text;
+  private readonly labels = new Container();
+  private stationLabel?: { position: GridPosition; x: number; y: number };
   private readonly statusIndicator: Container;
   private readonly selectionHighlight: Graphics;
   private readonly speechBubble: SpeechBubble;
@@ -127,7 +129,7 @@ export class AgentSprite extends Container {
     this.nameLabel = new Text({ text: agent.name, style: NAME_STYLE });
     this.nameLabel.anchor.set(0.5, 0);
     this.nameLabel.y = 1;
-    this.addChild(this.nameLabel);
+    this.labels.addChild(this.nameLabel);
     this.activityLabel = new Text({
       text: ACTIVITY_LABELS.idle,
       style: { fontFamily: "Segoe UI, sans-serif", fontSize: 17, fontWeight: "700",
@@ -135,7 +137,8 @@ export class AgentSprite extends Container {
     });
     this.activityLabel.anchor.set(0.5, 0);
     this.activityLabel.y = 27;
-    this.addChild(this.activityLabel);
+    this.labels.addChild(this.activityLabel);
+    this.addChild(this.labels);
 
     // Status indicator above head
     this.statusIndicator = new Container();
@@ -198,6 +201,21 @@ export class AgentSprite extends Container {
     else this.body.play();
   }
 
+  /** Keep names/status above desktop occluders without changing body depth or feet. */
+  setLabelLayer(layer: Container, stationLabel?: { position: GridPosition; x: number; y: number }): void {
+    layer.addChild(this.labels);
+    this.stationLabel = stationLabel;
+    this.syncLabels();
+  }
+
+  private syncLabels(): void {
+    if (this.labels.parent === this) return;
+    const station = this.stationLabel;
+    const atStation = station && !this.walkPoints.length
+      && this.currentGridPos.col === station.position.col && this.currentGridPos.row === station.position.row;
+    this.labels.position.set(this.x + (atStation ? station.x : 0), this.y + (atStation ? station.y : 0));
+  }
+
   private updateLeisure(delta: number): void {
     if (!this.leisure) return;
     this.leisureTime += delta;
@@ -238,6 +256,7 @@ export class AgentSprite extends Container {
     });
     this.walkOnArrive = onArrive ?? null;
     this.animController.walkStarted();
+    this.syncLabels();
   }
 
   cancelWalk(): void {
@@ -434,6 +453,7 @@ export class AgentSprite extends Container {
     this.x = screen.x + this.pixelOffset.x;
     this.y = screen.y + this.pixelOffset.y;
     this.zIndex = pos.col + pos.row;
+    this.syncLabels();
   }
 
   /** Return the current grid position */
@@ -446,6 +466,7 @@ export class AgentSprite extends Container {
     Ticker.shared.remove(this.onTick, this);
     this.animController.destroy();
     this.speechBubble.destroy(options);
+    if (this.labels.parent !== this) this.labels.destroy({ children: true });
     super.destroy(options);
   }
 
@@ -470,6 +491,7 @@ export class AgentSprite extends Container {
       this.walkPath.splice(0, step.consumed);
       this.walkPoints.splice(0, step.consumed);
     }
+    this.syncLabels();
     if (step.arrived) {
       this.animController.walkComplete();
       const callback = this.walkOnArrive;

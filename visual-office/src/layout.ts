@@ -7,25 +7,58 @@ export const grid = (coordinates: readonly [number, number]) => ({
 });
 
 export function floorTheme(col: number, row: number) {
-  if (col === 6 || row === 6 || col === 0 || row === 0 || col === 12 || row === 12) {
-    return { type: "floor_tile", tint: (col + row) % 2 === 0 ? 0xe4edfc : 0xcbdaf2 };
-  }
-  if (col > 6 && row < 6) return { type: "floor_tile", tint: 0xffb47e };
-  if (col < 6 && row > 6) return { type: "floor_tile", tint: 0x79d8b8 };
-  if (col > 6 && row > 6) return { type: "floor_tile", tint: 0xb6a1ef };
-  return { type: "floor_tile", tint: 0xa4cbff };
+  // Multiplicative tint cannot lighten the orange atlas; blend its grain over pale oak.
+  return { type: "floor_wood", tint: 0xf1f0e9, alpha: 0.25 };
 }
 
+export const floorBacking = 0xe8d8bb;
+
+// Each six-tile textile holds the desk fronts and their rear chairs, off both aisles.
+export const rugs = [
+  { room: "lora", col: 8, row: 7, cols: 3, rows: 2, tint: 0xab98b6 },
+  { room: "hoc", col: 2, row: 7, cols: 3, rows: 2, tint: 0x96ae88 },
+  { room: "auto", col: 8, row: 1, cols: 3, rows: 2, tint: 0xc69d7e },
+] as const;
+
+// Raised above the coordinator's crown, still aligned with its desk corner.
+export const coordinatorSign = { col: 0, row: -2.3, scale: 1.15, standHeight: 120 };
+
+// Station-only offsets keep the shared pool's text in clear space beside its seats.
+export const poolLabelOffsets: Record<string, { x: number; y: number }> = {
+  "deepseek-01": { x: 0, y: 40 },
+  "deepseek-02": { x: -64, y: 40 },
+  "deepseek-03": { x: 128, y: -48 },
+  "deepseek-04": { x: 224, y: -40 },
+  "deepseek-05": { x: -128, y: 0 },
+  "deepseek-06": { x: 192, y: -80 },
+  "deepseek-07": { x: 0, y: 40 },
+  "deepseek-08": { x: 0, y: 40 },
+};
+
+// Outside the floor footprint: signs cannot cover a desk or a walking character.
+export const roomSigns = [
+  { room: "auto", col: 13.9, row: 3.5, label: "03  /  AUTO", color: 0x86472c },
+  { room: "hoc", col: 3.5, row: 13.9, label: "02  /  HỐC LIST", color: 0x315f4c },
+  { room: "lora", col: 10, row: 13.9, label: "01  /  LoRA", color: 0x635075 },
+] as const;
+
+// Footprint pivots measured from the retained SCENE-1 original, after trim.
+export const scene1Assets = [
+  { kind: "scene1_desk", file: "scene1-desk.png", anchor: [205 / 309, 307 / 316] },
+  { kind: "scene1_sofa", file: "scene1-sofa.png", anchor: [153 / 302, 281 / 286] },
+  { kind: "scene1_coffee", file: "scene1-coffee.png", anchor: [125 / 248, 304 / 309] },
+] as const;
+
 export const furniture = [
-  [1, 1, "bookshelf"], [4, 1, "plant_large"], [1, 4, "sofa_2seat"], [2, 4, "coffee_machine"],
-  [7, 1, "plant_small"], [8, 1, "whiteboard"], [12, 2, "lamp_floor"], [11, 5, "plant_large"], [8, 5, "arcade"],
-  [1, 7, "plant_small"], [4, 7, "whiteboard"], [1, 10, "bookshelf"], [5, 11, "plant_small"], [1, 11, "swatches"],
-  [7, 7, "plant_small"], [8, 7, "whiteboard"], [11, 8, "server"], [11, 12, "plant_large"],
+  [1, 1, "bookshelf"], [4, 1, "plant_large"], [1, 4, "scene1_sofa"], [0, 5, "scene1_coffee"],
+  [7, 1, "plant_small"], [12, 2, "lamp_floor"], [11, 5, "plant_large"], [8, 5, "arcade"],
+  [1, 7, "plant_small"], [1, 10, "bookshelf"], [5, 11, "plant_small"], [1, 11, "swatches"],
+  [7, 7, "plant_small"], [11, 8, "server"], [11, 12, "plant_large"],
   [12, 6, "water_cooler"], [6, 12, "plant_small"],
 ] as const;
 
 export const idleZones = [
-  { id: "coffee", position: { col: 2, row: 3 }, activity: "coffee" },
+  { id: "coffee", position: { col: 0, row: 6 }, activity: "coffee" },
   { id: "lounge", position: { col: 1, row: 5 }, activity: "sitting" },
   { id: "arcade", position: { col: 8, row: 6 }, activity: "gaming" },
   { id: "meeting", position: { col: 6, row: 4 }, activity: "chatting" },
@@ -37,6 +70,21 @@ export const desks = agents.map((agent) => ({
   position: grid(agent.desk),
   isOccupied: true,
 }));
+
+// Rear approaches sort before the desktop. Tight pool slots stand beside it instead;
+// all points stay on the grid, clear of furniture, other desks and the inner cross aisle.
+export function deskApproach(desk: { col: number; row: number }) {
+  const { col, row } = desk;
+  if (col === 7 && row === 9) return { col, row: 11 };
+  if (col === 4 && row === 12) return { col: 2, row };
+  if (col === 2 && row === 5) return { col, row: row - 2 };
+  if ((col === 3 && row === 4) || (col === 10 && (row === 3 || row === 7))) {
+    return { col: col + 2, row };
+  }
+  return row === 0 ? { col: col - 1, row } : { col, row: row - 1 };
+}
+
+export const deskDepth = ({ col, row }: { col: number; row: number }) => col + row + 0.12;
 
 export const walkableGrid = Array.from({ length: SIZE }, () => Array<boolean>(SIZE).fill(true));
 for (const [col, row] of furniture) walkableGrid[row][col] = false;
