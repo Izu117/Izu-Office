@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, existsSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import { deepseekBridge } from "../deepseek-bridge.mjs";
+
+const evidence = resolve("runs/ds-004-a");
+mkdirSync(evidence, { recursive: true });
+const stub = fileURLToPath(new URL("./fixtures/stub-opencode.mjs", import.meta.url));
+const headers = { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173", "x-izu-cli": "1" };
+function setup(timeoutMs = 4000) {
+  const home = mkdtempSync(join(evidence, "fixture-"));
+  const root = join(home, "project");
+  mkdirSync(root);
+  let handler;
+  deepseekBridge({ resolveRoot: (id) => id === "hoc" ? root : undefined,
+    runsRoot: home, timeoutMs, cli: process.execPath, cliArgsPrefix: [stub] })
+    .configureServer({ middlewares: { use: (path, fn) => { assert.equal(path, "/__izu/ds"); handler = fn; } } });
+  async function call(path = "/run", body = {}, overrides = {}) {
+    const req = Object.assign(Readable.from([typeof body === "string" ? body : JSON.stringify(body)]), {
+      url: path, method: "POST", headers, socket: { remoteAddress: "127.0.0.1" },
+    }, overrides);
+    let code, payload;
+    await handler(req, { writeHead: (value) => { code = value; }, end: (value) => { payload = JSON.parse(value); } });
+    return { code, body: payload };
+  }
+  return { home, root, call, run: (prompt, extra = {}) => call("/run", { project: "hoc", prompt, ...extra }) };
+}
+async function waitFor(predicate) {
+  for (let i = 0; i < 200; i++) { if (predicate()) return; await delay(20); }
+  assert.fail("condition did not become true");
+}
+function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
+
+test("DeepSeek success preserves prompt argv, denies all tools, parses tokens and writes evidence", async () => {
+  const { run, root, home } = setup();
+  const file = join(root, "synthetic.txt");
+  writeFileSync(file, "synthetic");
+  const prompt = 'inspect $(never) & `data` --auto';
+  const { code, body } = await run(prompt, { files: [file] });
+  assert.equal(code, 200); assert.equal(body.ok, true);
+  assert.deepEqual(body.tokens, { input: 12, output: 7, reasoning: 3 });
+  assert.equal(body.cost, 0); assert.equal(body.events, 3); assert.equal(body.toolEvents, 0);
+  assert.ok(body.elapsedMs >= 0); assert.equal(body.exitCode, 0);
+  const { args, cwd } = JSON.parse(body.text);
+  assert.deepEqual(args, ["run", "--standalone", "--agent", "izu-ro", "-m", "opencode-go/deepseek-v4.1-flash", "--format", "json", "--file", file, prompt]);
+  assert.equal(args.includes("--auto"), false);
+  assert.equal(cwd, join(home, "deepseek-ro"));
+  const config = JSON.parse(readFileSync(join(cwd, "opencode.json")));
+  for (const tool of ["*", "edit", "write", "bash", "webfetch", "websearch", "read", "glob", "grep", "list", "task", "external_directory"]) {
+    assert.equal(config.agent["izu-ro"].permission[tool], "deny");
+  }
+  const saved = join(home, "deepseek-runs", body.runId);
+  for (const name of ["stdout.txt", "stderr.txt", "events.jsonl", "result.json"]) assert.ok(existsSync(join(saved, name)));
+});
+
+test("DeepSeek failures include stderr, nonzero exit, malformed JSON, empty output and tool attempts", async () => {
+  const { run } = setup();
+  for (const prompt of ["fail", "stderr", "bad-json", "empty", "tool"]) {
+    const { body } = await run(prompt);
+    assert.equal(body.ok, false, prompt); assert.ok(body.error, prompt);
+    if (prompt === "fail") { assert.equal(body.exitCode, 7); assert.match(body.stderrTail, /synthetic/); }
+    if (prompt === "tool") assert.equal(body.toolEvents, 1);
+  }
+});
+
+test("DeepSeek validates requests before creating config or spawning", async () => {
+  const { run, call, home, root } = setup();
+  const large = join(root, "large"); writeFileSync(large, Buffer.alloc(256 * 1024 + 1));
+  const small = join(root, "small"); writeFileSync(small, "x");
+  const medium = join(root, "medium"); writeFileSync(medium, Buffer.alloc(200 * 1024));
+  const outside = join(home, "outside"); mkdirSync(outside); writeFileSync(join(outside, "file"), "x");
+  const link = join(root, "escape"); symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+  for (const extra of [{ project: "unknown" }, { files: [join(outside, "file")] }, { files: ["../outside/file"] },
+    { files: [join(link, "file")] }, { files: [large] }, { files: Array(6).fill(small) },
+    { files: Array(3).fill(medium) }, { prompt: "x".repeat(8193) }, { prompt: "" }, { prompt: "--auto" }, { files: "bad" }, { runId: "../escape" }]) {
+    assert.ok((await run("valid", extra)).code >= 400, JSON.stringify(extra).slice(0, 100));
+  }
+  for (const overrides of [{ method: "GET" }, { socket: { remoteAddress: "192.0.2.1" } },
+    { headers: { ...headers, origin: "http://wrong" } }, { headers: { ...headers, host: "localhost:4173" } }, { headers: { ...headers, "x-izu-cli": "0" } }]) {
+    assert.equal((await call("/run", { project: "hoc", prompt: "valid" }, overrides)).code, 403);
+  }
+  assert.equal((await call("/run", "{bad")).code, 400);
+  assert.equal((await call("/other")).code, 400);
+  assert.equal(existsSync(join(home, "deepseek-ro")), false);
+  assert.equal(existsSync(join(home, "deepseek-runs")), false);
+});
+
+test("DeepSeek timeout kills both the stub and its grandchild", async () => {
+  const { run, home } = setup(900);
+  const pidsFile = join(home, "timeout-pids.json");
+  const pending = run("tree:" + pidsFile);
+  await waitFor(() => existsSync(pidsFile));
+  const pids = JSON.parse(readFileSync(pidsFile));
+  const { body } = await pending;
+  assert.equal(body.timedOut, true); assert.equal(body.ok, false);
+  await waitFor(() => pids.every((pid) => !alive(pid)));
+});
+
+test("DeepSeek cancel kills the tree, enforces pool limit two and releases slots", async () => {
+  const { run, call, home } = setup(10000);
+  const ids = [randomUUID(), randomUUID()];
+  const pidsFile = join(home, "cancel-pids.json");
+  const first = run("tree:" + pidsFile, { runId: ids[0] });
+  const second = run("hang", { runId: ids[1] });
+  await waitFor(() => existsSync(pidsFile));
+  assert.equal((await run("third")).code, 429);
+  for (const runId of ids) assert.equal((await call("/cancel", { runId })).code, 200);
+  for (const result of await Promise.all([first, second])) { assert.equal(result.body.cancelled, true); assert.equal(result.body.ok, false); }
+  const pids = JSON.parse(readFileSync(pidsFile));
+  await waitFor(() => pids.every((pid) => !alive(pid)));
+  assert.equal((await call("/cancel", { runId: randomUUID() })).code, 404);
+  assert.equal((await run("success")).body.ok, true);
+  assert.ok(readdirSync(join(home, "deepseek-runs")).length >= 3);
+});
