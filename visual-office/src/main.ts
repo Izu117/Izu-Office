@@ -236,6 +236,115 @@ function showRoster(): void {
   }
 }
 
+type TaskAcknowledgment = {
+  taskId: string;
+  kind: "acknowledgment";
+  verified: boolean;
+  actor?: string;
+  at?: string;
+};
+type TaskFeedEvent = {
+  kind: "queued" | "handoff" | "session" | "acknowledgment" | "progress" | "result";
+  label: string;
+  source: "Thủ công" | "CLI" | "Demo";
+  at?: string;
+  actor?: string;
+  description: string;
+};
+
+function taskFeedEvents(task: LocalTask, acknowledgments: readonly TaskAcknowledgment[] = []): TaskFeedEvent[] {
+  const events: TaskFeedEvent[] = [{
+    kind: "queued", label: task.handedOffAt ? "Đã lưu cục bộ" : "Đã lưu — chưa gửi AI",
+    source: "Thủ công", at: task.createdAt, description: task.body,
+  }];
+  if (task.handedOffAt) events.push({
+    kind: "handoff", label: "Đã bàn giao", source: "Thủ công", at: task.handedOffAt,
+    description: "Người dùng xác nhận đã gửi trong CLI. Bàn giao không phải xác nhận nhận việc từ AI.",
+  });
+  if (task.sessionId) events.push({
+    kind: "session", label: "Phiên CLI đã quan sát", source: "CLI", at: task.sessionObservedAt,
+    description: "Session " + task.sessionId + " · Liên kết phiên không xác nhận AI đã nhận task.",
+  });
+  // No current producer supplies these. This presentation-only input is exercised by test fixtures;
+  // never derive acknowledgment from saved updates, handoff, session or runner activity.
+  for (const ack of acknowledgments) {
+    if (ack.kind !== "acknowledgment" || ack.verified !== true || ack.taskId !== task.id) continue;
+    events.push({ kind: "acknowledgment", label: "Đã nhận", source: "CLI", at: ack.at,
+      actor: ack.actor, description: "Xác nhận nhận việc đã được xác minh cho đúng task ID." });
+  }
+  for (const update of task.updates) {
+    events.push({ kind: "progress", label: "Tiến độ · " + progressLabels[update.status],
+      source: "Thủ công", at: update.at, description: "Trạng thái do người dùng ghi lại." });
+    if (update.result) events.push({ kind: "result", label: "Kết quả / ghi chú",
+      source: "Thủ công", at: update.at, description: update.result });
+  }
+  const timestamp = (at?: string) => at && Number.isFinite(Date.parse(at)) ? Date.parse(at) : 0;
+  return events.sort((first, second) => timestamp(first.at) - timestamp(second.at));
+}
+
+function renderFeedEvent(event: TaskFeedEvent, recipientId?: string): HTMLElement {
+  const entry = document.createElement("div");
+  entry.className = "feed-entry";
+  entry.dataset.kind = event.kind;
+  entry.dataset.source = event.source;
+  const avatar = document.createElement("span");
+  avatar.className = "feed-avatar";
+  avatar.setAttribute("aria-hidden", "true");
+  const actor = agents.find((agent) => agent.id === event.actor);
+  if (actor) {
+    avatar.className += " portrait";
+    avatar.dataset.tier = actor.tier;
+    if (actor.room === "pool") avatar.dataset.workerAvatar = actor.avatar;
+  } else avatar.textContent = "?";
+  const content = document.createElement("div");
+  content.className = "feed-copy";
+  const identity = document.createElement("p");
+  identity.className = "feed-identity";
+  identity.textContent = (actor?.name ?? "Người gửi chưa rõ") + " → " +
+    (agents.find((agent) => agent.id === recipientId)?.name ?? "Người nhận chưa rõ");
+  const label = document.createElement("strong");
+  label.textContent = event.label;
+  const description = document.createElement("p");
+  description.textContent = event.description;
+  const meta = document.createElement("div");
+  meta.className = "feed-meta";
+  const badge = document.createElement("span");
+  badge.className = "feed-source";
+  badge.textContent = event.source;
+  const time = document.createElement("time");
+  const date = new Date(event.at ?? "");
+  if (Number.isNaN(date.getTime())) time.textContent = "Giờ chưa rõ";
+  else {
+    time.dateTime = date.toISOString();
+    time.textContent = clock.format(date);
+    time.title = date.toLocaleString("vi-VN");
+  }
+  meta.append(badge, time);
+  content.append(identity, label, description, meta);
+  entry.append(avatar, content);
+  return entry;
+}
+
+function renderTaskThread(task: LocalTask, events = taskFeedEvents(task)): HTMLElement {
+  const thread = document.createElement("section");
+  thread.className = "feed-thread";
+  thread.dataset.taskId = task.id;
+  thread.setAttribute("aria-label", "Task " + task.id);
+  const heading = document.createElement("h3");
+  heading.className = "feed-thread-heading";
+  const link = document.createElement("a");
+  link.href = "#task-" + encodeURIComponent(task.id);
+  link.textContent = shortId(task.id);
+  link.title = "Mở task " + task.id;
+  link.addEventListener("click", (event) => { event.preventDefault(); openTask(task.id); });
+  const room = document.createElement("span");
+  room.textContent = projectRoom(task.room)?.name ?? "Phòng chưa rõ";
+  heading.append(link, room);
+  thread.appendChild(heading);
+  for (const event of events) thread.appendChild(renderFeedEvent(event, task.recipient));
+  return thread;
+}
+
 function showQueue(): void {
   const feed = element("feed");
   try {
@@ -264,31 +373,8 @@ function showQueue(): void {
     feed.appendChild(title);
   };
   heading("Hàng đợi cục bộ");
-  const events = tasks.flatMap((task) => [
-    { task, at: task.createdAt, status: "queued" as const, manual: false, description: task.body },
-    ...task.updates.map((update) => ({
-      task, at: update.at, status: update.status, manual: true, description: update.result || task.body,
-    })),
-  ]).sort((first, second) => second.at.localeCompare(first.at));
-  for (const event of events) {
-    const entry = document.createElement("button");
-    entry.type = "button";
-    entry.className = "feed-entry";
-    entry.dataset.taskId = event.task.id;
-    entry.dataset.state = event.status;
-    entry.innerHTML = "<strong></strong><p></p><small></small>";
-    entry.querySelector("strong")!.textContent = event.manual
-      ? progressLabels[event.status] + " · Ghi tay"
-      : event.task.handedOffAt ? "Đã bàn giao · Ghi tay" : "Đã lưu — chưa gửi AI";
-    entry.querySelector("p")!.textContent = event.description;
-    const date = new Date(event.at);
-    const time = Number.isNaN(date.getTime()) ? "" : " · " + clock.format(date);
-    entry.querySelector("small")!.textContent =
-      shortId(event.task.id) + " · " + roomName(event.task.room) + " · " + agentName(event.task.recipient) + time;
-    entry.addEventListener("click", () => openTask(event.task.id));
-    feed.appendChild(entry);
-  }
-  if (!events.length) {
+  for (const task of tasks) feed.appendChild(renderTaskThread(task));
+  if (!tasks.length) {
     const empty = document.createElement("p");
     empty.className = "feed-empty";
     empty.textContent = "Việc bạn giao sẽ xuất hiện ở đây.";
@@ -296,12 +382,12 @@ function showQueue(): void {
   }
   heading("Hoạt động mô phỏng");
   for (const agent of agents.filter((item) => ["claude", "sol-game", "gemini"].includes(item.id))) {
-    const demo = document.createElement("div");
-    demo.className = "feed-entry feed-demo";
-    demo.dataset.state = agent.state;
-    demo.innerHTML = "<strong></strong><p></p>";
-    demo.querySelector("strong")!.textContent = agent.name + " · " + stateNames[agent.state];
-    demo.querySelector("p")!.textContent = agent.task;
+    const demo = renderFeedEvent({ kind: "progress", label: stateNames[agent.state], source: "Demo",
+      actor: agent.id, description: agent.task });
+    demo.className += " feed-demo";
+    const room = document.createElement("small");
+    room.textContent = projectRoom(agent.room)?.name ?? "Điều phối";
+    demo.appendChild(room);
     feed.appendChild(demo);
   }
 }
@@ -378,7 +464,7 @@ async function copyContract(task: LocalTask): Promise<void> {
 function setupQueue(): void {
   for (const room of rooms) project.add(new Option(room.name, room.id));
   const updateSubmitLabel = () => {
-    send.textContent = recipient.value === "claude" ? "Giao việc · Mở CLI" : "Giao việc · Xem duyệt";
+    send.textContent = recipient.value === "claude" ? "Lưu task · Mở CLI" : "Lưu task · Xem phê duyệt";
   };
   const setRecipients = () => {
     const wasSol = recipient.value.startsWith("sol-");

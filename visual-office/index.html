@@ -52,11 +52,12 @@
       <form id="task-composer" class="task-composer" aria-label="Giao việc cục bộ">
         <div class="composer-heading"><strong>✦ Giao việc</strong><span>HÀNG ĐỢI CỤC BỘ</span></div>
         <div class="composer-inputs">
-          <select id="task-project" aria-label="Dự án" required></select>
-          <select id="task-recipient" aria-label="Agent nhận việc" required></select>
-          <textarea id="task-draft" rows="1" maxlength="1000" aria-label="Nội dung công việc" placeholder="Mô tả việc cần làm…"></textarea>
-          <button id="task-save" class="primary" type="submit" disabled>Giao việc · Mở CLI</button>
+          <label for="task-project">Phòng dự án<select id="task-project" required></select></label>
+          <label for="task-recipient">Người nhận<select id="task-recipient" required></select></label>
+          <label for="task-draft">Nội dung công việc<textarea id="task-draft" rows="1" maxlength="1000" placeholder="Mô tả việc cần làm…"></textarea></label>
+          <button id="task-save" class="primary" type="submit" disabled>Lưu task · Mở CLI</button>
         </div>
+        <p class="composer-help">Claude: mở CLI để bạn tự gửi. Sol: xem phê duyệt trước khi chạy.</p>
         <div class="composer-foot"><p id="task-feedback" role="status">Lưu cục bộ · 0 lượt gọi AI</p><button id="open-saved-task" class="text-button" type="button" hidden>Xem nhiệm vụ</button><span class="key-hint">Enter để lưu · Shift+Enter xuống dòng</span></div>
       </form>
     </section>
@@ -72,6 +73,7 @@
       </div>
       <div class="rail-scroll">
         <section id="feed-panel" aria-labelledby="tab-feed">
+          <p class="feed-help">Đọc nhật ký cục bộ · 0 lượt gọi AI. Bàn giao hoặc gắn phiên chưa xác nhận AI đã nhận việc.</p>
           <div id="feed" class="feed" aria-live="polite"></div>
         </section>
         <section id="detail-panel" aria-labelledby="tab-detail" hidden>
