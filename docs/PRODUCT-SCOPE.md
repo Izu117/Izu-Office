@@ -2,16 +2,16 @@
 
 Izu Office là văn phòng AI cá nhân cho một người dùng. Giao diện Chibi 2.5D hiện có chatbox, ba phòng, task cục bộ, roster, animation demo, activity feed và bàn giao Claude/Codex CLI do người dùng xác nhận. Session metadata chỉ là dấu vết quan sát. Phase 2.6 của IMAO giữ chế độ synthetic/mock. Phase 4A hiện chạy fixture nền, còn Codex trên repo thật bị chặn.
 
-> Root mapping cần được xác minh trước khi mở CLI: cli-bridge.mjs vẫn trỏ
-> LoRA tới Projects/AI_Anime và Auto tới worktree live-harden đã không còn.
-> Root LoRA hiện hành là Projects/LoRA; Auto là Projects/COTK-Auto-Bot.
-> Ghi chú này không thay đổi runtime allowlist hoặc cấp quyền chạy.
+> Root mapping cần được xác minh trước khi mở CLI. Allowlist trong
+> cli-bridge.mjs được sửa (IZU-ROOTS-004, nhánh codex/visual-rebuild-concepts)
+> sang Projects/LoRA và Projects/COTK-Auto-Bot; chỉ có hiệu lực khi nhánh đó
+> được merge. Bảng dưới là đích hiện hành, không tự cấp quyền chạy.
 
 | Phòng | Git root được phép |
 | --- | --- |
-| LoRA | `G:\AI-Workstation\Projects\AI_Anime` · LoRA-training |
+| LoRA | `G:\AI-Workstation\Projects\LoRA` · LoRA-training |
 | Hốc List | `G:\AI-Workstation\Projects\Hoc-List` |
-| Auto | `G:\AI-Workstation\Projects\COTK-Auto-Bot-wt-live-harden` |
+| Auto | `G:\AI-Workstation\Projects\COTK-Auto-Bot` |
 
 Xác minh lại Git root trước khi chạy. AI Trainer, Himoe và COTK Restoration nằm ngoài danh sách phòng. Giữ task lịch sử và quyền riêng từng repo.
 
