@@ -2,6 +2,11 @@
 
 Izu Office là văn phòng AI cá nhân cho một người dùng. Giao diện Chibi 2.5D hiện có chatbox, ba phòng, task cục bộ, roster, animation demo, activity feed và bàn giao Claude/Codex CLI do người dùng xác nhận. Session metadata chỉ là dấu vết quan sát. Phase 2.6 của IMAO giữ chế độ synthetic/mock. Phase 4A hiện chạy fixture nền, còn Codex trên repo thật bị chặn.
 
+> Root mapping cần được xác minh trước khi mở CLI: cli-bridge.mjs vẫn trỏ
+> LoRA tới Projects/AI_Anime và Auto tới worktree live-harden đã không còn.
+> Root LoRA hiện hành là Projects/LoRA; Auto là Projects/COTK-Auto-Bot.
+> Ghi chú này không thay đổi runtime allowlist hoặc cấp quyền chạy.
+
 | Phòng | Git root được phép |
 | --- | --- |
 | LoRA | `G:\AI-Workstation\Projects\AI_Anime` · LoRA-training |
@@ -10,11 +15,15 @@ Izu Office là văn phòng AI cá nhân cho một người dùng. Giao diện Ch
 
 Xác minh lại Git root trước khi chạy. AI Trainer, Himoe và COTK Restoration nằm ngoài danh sách phòng. Giữ task lịch sử và quyền riêng từng repo.
 
-- Claude Opus Medium là Master Orchestrator, lập kế hoạch và audit quan trọng khi cần.
-- Codex Sol là Technical Lead, phụ trách engineering và đề xuất phân công.
-- DeepSeek-01/02 là nhóm dùng chung, mặc định tối đa hai phân công đồng thời, cấu hình hiển thị 1/2/4/8. OpenCode Go chưa kết nối. Hốc List giữ giới hạn chỉ đọc.
-- Gemini review visual/UI/marketing, có thể dùng Impeccable khi được tích hợp hợp lệ. Quyền sửa repo cần được cấp riêng theo chính sách dự án.
-
+- Claude là người lập kế hoạch chính, điều phối và kiểm toán cuối cùng (Master Planner, Orchestrator, Final Auditor), thực hiện audit độc lập. Codex Sol High là Technical Lead, phụ trách code, tests, debug, triển khai, refactor, kiến trúc và tích hợp. Thay đổi rủi ro cao cần Claude review trước khi Sol thực thi theo quyền đã duyệt.
+- DeepSeek V4.1 Flash `#max` là worker phân tích mặc định cho nghiên cứu, phân tích log, kiểm tra file, review độc lập và việc nhẹ, chỉ đọc. DeepSeek-01/02 là nhóm dùng chung, mặc định tối đa hai phân công đồng thời, cấu hình hiển thị 1/2/4/8. Codex Luna High chỉ dự phòng khi DeepSeek không khả dụng, sau khi xác minh kết nối, model và quyền thực thi; Luna hiện CHƯA XÁC MINH (UNVERIFIED).
+- Claude Code điều phối tuyến Claude -> OpenCode CLI -> DeepSeek -> Claude ngoài runtime Izu Office. Không thêm wrapper hay framework điều phối; không cài thêm OpenCode CLI. Khi tuyến trực tiếp vượt qua xác minh, không dùng wrapper cũ `Invoke-GoWorker.ps1` cho phân công mới; giữ log lịch sử, biên nhận và file rollback. Runtime Izu Office tự phân công DeepSeek/Luna/Gemini vẫn ngoài phạm vi, cần feature spec riêng và phê duyệt.
+- ĐÃ XÁC MINH ngày 2026-11-09 bằng kiểm tra cục bộ chỉ đọc: có executable `C:\Users\admin\AppData\Local\Programs\ai.opencode.desktop\resources\opencode-cli.exe`, chưa có trên PATH. Runtime `--version` in `opencode v2.2.5`; dùng giá trị này thay cho metadata file 1.4.4. `opencode run` hỗ trợ `--model/-m provider/model#variant`, `--agent`, `--format json`, `--file`, `--session`, `--auto`; danh mục có `opencode-go/deepseek-v4.1-flash`.
+- CHƯA XÁC MINH: chấp nhận biến thể `#max` (không có danh sách biến thể offline); cấu hình agent quyền tối thiểu chặn sửa file, shell, network/web và công cụ không cần thiết, kèm bằng chứng trước suy luận trả phí rằng công cụ bị cấm không thể chạy; các trường telemetry/usage; kết nối/model/quyền thực thi Luna. Tuyến CHƯA HOẠT ĐỘNG đến khi xác minh đủ gate, gồm kênh chạy, model chính xác và quyền dùng quota; kích hoạt là gate, không phải kết nối. Một lần thử DeepSeek thật cần OWNER phê duyệt riêng trước mọi lượt gọi trả phí.
+- Khi gọi: contract task ngắn gọn bằng tiếng Anh; truyền đường dẫn file và ngữ cảnh có mục tiêu, không truyền cả thư mục; một worker khi đủ; tránh vòng Claude -> Codex -> DeepSeek. Không tự động thử lại, thử lại vô hạn hay âm thầm hạ model. Không dùng `--auto` để vượt phê duyệt, không chỉ dựa vào `--agent plan` để cách ly. Không kế thừa giới hạn cũ 200 KB đầu vào hay 1800 giây mỗi job nếu chưa có lý do được kiểm chứng độc lập; mỗi lượt vẫn phải có cơ chế hủy tiến trình rõ ràng, trần được ghi theo từng task đã duyệt, báo lỗi và lưu stdout, stderr, exit code, sự kiện JSON. Giữ các gate phê duyệt, hạn chế truy cập dữ liệu và giới hạn chỉ đọc của Hốc List; không đưa thông tin xác thực vào log hay đầu ra.
+- Gemini phụ trách visual/design, review visual/UI/marketing, có thể dùng Impeccable khi được tích hợp hợp lệ. Quyền sửa repo cần được cấp riêng theo chính sách dự án. Giữ quy trình giao việc qua Sol, Gemini chỉ trả findings; tạo ảnh chỉ qua Antigravity và ngân sách lượt gọi đã duyệt.
+- Quota Claude và worker bên ngoài được tính riêng. Quan sát và fixture trong Izu Office dùng 0 model token. Bỏ wrapper không đồng nghĩa tăng chất lượng model hay giảm token suy luận. Mức tiết kiệm và mức sử dụng thực tế vẫn UNKNOWN đến khi đo từ telemetry; không nêu phần trăm.
+- Chính sách chỉ áp dụng cho Izu Office. Áp dụng toàn cục (dự án khác, `~/.claude`, `~/.config/opencode`, cấu hình toàn cục của agent khác) cần OWNER cho phép riêng, rõ ràng và contract từng dự án.
 Người dùng giao task, xem contract và quyền, phê duyệt thao tác thực thi rồi xem log và kết quả. Mở dashboard, quan sát và fixture dùng 0 model token. Lượt chạy thật chỉ dùng phương thức subscription được xác minh và phê duyệt. Nghiệm thu cần bằng chứng riêng về scope, kết quả và tests.
 
 ## Backlog
