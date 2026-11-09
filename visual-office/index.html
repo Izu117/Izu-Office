@@ -57,6 +57,9 @@
           <label for="task-draft">Nội dung công việc<textarea id="task-draft" rows="1" maxlength="1000" placeholder="Mô tả việc cần làm…"></textarea></label>
           <button id="task-save" class="primary" type="submit" disabled>Lưu task · Mở CLI</button>
         </div>
+        <label id="deepseek-files-label" class="composer-help" for="deepseek-files" hidden>DeepSeek · chỉ đọc · tối đa 5 tệp tương đối, mỗi dòng một tệp
+          <textarea id="deepseek-files" rows="2" aria-label="Tệp đính kèm DeepSeek" placeholder="src/example.ts"></textarea>
+        </label>
         <p class="composer-help">Claude: mở CLI để bạn tự gửi. Sol: xem phê duyệt trước khi chạy.</p>
         <div class="composer-foot"><p id="task-feedback" role="status">Lưu cục bộ · 0 lượt gọi AI</p><button id="open-saved-task" class="text-button" type="button" hidden>Xem nhiệm vụ</button><span class="key-hint">Enter để lưu · Shift+Enter xuống dòng</span></div>
       </form>
@@ -73,7 +76,7 @@
       </div>
       <div class="rail-scroll">
         <section id="feed-panel" aria-labelledby="tab-feed">
-          <p class="feed-help">Đọc nhật ký cục bộ · 0 lượt gọi AI. Bàn giao hoặc gắn phiên chưa xác nhận AI đã nhận việc.</p>
+          <p class="feed-help">Nhật ký cục bộ. DeepSeek chạy khi bấm Chạy DeepSeek. Bàn giao hoặc gắn phiên chưa xác nhận AI đã nhận việc.</p>
           <div id="feed" class="feed" aria-live="polite"></div>
         </section>
         <section id="detail-panel" aria-labelledby="tab-detail" hidden>
@@ -83,6 +86,10 @@
             <p id="saved-meta" class="muted"></p>
             <span id="handoff-state" class="source-badge">Chưa gửi AI</span>
             <p id="saved-body" class="task-body"></p>
+            <section id="deepseek-detail" hidden aria-label="Kết quả DeepSeek">
+              <p id="deepseek-result" class="task-body" role="status"></p>
+              <button id="deepseek-cancel" class="secondary" type="button" hidden>Hủy DeepSeek</button>
+            </section>
             <button id="copy-contract" class="secondary" type="button">Sao chép task contract</button>
             <div id="cli-actions" class="detail-meta" hidden>
               <button id="open-cli" class="secondary" type="button">Mở trong CLI</button>

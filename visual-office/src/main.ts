@@ -2,7 +2,7 @@ import "./style.css";
 import { agents, deepSeekPool, rooms, stateNames, type DemoState } from "./demo";
 import { readAssignments, setAssignment } from "./worker-pool";
 import { setupRunner } from "./runner-ui";
-import { bindSession, confirmHandoff, currentStatus, enqueue, progressLabels, readLegacyNotes, readQueue, updateTask,
+import { bindSession, confirmHandoff, currentStatus, deepSeekResult, enqueue, progressLabels, readLegacyNotes, readQueue, saveDeepSeekRun, updateTask,
   type LocalTask, type Progress } from "./task-queue";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
 
@@ -32,7 +32,7 @@ let tasks: LocalTask[] = [];
 
 const projectRoom = (id: string) => rooms.find((room) => room.id === id);
 const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Điều phối" : "Dự án cũ · ngoài phạm vi");
-const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? id;
+const agentName = (id: string) => id === "deepseek" ? "DeepSeek · Flash" : agents.find((agent) => agent.id === id)?.name ?? id;
 const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi bộ", working: "Làm việc", reviewing: "Review" };
 const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" });
 const scene = new OfficeScene(selectAgent, updateState);
@@ -244,31 +244,45 @@ type TaskAcknowledgment = {
   at?: string;
 };
 type TaskFeedEvent = {
-  kind: "queued" | "handoff" | "session" | "acknowledgment" | "progress" | "result";
+  kind: "queued" | "handoff" | "session" | "acknowledgment" | "progress" | "result" | "deepseek-run";
   label: string;
-  source: "Thủ công" | "CLI" | "Demo";
+  source: "Thủ công" | "CLI" | "Demo" | "OpenCode · DeepSeek Flash";
   at?: string;
   actor?: string;
   description: string;
 };
 
+function deepSeekDescription(task: LocalTask): string {
+  const run = task.run;
+  if (!run) return "Chưa chạy";
+  if (run.status === "running") return "Đang chạy · chỉ đọc";
+  const reasons = [run.timedOut ? "Hết thời gian" : "", run.cancelled ? "Đã hủy" : "",
+    run.toolEvents ? "Sự kiện công cụ bị từ chối" : "",
+    run.exitCode !== null && run.exitCode !== 0 ? "Mã thoát " + run.exitCode : "",
+    run.stderrTail, run.error].filter(Boolean);
+  return [run.ok ? "Hoàn tất" : "Thất bại: " + (reasons.join(" · ") || "Bridge không trả kết quả hợp lệ"),
+    run.text, run.tokens ? `Token: vào ${run.tokens.input} · ra ${run.tokens.output} · suy luận ${run.tokens.reasoning}`
+      : "Token: chưa có số liệu", `Thời gian: ${(run.elapsedMs / 1000).toFixed(1)} giây`,
+    "Chi phí: " + (typeof run.cost === "number" ? run.cost : "không rõ")].join("\n");
+}
+
 function taskFeedEvents(task: LocalTask, acknowledgments: readonly TaskAcknowledgment[] = []): TaskFeedEvent[] {
   const events: TaskFeedEvent[] = [{
-    kind: "queued", label: task.handedOffAt ? "Đã lưu cục bộ" : "Đã lưu — chưa gửi AI",
+    kind: "queued", label: task.recipient === "deepseek" || task.handedOffAt ? "Đã lưu cục bộ" : "Đã lưu — chưa gửi AI",
     source: "Thủ công", at: task.createdAt, description: task.body,
   }];
-  if (task.handedOffAt) events.push({
+  if (task.recipient !== "deepseek" && task.handedOffAt) events.push({
     kind: "handoff", label: "Đã bàn giao", source: "Thủ công", at: task.handedOffAt,
     description: "Người dùng xác nhận đã gửi trong CLI. Bàn giao không phải xác nhận nhận việc từ AI.",
   });
-  if (task.sessionId) events.push({
+  if (task.recipient !== "deepseek" && task.sessionId) events.push({
     kind: "session", label: "Phiên CLI đã quan sát", source: "CLI", at: task.sessionObservedAt,
     description: "Session " + task.sessionId + " · Liên kết phiên không xác nhận AI đã nhận task.",
   });
   // No current producer supplies these. This presentation-only input is exercised by test fixtures;
   // never derive acknowledgment from saved updates, handoff, session or runner activity.
   for (const ack of acknowledgments) {
-    if (ack.kind !== "acknowledgment" || ack.verified !== true || ack.taskId !== task.id) continue;
+    if (task.recipient === "deepseek" || ack.kind !== "acknowledgment" || ack.verified !== true || ack.taskId !== task.id) continue;
     events.push({ kind: "acknowledgment", label: "Đã nhận", source: "CLI", at: ack.at,
       actor: ack.actor, description: "Xác nhận nhận việc đã được xác minh cho đúng task ID." });
   }
@@ -278,6 +292,11 @@ function taskFeedEvents(task: LocalTask, acknowledgments: readonly TaskAcknowled
     if (update.result) events.push({ kind: "result", label: "Kết quả / ghi chú",
       source: "Thủ công", at: update.at, description: update.result });
   }
+  if (task.recipient === "deepseek" && task.run) events.push({
+    kind: "deepseek-run", label: task.run.status === "running" ? "Đang chạy" : task.run.ok ? "Kết quả DeepSeek" : "DeepSeek thất bại",
+    source: "OpenCode · DeepSeek Flash", at: task.run.finishedAt ?? task.createdAt,
+    description: deepSeekDescription(task),
+  });
   const timestamp = (at?: string) => at && Number.isFinite(Date.parse(at)) ? Date.parse(at) : 0;
   return events.sort((first, second) => timestamp(first.at) - timestamp(second.at));
 }
@@ -301,7 +320,7 @@ function renderFeedEvent(event: TaskFeedEvent, recipientId?: string): HTMLElemen
   const identity = document.createElement("p");
   identity.className = "feed-identity";
   identity.textContent = (actor?.name ?? "Người gửi chưa rõ") + " → " +
-    (agents.find((agent) => agent.id === recipientId)?.name ?? "Người nhận chưa rõ");
+    (recipientId === "deepseek" ? "DeepSeek · Flash" : agents.find((agent) => agent.id === recipientId)?.name ?? "Người nhận chưa rõ");
   const label = document.createElement("strong");
   label.textContent = event.label;
   const description = document.createElement("p");
@@ -402,7 +421,13 @@ function openTask(id: string): void {
   const client = cliClient(task);
   element("cli-actions").hidden = !client;
   element<HTMLButtonElement>("confirm-handoff").hidden = Boolean(task.handedOffAt);
-  element("handoff-state").textContent = task.handedOffAt ? "Đã bàn giao · Ghi tay" : "Chưa gửi AI";
+  element("handoff-state").textContent = task.recipient === "deepseek" ? "DeepSeek · chỉ đọc"
+    : task.handedOffAt ? "Đã bàn giao · Ghi tay" : "Chưa gửi AI";
+  element("deepseek-detail").hidden = task.recipient !== "deepseek";
+  element("deepseek-result").textContent = deepSeekDescription(task);
+  element("deepseek-cancel").hidden = task.recipient !== "deepseek" || task.run?.status !== "running";
+  element("copy-contract").hidden = task.recipient === "deepseek";
+  cliStatus.hidden = task.recipient === "deepseek";
   cliStatus.textContent = !projectRoom(task.room) ? "Task cũ được giữ nguyên. Đích CLI đã ngừng sử dụng."
     : client ? "UNKNOWN · Chưa kiểm tra phiên CLI." : "CLI chưa kết nối cho người nhận này.";
   progress.value = currentStatus(task);
@@ -461,18 +486,66 @@ async function copyContract(task: LocalTask): Promise<void> {
   }
 }
 
+async function deepSeekRequest(operation: "run" | "cancel", payload: object): Promise<unknown> {
+  const response = await fetch("/__izu/ds/" + operation, {
+    method: "POST", headers: { "x-izu-cli": "1", "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Bridge HTTP " + response.status);
+  return data;
+}
+
+async function runDeepSeek(task: LocalTask, files: string[]): Promise<void> {
+  const runId = crypto.randomUUID();
+  const refresh = () => { showQueue(); if (selectedTask === task.id) openTask(task.id); };
+  const started = Date.now();
+  try {
+    await saveDeepSeekRun(task.id, { ...deepSeekResult({}), runId, status: "running" });
+    refresh();
+    let result;
+    try {
+      result = deepSeekResult(await deepSeekRequest("run", { project: task.room, prompt: task.body, files, runId }));
+      if (result.timedOut || result.cancelled || result.toolEvents || result.exitCode !== 0 || !result.text.trim()) result.ok = false;
+    } catch (error) {
+      result = deepSeekResult({ error: error instanceof Error ? error.message : "Lỗi kết nối bridge", elapsedMs: Date.now() - started });
+    }
+    await saveDeepSeekRun(task.id, { ...result, runId, status: result.ok ? "succeeded" : "failed", finishedAt: new Date().toISOString() });
+    element("task-feedback").dataset.state = result.ok ? "done" : "blocked";
+    element("task-feedback").textContent = (result.ok ? "DeepSeek hoàn tất · " : "DeepSeek thất bại · ") + task.id.slice(0, 8);
+    refresh();
+  } catch {
+    element("task-feedback").textContent = "Chưa lưu được trạng thái DeepSeek. Kiểm tra dữ liệu cục bộ.";
+  }
+}
+
+async function cancelDeepSeek(task: LocalTask): Promise<void> {
+  if (task.run?.status !== "running") return;
+  const button = element<HTMLButtonElement>("deepseek-cancel");
+  button.disabled = true;
+  try {
+    await deepSeekRequest("cancel", { runId: task.run.runId });
+    if (selectedTask === task.id) element("deepseek-result").textContent = "Đã yêu cầu hủy · Đang chờ kết quả";
+  } catch (error) {
+    if (selectedTask === task.id) element("deepseek-result").textContent = "Chưa hủy được: " + (error instanceof Error ? error.message : "Lỗi bridge");
+  } finally { button.disabled = false; }
+}
+
 function setupQueue(): void {
   for (const room of rooms) project.add(new Option(room.name, room.id));
   const updateSubmitLabel = () => {
-    send.textContent = recipient.value === "claude" ? "Lưu task · Mở CLI" : "Lưu task · Xem phê duyệt";
+    send.textContent = recipient.value === "deepseek" ? "Chạy DeepSeek"
+      : recipient.value === "claude" ? "Lưu task · Mở CLI" : "Lưu task · Xem phê duyệt";
+    element("deepseek-files-label").hidden = recipient.value !== "deepseek";
   };
   const setRecipients = () => {
     const wasSol = recipient.value.startsWith("sol-");
+    const wasDeepSeek = recipient.value === "deepseek";
     const room = projectRoom(project.value);
     if (!room) return;
     recipient.replaceChildren(new Option("Claude Opus · Claude Code", "claude"),
-      new Option("Codex Sol · Codex CLI", room.sol));
+      new Option("Codex Sol · Codex CLI", room.sol), new Option("DeepSeek · Flash · chỉ đọc", "deepseek"));
     if (wasSol) recipient.selectedIndex = 1;
+    if (wasDeepSeek) recipient.value = "deepseek";
     updateSubmitLabel();
   };
   setRecipients();
@@ -491,6 +564,11 @@ function setupQueue(): void {
     event.preventDefault();
     const body = draft.value.trim();
     if (!body || !projectRoom(project.value)) return;
+    const files = recipient.value === "deepseek" ? element<HTMLTextAreaElement>("deepseek-files").value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) : [];
+    if (files.length > 5 || files.some((file) => /^(?:[a-z]:|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)/i.test(file))) {
+      element("task-feedback").textContent = "Chọn tối đa 5 đường dẫn tương đối trong dự án, mỗi dòng một tệp.";
+      return;
+    }
     let task: LocalTask;
     try {
       task = enqueue(project.value, recipient.value, body);
@@ -507,12 +585,19 @@ function setupQueue(): void {
     openSaved.hidden = false;
     showQueue();
     openTask(lastSaved);
-    if (cliClient(task) === "codex") void runner.review();
+    if (task.recipient === "deepseek") {
+      element("task-feedback").textContent = "Đã lưu · Đang chạy DeepSeek · " + shortId(task.id);
+      void runDeepSeek(task, files);
+    } else if (cliClient(task) === "codex") void runner.review();
     else void copyContract(task).then(() => {
       if (cliClient(task)) return openCli(task);
     });
   });
   openSaved.addEventListener("click", () => { if (lastSaved) openTask(lastSaved); });
+  element("deepseek-cancel").addEventListener("click", () => {
+    const task = tasks.find((item) => item.id === selectedTask);
+    if (task) void cancelDeepSeek(task);
+  });
   element("tab-feed").addEventListener("click", () => setPanel("feed"));
   element("tab-detail").addEventListener("click", () => setPanel("detail"));
   element("open-cli").addEventListener("click", () => {
