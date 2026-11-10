@@ -131,39 +131,44 @@ flowchart TB
 
 Bước 6 có thể đổi lên trước bước 4 nếu OWNER muốn "sống" trước "đẹp".
 
-## 7. Sổ tay điều phối cho Sonnet
+## 7. Sổ tay điều phối (Codex Sol 6.1 điều phối từ 2026-11-11)
+
+Phân vai chính thức nằm ở `AGENTS.md`. Mục này là cách làm rút ra từ thực tế; nó được viết lúc Claude còn điều phối và đã đổi tên vai cho khớp.
 
 ### Ai làm gì
 
 ```mermaid
 flowchart LR
   O["OWNER: duyệt từng cổng, dán Gemini web khi agy hỏng"]
-  C["Claude Sonnet: điều phối, kiểm toán, sửa nhỏ, script cục bộ"]
-  S["Codex Sol High: mã nhiều file, test. KHÔNG vẽ"]
-  A["agy (Gemini): MỌI hình vẽ và chấm điểm hình"]
-  D["DeepSeek Flash: đọc, phân tích văn bản, chỉ đọc"]
+  C["Codex Sol 6.1: điều phối, lập kế hoạch, tích hợp, sửa nhỏ, script cục bộ"]
+  S["Claude Sonnet: viết mã chính, test. KHÔNG vẽ"]
+  F["Claude Fable 5.2: kiểm toán cuối, chỉ khi được gọi"]
+  A["Antigravity Image / Vision, ComfyUI cục bộ: MỌI hình vẽ và chấm hình"]
+  D["DeepSeek Flash / Pro: hiện chỉ đọc; viết mã khi OWNER cấp quyền"]
   O --> C
   C -->|hợp đồng tiếng Anh| S
   C -->|prompt + 1 ảnh tham chiếu| A
   C -->|file + câu hỏi| D
   S -->|báo cáo, chưa commit| C
+  C -->|diff gọn + bằng chứng test| F
+  F -->|kết luận kiểm toán| C
   A -->|ảnh JPEG nền hồng| C
   C -->|ảnh chụp, câu hỏi 1 dòng| O
 ```
 
 ### Quy tắc chọn người (đọc từ trên xuống, dừng ở dòng đầu khớp)
-1. Là hình vẽ hoặc chấm hình: `agy`. Không bao giờ Sol.
+1. Là hình vẽ hoặc chấm hình: Antigravity hoặc ComfyUI cục bộ. Không bao giờ giao người viết mã vẽ.
 2. Sửa dưới 20 dòng, 1 file, không logic (hằng số, chuỗi, toạ độ): điều phối tự sửa.
 3. Tách nền, cắt, ghép bảng ảnh, đo, chụp màn hình: script cục bộ, 0 token.
-4. Mã nhiều file hoặc có logic: Sol, 1 lượt, 1 mục tiêu.
+4. Mã nhiều file hoặc có logic: Claude Sonnet, 1 lượt, 1 mục tiêu. Xong mã và test thì gọi Fable kiểm toán với diff gọn và bằng chứng; không gọi Fable cho thay đổi chỉ là dữ liệu hay tài liệu.
 5. Đọc log dài, so tài liệu, rà soát văn bản: DeepSeek.
 6. Không rõ: hỏi OWNER một câu.
 
-### Trước mỗi lượt Sol
+### Trước mỗi lượt giao việc viết mã
 - Chạy `git status --short`, dán nguyên kết quả vào `CURRENT_STATE` làm trạng thái mong đợi.
 - Ghi `CODE ONLY, NO DRAWING`, danh sách file được sửa, lệnh test (loại trừ test bridge).
-- Kiểm tra chỗ đặt, kích thước, toạ độ bằng script trước; không để Sol đoán.
-- Sau lượt: `tasklist | grep codex`, chạy đủ bộ test ngoài sandbox, chụp ảnh, rồi mới báo OWNER.
+- Kiểm tra chỗ đặt, kích thước, toạ độ bằng script trước; không để người viết mã đoán.
+- Sau lượt: kiểm tra không còn tiến trình worker treo, chạy đủ bộ test ngoài sandbox, chụp ảnh, rồi mới báo OWNER.
 
 ### Trước mỗi lượt agy
 - Chạy từ thư mục ngoài repo, chỉ có 1 ảnh `ref.jpg`. Prompt mở đầu bằng câu cấm shell, cấm subagent.
