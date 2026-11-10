@@ -37,6 +37,7 @@ const agentName = (id: string) => id === "deepseek" ? "DeepSeek · Flash" : agen
 const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi bộ", working: "Làm việc", reviewing: "Review" };
 const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" });
 const Scene = new URLSearchParams(location.search).get("scene") === "v2" ? BackdropScene : OfficeScene;
+if (Scene === BackdropScene) document.body.classList.add("scene-v2");
 const scene = new Scene(selectAgent, updateState);
 const shortId = (id: string) => "IZU-" + id.slice(0, 8).toUpperCase();
 const cliClient = (task: LocalTask) => {

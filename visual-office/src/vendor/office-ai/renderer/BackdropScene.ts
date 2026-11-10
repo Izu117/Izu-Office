@@ -164,7 +164,7 @@ export class BackdropScene {
     }
     const x = seats.reduce((sum, seat) => sum + seat.x, 0) / seats.length;
     const y = seats.reduce((sum, seat) => sum + seat.y, 0) / seats.length;
-    const scale = Math.min(fit.scale * 1.54, 1.25);
+    const scale = Math.min(fit.scale * 1.54, 2.5);
     this.world.scale.set(scale);
     this.world.position.set(width / 2 - x * scale, height / 2 - y * scale);
   }
@@ -172,7 +172,7 @@ export class BackdropScene {
   zoomBy(delta: number): void {
     if (!this.initialized || !Number.isFinite(delta)) return;
     const old = this.world.scale.x;
-    const scale = Math.max(0.05, Math.min(1.25, old + delta));
+    const scale = Math.max(0.05, Math.min(2.5, old + delta));
     const cx = this.app.screen.width / 2, cy = this.app.screen.height / 2;
     this.world.position.set(cx - (cx - this.world.x) * scale / old, cy - (cy - this.world.y) * scale / old);
     this.world.scale.set(scale);
@@ -249,7 +249,8 @@ export class BackdropScene {
     if (overlay) {
       actor.overlay.texture = this.textures.get(import.meta.env.BASE_URL + "static/scene/" + overlay.file)!;
       actor.overlay.position.set(overlay.x, overlay.y);
-      actor.overlay.scale.set(1);
+      actor.overlay.width = overlay.w;
+      actor.overlay.height = overlay.h;
       actor.overlay.hitArea = new Rectangle(0, 0, overlay.w, overlay.h);
       actor.overlay.zIndex = point.y;
     }

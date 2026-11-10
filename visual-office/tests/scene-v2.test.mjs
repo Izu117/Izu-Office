@@ -50,15 +50,15 @@ test("Dijkstra minimizes pixel length rather than edge count", () => {
   assert.deepEqual(new SceneV2(fixture).shortestPath("a", "c"), ["a", "d", "e", "c"]);
 });
 
-test("camera fits 1440x900 and 900x700 with 12px margins and a 1.25 cap", () => {
+test("camera fits 1440x900 and 900x700 with 12px margins and a 2x cap", () => {
   for (const [w, h] of [[1440, 900], [900, 700], [5000, 5000]]) {
     const camera = scene.fitCamera(w, h);
-    assert.ok(camera.scale > 0 && camera.scale <= 1.25);
+    assert.ok(camera.scale > 0 && camera.scale <= 2);
     assert.ok(camera.x >= 12 && camera.y >= 12);
     assert.ok(camera.x + raw.image.w * camera.scale <= w - 12 + 1e-9);
     assert.ok(camera.y + raw.image.h * camera.scale <= h - 12 + 1e-9);
   }
-  assert.equal(scene.fitCamera(5000, 5000).scale, 1.25);
+  assert.equal(scene.fitCamera(5000, 5000).scale, 2);
 });
 
 test("unknown via and disconnected nodes are rejected", () => {
@@ -133,10 +133,10 @@ test("every walk PNG is exactly one row of four declared cells", () => {
   }
 });
 
-test("every overlay exists at native size and fits the backdrop", () => {
+test("every overlay exists at pixelScale size and fits the backdrop", () => {
   for (const point of [...raw.seats, ...raw.rest]) if (point.overlay) {
     const o = point.overlay;
-    assert.deepEqual(pngSize(o.file), [o.w, o.h], o.file);
+    assert.deepEqual(pngSize(o.file), [o.w * (raw.image.pixelScale ?? 1), o.h * (raw.image.pixelScale ?? 1)], o.file);
     assert.ok(o.x >= 0 && o.y >= 0 && o.x + o.w <= raw.image.w && o.y + o.h <= raw.image.h);
   }
 });

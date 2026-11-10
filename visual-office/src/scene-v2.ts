@@ -155,7 +155,7 @@ export class SceneV2 {
 
   fitCamera(viewW: number, viewH: number): { scale: number; x: number; y: number } {
     requireScene(Number.isFinite(viewW) && Number.isFinite(viewH) && viewW > 24 && viewH > 24, "viewport");
-    const scale = Math.min((viewW - 24) / this.data.image.w, (viewH - 24) / this.data.image.h, 1.25);
+    const scale = Math.min((viewW - 24) / this.data.image.w, (viewH - 24) / this.data.image.h, 2);
     return { scale, x: (viewW - this.data.image.w * scale) / 2, y: (viewH - this.data.image.h * scale) / 2 };
   }
 }

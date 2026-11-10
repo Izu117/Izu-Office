@@ -228,3 +228,20 @@ textarea { resize: vertical; }
   .viewport { min-height: 300px; }
   .dispatch .rail-scroll { max-height: 450px; }
 }
+
+/* Scene v2 (?scene=v2): the painted office fills the window; the rails float over it and fold away. */
+body.scene-v2 { background: #363d4f; overflow: hidden; }
+body.scene-v2 .workspace { display: block; position: relative; height: calc(100dvh - 62px); padding: 0; max-width: none; }
+body.scene-v2 .stage { position: absolute; inset: 0; border: 0; border-radius: 0; box-shadow: none; background: #363d4f; }
+body.scene-v2 .stage-heading { position: absolute; z-index: 3; top: 10px; left: 50%; transform: translateX(-50%); border: 0; padding: 6px 10px; border-radius: 10px; background: #1f2534cc; backdrop-filter: blur(6px); }
+body.scene-v2 .stage-heading > div:first-child { display: none; }
+body.scene-v2 .viewport { background: #363d4f; }
+body.scene-v2 .viewport::before { display: none; }
+body.scene-v2 #office-canvas canvas { image-rendering: auto; }
+body.scene-v2 .task-composer, body.scene-v2 .canvas-tip, body.scene-v2 .scene-caption { display: none; }
+body.scene-v2 .rail { position: absolute; z-index: 4; top: 10px; bottom: 10px; width: clamp(200px,14.5vw,248px); background: #fdfefeeb; backdrop-filter: blur(8px); opacity: .28; transition: opacity .18s ease, transform .18s ease; }
+body.scene-v2 .rail.team { left: 10px; transform: translateX(calc(-100% + 34px)); }
+body.scene-v2 .rail.dispatch { right: 10px; width: clamp(290px,21vw,358px); transform: translateX(calc(100% - 34px)); }
+body.scene-v2 .rail:hover, body.scene-v2 .rail:focus-within { opacity: 1; transform: none; }
+body.scene-v2 .zoom { top: auto; bottom: 12px; right: 50%; transform: translateX(50%); }
+@media (prefers-reduced-motion: reduce) { body.scene-v2 .rail { transition: none; } }
