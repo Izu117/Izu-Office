@@ -95,7 +95,9 @@ export class BackdropScene {
       mask.moveTo(first[0], first[1]);
       for (const [x, y] of remaining) mask.lineTo(x, y);
       mask.closePath().fill(0xffffff);
-      patch.addChild(mask);
+      // The mask lives in world space: the patch is scaled to logical size when the backdrop is drawn at 2x,
+      // and a child mask would be scaled with it and land at half the coordinates.
+      this.world.addChild(mask);
       patch.mask = mask;
       patch.eventMode = "none";
       this.actorsLayer.addChild(patch);

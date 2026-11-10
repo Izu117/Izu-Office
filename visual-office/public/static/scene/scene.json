@@ -1,10 +1,10 @@
 {
  "note": "Scene v2 data. All x,y,w,h are LOGICAL units in a 1376x768 space; image and overlay files are drawn at pixelScale (2x) and must be displayed at their logical size.",
  "image": {
-  "file": "room_empty_2x.jpg",
+  "file": "room_empty.jpg",
   "w": 1376,
   "h": 768,
-  "pixelScale": 2
+  "pixelScale": 1
  },
  "seats": [
   {
@@ -16,7 +16,7 @@
    "face": "se",
    "via": "plat",
    "overlay": {
-    "file": "actors/claude_2x.png",
+    "file": "actors/claude.png",
     "x": 652,
     "y": 73,
     "w": 57,
@@ -32,7 +32,7 @@
    "face": "ne",
    "via": "lora",
    "overlay": {
-    "file": "actors/sol_lora_stand_2x.png",
+    "file": "actors/sol_lora_stand.png",
     "x": 422,
     "y": 226,
     "w": 57,
@@ -48,7 +48,7 @@
    "face": "se",
    "via": "w1",
    "overlay": {
-    "file": "actors/sol_hoc_seated_2x.png",
+    "file": "actors/sol_hoc_seated.png",
     "x": 448,
     "y": 372,
     "w": 65,
@@ -64,7 +64,7 @@
    "face": "sw",
    "via": "auto-in",
    "overlay": {
-    "file": "actors/gemini_seated_2x.png",
+    "file": "actors/gemini_seated.png",
     "x": 903,
     "y": 389,
     "w": 54,
@@ -80,7 +80,7 @@
    "face": "se",
    "via": "wn",
    "overlay": {
-    "file": "actors/sol_center_seated_2x.png",
+    "file": "actors/sol_center_seated.png",
     "x": 619,
     "y": 297,
     "w": 47,
@@ -96,7 +96,7 @@
    "face": "se",
    "via": "w18",
    "overlay": {
-    "file": "actors/deepseek_teal_2x.png",
+    "file": "actors/deepseek_teal.png",
     "x": 570,
     "y": 486,
     "w": 70,
@@ -112,7 +112,7 @@
    "face": "sw",
    "via": "wc",
    "overlay": {
-    "file": "actors/deepseek_blue_2x.png",
+    "file": "actors/deepseek_blue.png",
     "x": 648,
     "y": 453,
     "w": 55,
@@ -128,7 +128,7 @@
    "pose": "sit",
    "via": "w15",
    "overlay": {
-    "file": "actors/gemini_sofa_2x.png",
+    "file": "actors/gemini_sofa.png",
     "x": 817,
     "y": 523,
     "w": 67,
@@ -145,7 +145,7 @@
    "pose": "sit",
    "via": "w12",
    "overlay": {
-    "file": "actors/sol_sofa_2x.png",
+    "file": "actors/sol_sofa.png",
     "x": 884,
     "y": 537,
     "w": 66,
@@ -164,7 +164,7 @@
    "pose": "sit",
    "via": "w20",
    "overlay": {
-    "file": "actors/coffee_break_2x.png",
+    "file": "actors/coffee_break.png",
     "x": 285,
     "y": 518,
     "w": 173,
@@ -225,7 +225,7 @@
    "pose": "stand",
    "via": "w14",
    "overlay": {
-    "file": "actors/sol_chat_stand_2x.png",
+    "file": "actors/sol_chat_stand.png",
     "x": 734,
     "y": 345,
     "w": 56,
