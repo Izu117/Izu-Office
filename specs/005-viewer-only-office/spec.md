@@ -1,0 +1,53 @@
+# Feature spec 005: viewer-only Izu Office (watch Claude and the AIs work)
+
+Status: APPROVED by OWNER 2026-11-10 ("Duyệt 005"). Nothing here is implemented or verified.
+Decision source: OWNER, 2026-11-10 ("bỏ giao việc; chỉ cần một văn phòng sống động để xem Claude và các AI đang làm gì; AI rảnh ra phòng giải lao; chat giao việc để sau").
+
+## Problem
+Izu Office mixes two jobs: a task composer with manual CLI handoff (extra steps, low value) and a scene driven by static demo data. The OWNER wants one thing: see, at a glance, which Claude sessions are active in which project and who they delegate to.
+
+## Goal
+A read-only office. For each project room, show the Claude session working there and the AIs it delegates to, derived from local session files. Idle staff go to the lounge. The app calls no AI and writes no task data.
+
+## Scope (in)
+1. **Remove the assignment features**: composer (recipients Claude, Sol, DeepSeek), "Mở CLI" button and `/__izu/cli/open`, task queue and handoff/ack states, the in-app DeepSeek run (`deepseek-bridge.mjs`, its Vite registration, UI, tests). Do NOT delete data already in the user's localStorage; just stop reading it.
+2. **Presence per project.** One Claude character per project room (LoRA, Hốc List, Auto), shown only while a Claude Code session for that project root is active; hidden after a timeout. Four projects running means four Claude sessions, each in its own room. A fourth project needs a new allowlisted root and room (out of scope here, see Open items).
+3. **Delegation view.** When a Claude session runs a delegation command, show the target character working in that room until the command ends: `codex exec` -> Sol, `opencode run` -> DeepSeek, Antigravity `agy` -> Gemini. Label = the first `TASK:` line of the delegated contract if present, else a generic "đang xử lý"; never show full prompt text.
+4. **Idle behaviour.** Staff with no active work walk to the lounge (coffee, sofa) and return to desks on work, reusing the existing idle-behavior scheduler.
+5. **Activity feed** lists recent delegations across all projects: time, project, actor -> target, short label, outcome (running / ended; exit status only if the transcript records it).
+6. **Docs**: update AGENTS.md and docs/PRODUCT-SCOPE.md DeepSeek activation text (the in-app channel is removed; the Claude Code -> OpenCode CLI channel stays ACTIVE).
+
+## Out of scope
+Any task assignment or chat (future spec 006: click an employee to chat through the CLI); hooks or any change to `~/.claude` or other global settings; new rooms; visual redesign (spec 003 continues separately); Codex background runner (spec 001) and its panel are left untouched.
+
+## Data sources (read-only, 0 model tokens)
+- Claude Code session registry `~/.claude/sessions/*.json` and transcripts `~/.claude/projects/<project-dir>/*.jsonl` (existing `observeSessions()` already reads headers).
+- Codex session files `~/.codex/sessions/YYYY/MM/DD/*.jsonl` for Codex's own activity.
+- New: tail-read only the last 256 KiB of each recent transcript, poll every 3 s, parse only tool-use records whose command starts with a known delegation command, plus timestamps. Keep nothing else; never store or display prompt bodies, file contents, credentials or tokens. Ignore malformed or partial lines.
+
+## Safety requirements
+- Endpoint(s) stay loopback-only with exact Host/Origin, GET only; session ids and paths validated as today; only the three allowlisted project roots are read.
+- Redact obvious secrets in any label; cap label length (80 chars).
+- The app never writes to `~/.claude`, `~/.codex` or project repos.
+
+## Acceptance criteria
+- A1: With synthetic transcript fixtures (no real sessions), a Claude session in project X shows Claude in room X; none in other rooms; it disappears after the inactivity timeout.
+- A2: Fixture transcripts containing `codex exec` / `opencode run` / `agy` commands show Sol / DeepSeek / Gemini working in that room while running and idle after; the label comes from the `TASK:` line; prompt bodies never reach the UI payload (test).
+- A3: Two simultaneous fixture sessions in two projects show two Claudes and two independent delegations.
+- A4: No remaining UI or endpoint can create a task, open a CLI or run an AI (tests assert the removed routes return 404 and the composer is absent).
+- A5: Malformed, huge or missing transcript files never crash the server or the page.
+- A6: Existing scene, camera, pathfinding, layout and idle-behavior tests pass; AGENTS.md and PRODUCT-SCOPE.md match the new channel list.
+- A7 (live, no paid call): with this very Claude Code session active in the Izu Office root, the viewer shows it, and shows Sol while a real `codex exec` runs.
+
+## Open items (do not assume)
+- UNVERIFIED: the transcript record format for Bash tool calls and whether it is stable across Claude Code versions; confirm on a real file before planning.
+- UNVERIFIED: whether Claude Code writes the transcript quickly enough for a 3 s poll to look live.
+- Whether to show Claude sessions whose project root is not one of the three rooms (default: ignore).
+- Whether the runner (spec 001) panel stays visible (default: untouched).
+- A fourth project: needs an allowlisted root, a room and layout space; separate change.
+
+## Plan outline (after approval)
+1. Remove assignment features and update docs (Sol, with tests asserting removal).
+2. Read-only watch endpoint and parser with fixtures (Sol).
+3. Bind presence and delegations to the scene, feed and idle behavior (Sol).
+4. Live check A7 in the browser (Claude). Owner: Codex Sol High in short sessions; Claude audits and runs build/tests outside the sandbox.
