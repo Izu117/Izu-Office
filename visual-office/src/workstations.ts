@@ -1,0 +1,20 @@
+// Existing composite sprites; kept separate from the standalone furniture props.
+export const workstationAssets = [
+  { kind: "ws_sol", file: "ws_sol.png", anchor: [0.5, 0.9] },
+  { kind: "ws_claude", file: "ws_claude.png", anchor: [0.5, 0.9] },
+  { kind: "ws_gemini", file: "ws_gemini.png", anchor: [0.5, 0.9] },
+  { kind: "ws_deepseek_01", file: "ws_deepseek_01.png", anchor: [0.5, 0.9] },
+  { kind: "ws_deepseek_02", file: "ws_deepseek_02.png", anchor: [0.5, 0.9] },
+] as const;
+
+// 200px sources render 120px wide, close to the existing 114px desk footprint.
+export const workstationScale = 0.6;
+
+export function workstationForAgent(id: string): (typeof workstationAssets)[number]["kind"] | null {
+  if (id === "claude") return "ws_claude";
+  if (id.startsWith("sol-")) return "ws_sol";
+  if (id === "gemini") return "ws_gemini";
+  if (id === "deepseek-02") return "ws_deepseek_02";
+  if (/^deepseek-\d{2}$/.test(id)) return "ws_deepseek_01";
+  return null;
+}

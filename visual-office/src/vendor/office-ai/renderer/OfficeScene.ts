@@ -12,6 +12,7 @@ import { arcadeScreenRect, coordinatorSign, deskApproach, deskDepth, desks, floo
 import { IdleBehavior } from "../../../idle-behavior";
 import { ambient, contactShadow, LIGHT, SHADOW_COLOR, type ShadowKind } from "../../../lighting";
 import { arcadeFlicker, lampPulse, plantSway, steamWisp, STEAM_PERIOD, windowDrift } from "../../../ambient-motion";
+import { workstationAssets, workstationForAgent, workstationScale } from "../../../workstations";
 
 const poses: Record<DemoState, Status> = {
   idle: "idle",
@@ -34,6 +35,9 @@ export class OfficeScene {
   private readonly deskManager = new DeskManager();
   private readonly pathfinder = new Pathfinder(walkableGrid);
   private readonly sprites = new Map<string, AgentSprite>();
+  private readonly deskVisuals = new Map<string, {
+    desk: Container; chair?: Sprite; chairShadow?: Graphics; seated?: Sprite; seat: GridPosition;
+  }>();
   private readonly agentSheets = new Map<Tier, Spritesheet>();
   private tilesheet!: Spritesheet;
   private floorSheet!: Spritesheet;
@@ -98,6 +102,8 @@ export class OfficeScene {
     this.loadLayout();
     this.drawLighting();
     for (const agent of agents) this.addAgent(agent);
+    this.updateWorkstations();
+    this.updateAgentShadows();
     this.behavior = new IdleBehavior(agents.map((agent) => agent.id), idleZones, {
       travel: (id, zone, arrived) => this.travel(id, zone.position, () => {
         this.sprites.get(id)?.setLeisure(zone.activity);
@@ -116,6 +122,7 @@ export class OfficeScene {
     this.app.ticker.add((ticker) => {
       if (!document.hidden && !this.reduced) this.behavior?.tick(Math.min(ticker.deltaMS, 50));
       this.tickAmbient(ticker.deltaMS);
+      this.updateWorkstations();
       this.updateAgentShadows();
     });
     this.focus("all");
@@ -181,18 +188,27 @@ export class OfficeScene {
     const sprite = this.sprites.get(id)!;
     const position = sprite.getGridPosition();
     const path = this.pathfinder.findPath(position, target);
+    const onArrive = () => {
+      arrive();
+      this.updateWorkstations();
+      this.updateAgentShadows();
+    };
     if (!path.length) {
       if (position.col !== target.col || position.row !== target.row) return false;
       sprite.cancelWalk();
       sprite.clearLeisure();
       // A redirected walk may be partway off its last tile. Walk back rather than snap.
-      sprite.walkAlongPath([target], arrive);
+      sprite.walkAlongPath([target], onArrive);
+      this.updateWorkstations();
+      this.updateAgentShadows();
       return true;
     }
     sprite.cancelWalk();
     sprite.clearLeisure();
     sprite.setState(poses.walking);
-    sprite.walkAlongPath(path, arrive);
+    sprite.walkAlongPath(path, onArrive);
+    this.updateWorkstations();
+    this.updateAgentShadows();
     return true;
   }
 
@@ -202,7 +218,9 @@ export class OfficeScene {
     let closest: string | null = null;
     let closestDistance = 51;
     for (const [id, sprite] of this.sprites) {
-      const distance = Math.hypot(sprite.x - worldX, sprite.y - 50 - worldY);
+      const seated = this.deskVisuals.get(id)?.seated;
+      const target = seated?.visible ? seated : sprite;
+      const distance = Math.hypot(target.x - worldX, target.y - 50 - worldY);
       if (distance < closestDistance) {
         closestDistance = distance;
         closest = id;
@@ -239,6 +257,7 @@ export class OfficeScene {
     await Promise.all([
       ...scene1Assets.map((asset) => ({ ...asset, directory: "tiles/" })),
       ...propAssets.map((asset) => ({ ...asset, directory: "props/" })),
+      ...workstationAssets.map((asset) => ({ ...asset, directory: "props/" })),
       ...["window_left.png", "window_right.png"].map((file) => ({ kind: file, file, directory: "props/" })),
     ].map(async ({ kind, file, directory }) => {
       const url = root + directory + file;
@@ -278,12 +297,25 @@ export class OfficeScene {
     }
     for (const desk of desks) {
       const { col, row } = desk.position;
-      if (desk.agentId === "claude") this.placeProp("scene1_desk", col, row, deskDepth(desk.position) - col - row);
-      else {
-        this.workstation(col, row, false);
-        const chair = deskApproach(desk.position);
-        this.placeProp("chair_n", chair.col, chair.row, -0.2);
+      const seat = deskApproach(desk.position);
+      const oldDesk = desk.agentId === "claude"
+        ? this.placeProp("scene1_desk", col, row, deskDepth(desk.position) - col - row).sprite
+        : this.workstation(col, row, false);
+      const chair = desk.agentId === "claude" ? undefined
+        : this.placeProp("chair_n", seat.col, seat.row, -0.2);
+      const kind = workstationForAgent(desk.agentId);
+      let seated: Sprite | undefined;
+      if (kind) {
+        seated = this.createTileSprite(kind, col, row);
+        seated.scale.set(workstationScale);
+        seated.y -= 12;
+        seated.zIndex = deskDepth(desk.position);
+        seated.visible = false;
+        this.agentLayer.addChild(seated);
       }
+      this.deskVisuals.set(desk.agentId, {
+        desk: oldDesk, chair: chair?.sprite, chairShadow: chair?.shadow, seated, seat,
+      });
     }
 
     this.drawBackWalls();
@@ -293,7 +325,8 @@ export class OfficeScene {
 
   private createTileSprite(kind: string, col: number, row: number, sheet = this.tilesheet): Sprite {
     const screen = isoToScreen(col, row);
-    const asset = scene1Assets.find((item) => item.kind === kind) ?? propAssets.find((item) => item.kind === kind);
+    const asset = scene1Assets.find((item) => item.kind === kind) ?? propAssets.find((item) => item.kind === kind)
+      ?? workstationAssets.find((item) => item.kind === kind);
     const sprite = new Sprite(asset ? this.scene1Textures.get(kind)! : sheet.textures[kind]);
     sprite.anchor.set(asset?.anchor[0] ?? 0.5, asset?.anchor[1] ?? 1);
     sprite.position.set(screen.x, screen.y);
@@ -301,7 +334,7 @@ export class OfficeScene {
     return sprite;
   }
 
-  private placeProp(kind: string, col: number, row: number, depthOffset = 0.1): void {
+  private placeProp(kind: string, col: number, row: number, depthOffset = 0.1): { sprite: Sprite; shadow: Graphics } {
     const sprite = this.createTileSprite(kind, col, row);
     const shadow = this.castShadow(kind === "scene1_desk" ? "desk" : "prop", sprite.x, sprite.y);
     if (kind === "prop_sofa" || kind === "prop_coffee_bar" || kind === "prop_server_rack_row") shadow.scale.set(1.8);
@@ -334,9 +367,10 @@ export class OfficeScene {
       this.arcadeScreens.push(screen);
       this.agentLayer.addChild(screen);
     }
+    return { sprite, shadow };
   }
 
-  private workstation(col: number, row: number, leader: boolean): void {
+  private workstation(col: number, row: number, leader: boolean): Graphics {
     const { x, y } = isoToScreen(col, row);
     const color = leader ? 0xe9a84d : rugs.find((rug) => col >= rug.col && col < rug.col + rug.cols
       && row >= rug.row && row < rug.row + rug.rows)?.tint ?? 0xc6ae92;
@@ -359,6 +393,7 @@ export class OfficeScene {
     desk.scale.set(1.1);
     desk.zIndex = deskDepth({ col, row });
     this.agentLayer.addChild(desk);
+    return desk;
   }
 
   private studioProp(col: number, row: number): void {
@@ -529,6 +564,20 @@ export class OfficeScene {
       const entry = this.agentShadows[i];
       entry.shadow.position.set(entry.sprite.x + LIGHT.dx, entry.sprite.y + LIGHT.dy);
       entry.shadow.visible = entry.sprite.visible && entry.sprite.renderable;
+    }
+  }
+
+  private updateWorkstations(): void {
+    for (const [id, visuals] of this.deskVisuals) {
+      const sprite = this.sprites.get(id);
+      const seated = !!visuals.seated && !!sprite?.visible && sprite.isWorkingAtDesk(visuals.seat);
+      if (visuals.seated) visuals.seated.visible = seated;
+      visuals.desk.visible = !seated;
+      if (visuals.chair) visuals.chair.visible = !seated;
+      if (visuals.chairShadow) visuals.chairShadow.visible = !seated;
+      // Labels live in signLayer and remain visible when the standing actor is hidden.
+      if (sprite) sprite.renderable = !seated;
+      // Reuse the existing desk contact shadow for both presentations.
     }
   }
 

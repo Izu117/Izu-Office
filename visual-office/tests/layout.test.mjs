@@ -268,7 +268,7 @@ test("rear actors sort behind desktops; front/side pool actors cannot paint over
   }
   const scene = readFileSync(new URL("../src/vendor/office-ai/renderer/OfficeScene.ts", import.meta.url), "utf8");
   assert.ok(scene.includes("return deskApproach(desk)"));
-  assert.ok(scene.includes('this.placeProp("chair_n", chair.col, chair.row, -0.2)'));
+  assert.ok(scene.includes('this.placeProp("chair_n", seat.col, seat.row, -0.2)'));
   assert.ok(scene.includes("desk.zIndex = deskDepth({ col, row })"));
   assert.ok(scene.includes('"scene1_desk", col, row, deskDepth(desk.position) - col - row'));
   assert.ok(scene.includes("sprite.setLabelLayer(this.signLayer, agent.room"));

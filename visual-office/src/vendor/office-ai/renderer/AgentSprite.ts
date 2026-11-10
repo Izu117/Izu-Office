@@ -57,7 +57,7 @@ const INDICATOR_COLORS = {
 } as const;
 
 const FRAME_SIZE = 96;
-const CHIBI_SCALE = 1.3;
+const CHIBI_SCALE = 0.85;
 const ACTIVITY_LABELS: Partial<Record<Status, string>> = {
   idle: "Sẵn sàng", walking_to_desk: "Đang đi", tool_use: "Đang làm", thinking: "Review",
 };
@@ -177,6 +177,13 @@ export class AgentSprite extends Container {
   setDisconnected(tint: number): void {
     this.body.tint = tint;
     this.activityLabel.text = "Chưa kết nối";
+  }
+
+  /** A queued work status must not seat an actor while it is still walking. */
+  isWorkingAtDesk(seat: GridPosition): boolean {
+    const status = this.animController.getStatus();
+    return !this.walkPoints.length && (status === "tool_use" || status === "thinking")
+      && this.currentGridPos.col === seat.col && this.currentGridPos.row === seat.row;
   }
 
   setLeisure(activity: Leisure): void {
