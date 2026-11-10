@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import vm from "node:vm";
-import { deepSeekResult, enqueue, readQueue, saveDeepSeekRun, progressLabels } from "../src/task-queue.ts";
+import { deepSeekResult, enqueue, readQueue, recoverInterruptedRuns, saveDeepSeekRun, progressLabels } from "../src/task-queue.ts";
 
 const source = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
 class Node {
@@ -37,6 +37,73 @@ function harness(fetch) {
 const success = { ok: true, exitCode: 0, elapsedMs: 1250, text: '<img src=x onerror="attack()"> Câu trả lời',
   tokens: { input: 12, output: 34, reasoning: 5 }, cost: null, toolEvents: 0, stderrTail: "", timedOut: false, cancelled: false };
 const response = (data, ok = true) => ({ ok, status: ok ? 200 : 500, json: async () => data });
+
+test("startup recovery marks every stored running run as interrupted with evidence path and finish time", async () => {
+  const h = harness(() => assert.fail("Recovery must not fetch"));
+  try {
+    const ids = [];
+    for (let index = 0; index < 2; index++) {
+      const task = enqueue("hoc", "deepseek", "Synthetic interrupted run");
+      ids.push(task.id);
+      await saveDeepSeekRun(task.id, { ...deepSeekResult({}), runId: crypto.randomUUID(), status: "running" });
+    }
+    const before = readQueue();
+    const startedAt = Date.now();
+    assert.equal(await recoverInterruptedRuns(), 2);
+    for (const id of ids) {
+      const original = before.find((task) => task.id === id);
+      const saved = readQueue().find((task) => task.id === id);
+      assert.equal(saved.run.status, "failed");
+      assert.equal(saved.run.ok, false);
+      assert.ok(Date.parse(saved.run.finishedAt) >= startedAt);
+      assert.ok(Date.parse(saved.run.finishedAt) <= Date.now());
+      assert.equal(saved.run.error, "Trang đã tải lại khi đang chạy. Kết quả (nếu có) nằm trong runs/deepseek-runs/" + original.run.runId);
+      assert.deepEqual(saved, { ...original, run: { ...original.run, status: "failed", ok: false,
+        finishedAt: saved.run.finishedAt, error: saved.run.error } });
+    }
+  } finally { h.close(); }
+});
+
+test("startup recovery leaves succeeded, failed and tasks without runs unchanged in storage", async () => {
+  const h = harness(() => assert.fail("Recovery must not fetch"));
+  try {
+    enqueue("hoc", "claude", "Synthetic task without run");
+    for (const status of ["succeeded", "failed"]) {
+      const task = enqueue("hoc", "deepseek", "Synthetic finished run");
+      await saveDeepSeekRun(task.id, { ...success, ok: status === "succeeded", status,
+        runId: crypto.randomUUID(), finishedAt: new Date().toISOString() });
+    }
+    const before = [...h.items];
+    assert.equal(await recoverInterruptedRuns(), 0);
+    assert.deepEqual([...h.items], before);
+  } finally { h.close(); }
+});
+
+test("startup recovery is idempotent", async () => {
+  const h = harness(() => assert.fail("Recovery must not fetch"));
+  try {
+    const task = enqueue("hoc", "deepseek", "Synthetic interrupted run");
+    await saveDeepSeekRun(task.id, { ...deepSeekResult({}), runId: crypto.randomUUID(), status: "running" });
+    assert.equal(await recoverInterruptedRuns(), 1);
+    const before = [...h.items];
+    assert.equal(await recoverInterruptedRuns(), 0);
+    assert.deepEqual([...h.items], before);
+  } finally { h.close(); }
+});
+
+test("startup recovery tolerates malformed runs without rewriting them", async () => {
+  const h = harness(() => assert.fail("Recovery must not fetch"));
+  try {
+    const task = enqueue("hoc", "deepseek", "Synthetic malformed run");
+    for (const [index, run] of [null, [], "bad", { status: "running" }, { runId: "bad", status: "running" }].entries()) {
+      const id = "malformed-recovery-" + index;
+      h.items.set("izu-office:queue:v1:" + id, JSON.stringify({ ...task, id, run }));
+    }
+    const before = [...h.items];
+    assert.equal(await recoverInterruptedRuns(), 0);
+    assert.deepEqual([...h.items], before);
+  } finally { h.close(); }
+});
 
 test("mocked DeepSeek success saves capped result and renders inert text, usage and elapsed without handoff or acknowledgment", async () => {
   const calls = [];

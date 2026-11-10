@@ -135,6 +135,22 @@ export function saveDeepSeekRun(id: string, run: DeepSeekRun): Promise<LocalTask
   return saveTask(id, (task) => { task.run = { ...run, ...deepSeekResult(run) }; });
 }
 
+export async function recoverInterruptedRuns(): Promise<number> {
+  let recovered = 0;
+  for (const task of readQueue()) {
+    if (task.run?.status !== "running") continue;
+    await saveTask(task.id, (current) => {
+      if (current.run?.status !== "running") return;
+      current.run = {
+        ...current.run, status: "failed", ok: false, finishedAt: new Date().toISOString(),
+        error: "Trang đã tải lại khi đang chạy. Kết quả (nếu có) nằm trong runs/deepseek-runs/" + current.run.runId,
+      };
+      recovered++;
+    });
+  }
+  return recovered;
+}
+
 export function confirmHandoff(id: string): Promise<LocalTask> {
   return saveTask(id, (task) => { task.handedOffAt ??= new Date().toISOString(); });
 }

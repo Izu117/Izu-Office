@@ -6,7 +6,7 @@ if ($RunnerFixture -and $RealRunnerSmoke) { throw 'Choose only one runner mode.'
 $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'runs/phase3a-lab/app'
 $items = 'package.json', 'package-lock.json', 'index.html', 'src', 'public', 'tests',
-    'vite.config.mjs', 'cli-bridge.mjs', 'Open-ProjectCli.ps1', 'Test-ClaudeProcess.ps1',
+    'vite.config.mjs', 'cli-bridge.mjs', 'deepseek-bridge.mjs', 'Open-ProjectCli.ps1', 'Test-ClaudeProcess.ps1',
     'runner-host.py', 'background-runner.mjs'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 foreach ($item in $items) {
