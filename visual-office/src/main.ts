@@ -2,7 +2,7 @@ import "./style.css";
 import { agents, deepSeekPool, rooms, stateNames, type DemoState } from "./demo";
 import { readAssignments, setAssignment } from "./worker-pool";
 import { setupRunner } from "./runner-ui";
-import { bindSession, confirmHandoff, currentStatus, deepSeekResult, enqueue, progressLabels, readLegacyNotes, readQueue, saveDeepSeekRun, updateTask,
+import { bindSession, confirmHandoff, currentStatus, deepSeekResult, enqueue, progressLabels, readLegacyNotes, readQueue, recoverInterruptedRuns, saveDeepSeekRun, updateTask,
   type LocalTask, type Progress } from "./task-queue";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
 
@@ -669,6 +669,11 @@ function focus(id: string): void {
 }
 
 async function start(): Promise<void> {
+  const interrupted = await recoverInterruptedRuns();
+  if (interrupted > 0) {
+    element("task-feedback").dataset.state = "blocked";
+    element("task-feedback").textContent = `Đã đánh dấu ${interrupted} lượt DeepSeek bị gián đoạn do tải lại trang.`;
+  }
   setupQueue();
   workerProject.add(new Option("Chọn dự án", ""));
   for (const room of rooms) workerProject.add(new Option(room.name, room.id));
