@@ -1,0 +1,297 @@
+import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture, type Ticker } from "pixi.js";
+import { WalkerSprite, type WalkCharacter } from "./WalkerSprite";
+import { agents, type DemoState } from "../../../demo";
+import { SceneV2, type PixelPoint, type ScenePoint, type Seat } from "../../../scene-v2";
+
+interface Actor {
+  walker: WalkerSprite;
+  overlay: Sprite;
+  label: Text;
+  seat: Seat;
+  point: ScenePoint;
+  target?: ScenePoint;
+  arrive?: () => void;
+  queued?: DemoState;
+  hovered: boolean;
+  path: PixelPoint[];
+  index: number;
+  elapsed: number;
+}
+
+/** Painted office; the legacy isometric scene remains a separate renderer. */
+export class BackdropScene {
+  private readonly app = new Application();
+  private readonly world = new Container();
+  private readonly actorsLayer = new Container();
+  private readonly labelsLayer = new Container();
+  private readonly actors = new Map<string, Actor>();
+  private readonly occupied = new Map<string, string>();
+  private readonly textures = new Map<string, Texture>();
+  private backdrop?: Texture;
+  private scene!: SceneV2;
+  private container!: HTMLElement;
+  private resizeObserver?: ResizeObserver;
+  private selectedId: string | null = null;
+  private focusId = "all";
+  private reduced = false;
+  private initialized = false;
+  private readonly onSelect: (id: string) => void;
+  private readonly onState: (id: string, state: DemoState) => void;
+
+  constructor(
+    onSelect: (id: string) => void,
+    onState: (id: string, state: DemoState) => void,
+  ) {
+    this.onSelect = onSelect;
+    this.onState = onState;
+  }
+
+  async init(container: HTMLElement): Promise<void> {
+    this.container = container;
+    const root = import.meta.env.BASE_URL + "static/";
+    const response = await fetch(root + "scene/scene.json");
+    if (!response.ok) throw new Error("Scene HTTP " + response.status);
+    this.scene = new SceneV2(await response.json());
+    this.backdrop = await this.loadTexture(root + "scene/" + this.scene.data.image.file);
+    const walkResponse = await fetch(root + "scene/walk/walk.json");
+    if (!walkResponse.ok) throw new Error("Walk HTTP " + walkResponse.status);
+    const walk = await walkResponse.json() as { characters: Record<string, WalkCharacter> };
+    const files = new Set<string>();
+    for (const point of [...this.scene.data.seats, ...this.scene.data.rest]) {
+      if (point.overlay) files.add(point.overlay.file);
+    }
+    for (const seat of this.scene.data.seats) {
+      if (!seat.agent) continue;
+      const character = walk.characters[this.scene.data.cast[seat.agent]];
+      if (!character) throw new Error("Missing walk character for " + seat.agent);
+      files.add("walk/" + character.front);
+      if (character.back) files.add("walk/" + character.back);
+    }
+    await Promise.all([...files].map((file) => this.loadTexture(root + "scene/" + file)));
+    await this.app.init({
+      width: Math.max(25, container.clientWidth), height: Math.max(25, container.clientHeight),
+      background: 0x363d4f, antialias: false, autoDensity: true,
+      resolution: Math.min(window.devicePixelRatio || 1, 2), preference: "webgl",
+    });
+    this.initialized = true;
+    this.app.canvas.setAttribute("aria-label", "Văn phòng Izu Office · Scene v2");
+    this.app.canvas.tabIndex = 0;
+    container.appendChild(this.app.canvas);
+    const backdrop = new Sprite(this.backdrop);
+    backdrop.width = this.scene.data.image.w;
+    backdrop.height = this.scene.data.image.h;
+    backdrop.eventMode = "none";
+    this.actorsLayer.sortableChildren = true;
+    this.labelsLayer.eventMode = "none";
+    this.world.addChild(backdrop, this.actorsLayer, this.labelsLayer);
+    this.app.stage.addChild(this.world);
+    for (const occluder of this.scene.data.occluders) {
+      const patch = new Sprite(this.backdrop);
+      patch.width = backdrop.width;
+      patch.height = backdrop.height;
+      patch.zIndex = occluder.baseY;
+      const mask = new Graphics();
+      const [first, ...remaining] = occluder.polygon;
+      mask.moveTo(first[0], first[1]);
+      for (const [x, y] of remaining) mask.lineTo(x, y);
+      mask.closePath().fill(0xffffff);
+      patch.addChild(mask);
+      patch.mask = mask;
+      patch.eventMode = "none";
+      this.actorsLayer.addChild(patch);
+    }
+    for (const agent of agents) {
+      const seat = this.scene.seatForAgent(agent.id);
+      if (!seat) continue; // Pool members without painted seats are omitted.
+      const character = walk.characters[this.scene.data.cast[agent.id]];
+      const walker = new WalkerSprite(character,
+        this.textures.get(root + "scene/walk/" + character.front)!,
+        character.back ? this.textures.get(root + "scene/walk/" + character.back) : undefined);
+      const overlay = new Sprite();
+      this.actorsLayer.addChild(walker, overlay);
+      const label = new Text({ text: agent.short, style: {
+        fontFamily: "Arial, sans-serif", fontSize: 18, fill: 0xffffff,
+        stroke: { color: 0x243e70, width: 4 }, align: "center",
+      } });
+      label.anchor.set(0.5, 0);
+      label.eventMode = "none";
+      this.labelsLayer.addChild(label);
+      const actor: Actor = { walker, overlay, label, seat, point: seat, hovered: false,
+        path: [], index: 0, elapsed: 0 };
+      this.actors.set(agent.id, actor);
+      for (const sprite of [walker, overlay]) {
+        sprite.eventMode = "static";
+        sprite.cursor = "pointer";
+        sprite.on("pointertap", () => this.onSelect(agent.id));
+        sprite.on("pointerover", () => { actor.hovered = true; this.updateLabel(agent.id, actor); });
+        sprite.on("pointerout", () => { actor.hovered = false; this.updateLabel(agent.id, actor); });
+      }
+      this.showPoint(actor);
+      this.updateLabel(agent.id, actor);
+    }
+    this.selectAgent(this.selectedId ?? "claude");
+    this.resizeObserver = new ResizeObserver(() => {
+      this.app.renderer.resize(Math.max(25, container.clientWidth), Math.max(25, container.clientHeight));
+      this.focus(this.focusId);
+    });
+    this.resizeObserver.observe(container);
+    this.focus(this.focusId);
+    this.app.ticker.add(this.onTick);
+  }
+
+  destroy(): void {
+    this.resizeObserver?.disconnect();
+    if (this.initialized) this.app.ticker.remove(this.onTick);
+    if (this.initialized) this.app.destroy(true, { children: true });
+    for (const actor of this.actors.values()) actor.walker.destroyFrames();
+    this.actors.clear();
+    for (const texture of this.textures.values()) texture.destroy(true);
+    this.textures.clear();
+    this.occupied.clear();
+    this.initialized = false;
+  }
+
+  focus(id: string): void {
+    this.focusId = id;
+    if (!this.initialized) return;
+    const width = Math.max(25, this.container.clientWidth), height = Math.max(25, this.container.clientHeight);
+    const fit = this.scene.fitCamera(width, height);
+    const seats = this.scene.data.seats.filter((seat) => seat.room === id);
+    if (id === "all" || !seats.length) {
+      this.world.scale.set(fit.scale);
+      this.world.position.set(fit.x, fit.y);
+      return;
+    }
+    const x = seats.reduce((sum, seat) => sum + seat.x, 0) / seats.length;
+    const y = seats.reduce((sum, seat) => sum + seat.y, 0) / seats.length;
+    const scale = Math.min(fit.scale * 1.54, 1.25);
+    this.world.scale.set(scale);
+    this.world.position.set(width / 2 - x * scale, height / 2 - y * scale);
+  }
+
+  zoomBy(delta: number): void {
+    if (!this.initialized || !Number.isFinite(delta)) return;
+    const old = this.world.scale.x;
+    const scale = Math.max(0.05, Math.min(1.25, old + delta));
+    const cx = this.app.screen.width / 2, cy = this.app.screen.height / 2;
+    this.world.position.set(cx - (cx - this.world.x) * scale / old, cy - (cy - this.world.y) * scale / old);
+    this.world.scale.set(scale);
+  }
+
+  selectAgent(id: string): void {
+    this.selectedId = id;
+    for (const [agentId, actor] of this.actors) {
+      this.updateLabel(agentId, actor);
+    }
+  }
+
+  setDemoState(id: string, state: DemoState): void {
+    const actor = this.actors.get(id);
+    if (!actor || actor.seat.room === "pool") return;
+    if (actor.target) { actor.queued = state; return; }
+    const atRest = actor.point.id !== actor.seat.id;
+    const resting = state === "idle" || (state === "walking" && !atRest);
+    const occupied = new Map(this.occupied);
+    if (occupied.get(actor.point.id) === id) occupied.delete(actor.point.id);
+    const rest = resting ? this.scene.restSpotFor(id, occupied) : undefined;
+    const target = rest ?? actor.seat;
+    const finalState = state === "walking" ? "idle" : state;
+    if (rest) this.occupied.set(rest.id, id);
+    const arrive = () => {
+      // Keep the previous spot reserved until the actor actually leaves its route.
+      if (actor.point.id !== target.id) this.occupied.delete(actor.point.id);
+      actor.point = target;
+      actor.target = undefined;
+      actor.arrive = undefined;
+      actor.path = [];
+      actor.index = 0;
+      this.showPoint(actor);
+      this.onState(id, finalState);
+      const queued = actor.queued;
+      actor.queued = undefined;
+      if (queued) this.setDemoState(id, queued);
+    };
+    if (this.reduced || target.id === actor.point.id) { arrive(); return; }
+    actor.target = target;
+    actor.arrive = arrive;
+    actor.overlay.visible = false;
+    actor.walker.visible = true;
+    actor.walker.position.set(actor.point.x, actor.point.y);
+    actor.walker.zIndex = actor.point.y;
+    actor.elapsed = 0;
+    actor.path = this.scene.route(actor.point, target);
+    actor.index = 1;
+    this.onState(id, "walking");
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.reduced = reduced;
+    for (const actor of this.actors.values()) {
+      if (reduced && actor.target) actor.arrive?.();
+    }
+  }
+
+  private updateLabel(id: string, actor: Actor): void {
+    actor.label.visible = id === this.selectedId || actor.hovered;
+    actor.label.position.set(actor.walker.x, actor.walker.y + 4);
+  }
+
+  private showPoint(actor: Actor): void {
+    const point = actor.point;
+    const allowed = point === actor.seat || this.scene.data.rest.some((spot) =>
+      spot === point && spot.agents?.includes(actor.seat.agent!));
+    const overlay = allowed ? point.overlay : undefined;
+    actor.walker.position.set(point.x, point.y);
+    actor.walker.zIndex = point.y;
+    actor.walker.stand();
+    actor.walker.visible = !overlay;
+    actor.overlay.visible = !!overlay;
+    if (overlay) {
+      actor.overlay.texture = this.textures.get(import.meta.env.BASE_URL + "static/scene/" + overlay.file)!;
+      actor.overlay.position.set(overlay.x, overlay.y);
+      actor.overlay.scale.set(1);
+      actor.overlay.hitArea = new Rectangle(0, 0, overlay.w, overlay.h);
+      actor.overlay.zIndex = point.y;
+    }
+    this.updateLabel(actor.seat.agent!, actor);
+  }
+
+  private readonly onTick = (ticker: Ticker): void => {
+    if (document.hidden || this.reduced) return;
+    const elapsed = Math.max(0, Math.min(ticker.deltaMS, 100));
+    for (const [id, actor] of this.actors) {
+      if (!actor.target) continue;
+      let budget = 70 * elapsed / 1000;
+      actor.elapsed += elapsed;
+      while (actor.index < actor.path.length) {
+        const next = actor.path[actor.index];
+        const dx = next.x - actor.walker.x, dy = next.y - actor.walker.y;
+        const distance = Math.hypot(dx, dy);
+        if (distance > 0 && budget <= 0) break;
+        if (distance > 0) actor.walker.face(dx, dy);
+        if (distance > budget) {
+          actor.walker.position.set(actor.walker.x + dx * budget / distance, actor.walker.y + dy * budget / distance);
+          break;
+        }
+        actor.walker.position.set(next.x, next.y);
+        budget -= distance;
+        actor.index++;
+      }
+      actor.walker.zIndex = actor.walker.y;
+      actor.walker.step(actor.elapsed);
+      this.updateLabel(id, actor);
+      if (actor.index === actor.path.length) actor.arrive?.();
+    }
+  };
+
+  private async loadTexture(url: string): Promise<Texture> {
+    const cached = this.textures.get(url);
+    if (cached) return cached;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Texture HTTP " + response.status + ": " + url);
+    const texture = Texture.from({ resource: await createImageBitmap(await response.blob()), label: url });
+    texture.source.scaleMode = "linear";
+    this.textures.set(url, texture);
+    return texture;
+  }
+}

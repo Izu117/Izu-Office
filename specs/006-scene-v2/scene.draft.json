@@ -1,0 +1,38 @@
+{
+  "note": "DRAFT for OWNER review. Pixel coordinates in the 1376x768 backdrop (runs/art-012/empty_raw_1.jpg). Point = where the character's seat/feet anchor.",
+  "image": { "file": "room_empty.jpg", "w": 1376, "h": 768 },
+  "seats": [
+    { "id": "claude",   "agent": "claude",      "room": "hub",  "x": 668, "y": 135, "face": "se", "via": "plat" },
+    { "id": "lora-1",   "agent": "sol-lab",     "room": "lora", "x": 450, "y": 310, "face": "ne", "via": "lora" },
+    { "id": "hoc-1",    "agent": "sol-web",     "room": "hoc",  "x": 467, "y": 425, "face": "se", "via": "w1" },
+    { "id": "hoc-2",    "agent": "gemini",      "room": "hoc",  "x": 946, "y": 435, "face": "sw", "via": "auto-in" },
+    { "id": "auto-1",   "agent": "sol-game",    "room": "auto", "x": 761, "y": 410, "face": "nw", "via": "mid" },
+    { "id": "pool-1",   "agent": "deepseek-01", "room": "pool", "x": 580, "y": 550, "face": "se", "via": "w18" },
+    { "id": "pool-2",   "agent": "deepseek-02", "room": "pool", "x": 660, "y": 500, "face": "sw", "via": "wc" },
+    { "id": "spare-1",  "agent": null,          "room": "hub",  "x": 628, "y": 345, "face": "se", "via": "wn" }
+  ],
+  "rest": [
+    { "id": "sofa-1",  "x": 841,  "y": 590, "pose": "sit",   "via": "w15" },
+    { "id": "sofa-2",  "x": 911,  "y": 620, "pose": "sit",   "via": "w12" },
+    { "id": "stool-1", "x": 427,  "y": 645, "pose": "sit",   "via": "w20" },
+    { "id": "stool-2", "x": 470,  "y": 615, "pose": "sit",   "via": "w20" },
+    { "id": "arcade",  "x": 1020, "y": 650, "pose": "stand", "via": "w12" },
+    { "id": "cooler",  "x": 1255, "y": 515, "pose": "stand", "via": "w10" },
+    { "id": "atm",     "x": 1010, "y": 355, "pose": "stand", "via": "auto" },
+    { "id": "board",   "x": 925,  "y": 330, "pose": "stand", "via": "auto-in" },
+    { "id": "plants",  "x": 275,  "y": 482, "pose": "stand", "via": "w1" }
+  ],
+  "nodes": {
+    "plat": [690, 200], "steps": [715, 305], "w5": [800, 335], "mid": [840, 400], "auto-in": [900, 385],
+    "auto": [1000, 400], "w9": [1090, 470], "w10": [1230, 520], "w11": [1000, 525], "w12": [1010, 600],
+    "w14": [790, 475], "w15": [770, 598], "wm": [640, 655], "w17": [530, 650], "w18": [520, 530],
+    "w19": [445, 515], "w20": [500, 668], "w1": [380, 430], "lora2": [330, 400], "lora": [400, 360],
+    "wn": [570, 372], "wg": [592, 432], "wc": [680, 455]
+  },
+  "edges": [
+    ["plat", "steps"], ["steps", "w5"], ["w5", "mid"], ["mid", "auto-in"], ["auto-in", "auto"], ["auto", "w9"],
+    ["w9", "w10"], ["auto", "w11"], ["w9", "w11"], ["w11", "w12"], ["mid", "w14"], ["w14", "w15"], ["w14", "wc"],
+    ["wc", "wg"], ["wg", "wn"], ["wn", "w1"], ["w15", "wm"], ["wm", "w17"], ["w17", "w20"], ["w17", "w18"],
+    ["w18", "w19"], ["w19", "w1"], ["w1", "lora2"], ["lora2", "lora"]
+  ]
+}
