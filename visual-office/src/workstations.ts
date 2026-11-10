@@ -10,6 +10,13 @@ export const workstationAssets = [
 // 200px sources render 120px wide, close to the existing 114px desk footprint.
 export const workstationScale = 0.6;
 
+/** Pixi multiplies sprite channels: blend 30% accent into white to retain detail. */
+export function tintForAccent(accent: number | null): number {
+  if (accent === null) return 0xffffff;
+  const channel = (shift: number) => Math.round(255 * 0.4 + ((accent >>> shift) & 255) * 0.6);
+  return (channel(16) << 16) | (channel(8) << 8) | channel(0);
+}
+
 export function workstationForAgent(id: string): (typeof workstationAssets)[number]["kind"] | null {
   if (id === "claude") return "ws_claude";
   if (id.startsWith("sol-")) return "ws_sol";

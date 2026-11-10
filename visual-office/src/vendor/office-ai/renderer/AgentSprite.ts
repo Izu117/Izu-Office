@@ -17,6 +17,7 @@ import { isoToScreen } from "./utils/isometric";
 import { AnimationController, walkAnimationForDirection } from "./AnimationController";
 import { SpeechBubble } from "./SpeechBubble";
 import { advanceWalk, type WalkPoint } from "./walkMotion";
+import { tintForAccent } from "../../../workstations";
 
 /** Walking speed in pixels per second */
 const WALK_SPEED_PX = 205;
@@ -87,6 +88,7 @@ export class AgentSprite extends Container {
 
   private tier: Tier;
   private readonly nameLabel: Text;
+  private readonly roomDot?: Graphics;
   private readonly activityLabel: Text;
   private readonly labels = new Container();
   private stationLabel?: { position: GridPosition; x: number; y: number };
@@ -107,7 +109,7 @@ export class AgentSprite extends Container {
   // Thinking bounce animation
   private _thinkingBounce: ((ticker: Ticker) => void) | null = null;
 
-  constructor(agent: AgentState, spritesheet: Spritesheet | null) {
+  constructor(agent: AgentState, spritesheet: Spritesheet | null, accent: number | null = null) {
     super();
 
     this.agentId = agent.id;
@@ -122,6 +124,7 @@ export class AgentSprite extends Container {
 
     // Body â€” animated sprite from spritesheet
     this.body = this.createBody(agent.tier, spritesheet);
+    this.body.tint = accent === null ? 0xffffff : tintForAccent(accent);
     this.addChild(this.body);
     this.addChild(this.leisureProp);
 
@@ -130,6 +133,12 @@ export class AgentSprite extends Container {
     this.nameLabel.anchor.set(0.5, 0);
     this.nameLabel.y = 1;
     this.labels.addChild(this.nameLabel);
+    if (accent !== null) {
+      this.roomDot = new Graphics().circle(0, 0, 6).fill(accent)
+        .stroke({ color: 0x243e70, width: 1 });
+      this.roomDot.position.set(this.nameLabel.width / 2 + 9, this.nameLabel.y + 13);
+      this.labels.addChild(this.roomDot);
+    }
     this.activityLabel = new Text({
       text: ACTIVITY_LABELS.idle,
       style: { fontFamily: "Segoe UI, sans-serif", fontSize: 17, fontWeight: "700",
@@ -177,6 +186,11 @@ export class AgentSprite extends Container {
   setDisconnected(tint: number): void {
     this.body.tint = tint;
     this.activityLabel.text = "Chưa kết nối";
+  }
+
+  /** Both walking and seated presentations use the current tint, including disconnects. */
+  get presentationTint(): number {
+    return this.body.tint;
   }
 
   /** A queued work status must not seat an actor while it is still walking. */
@@ -425,6 +439,7 @@ export class AgentSprite extends Container {
    */
   update(agent: AgentState): void {
     this.nameLabel.text = agent.name;
+    if (this.roomDot) this.roomDot.x = this.nameLabel.width / 2 + 9;
     this.tier = agent.tier;
     this.animController.transition(agent.status);
   }
@@ -473,7 +488,7 @@ export class AgentSprite extends Container {
     Ticker.shared.remove(this.onTick, this);
     this.animController.destroy();
     this.speechBubble.destroy(options);
-    if (this.labels.parent !== this) this.labels.destroy({ children: true });
+    this.labels.destroy({ children: true });
     super.destroy(options);
   }
 

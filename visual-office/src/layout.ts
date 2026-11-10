@@ -31,6 +31,13 @@ export function floorTheme(col: number, row: number) {
 
 export const floorBacking = 0xe8d8bb;
 
+export const roomAccent = { lora: 0xb89be0, hoc: 0x6fcf9a, auto: 0xf2a36b } as const;
+
+export function accentForAgent(id: string, room: string): number | null {
+  if (id !== "sol-lab" && id !== "sol-web" && id !== "sol-game") return null;
+  return Object.hasOwn(roomAccent, room) ? roomAccent[room as keyof typeof roomAccent] : null;
+}
+
 // Each six-tile textile holds the desk fronts and their rear chairs, off both aisles.
 export const rugs = [
   { room: "lora", col: 8, row: 7, cols: 3, rows: 2, tint: 0xab98b6 },

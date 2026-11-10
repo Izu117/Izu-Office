@@ -8,7 +8,7 @@ import { DeskManager } from "./DeskManager";
 import { Pathfinder } from "./Pathfinder";
 import { isoToScreen } from "./utils/isometric";
 import { agents, rooms, type DemoState } from "../../../demo";
-import { arcadeScreenRect, coordinatorSign, deskApproach, deskDepth, desks, floorBacking, floorTheme, furniture, grid, idleZones, overviewCamera, poolLabelOffsets, propAssets, roomSigns, rugs, rugTiles, scene1Assets, SIZE, steamOrigin, walkableGrid, wallHeight, windowSlots } from "../../../layout";
+import { accentForAgent, arcadeScreenRect, coordinatorSign, deskApproach, deskDepth, desks, floorBacking, floorTheme, furniture, grid, idleZones, overviewCamera, poolLabelOffsets, propAssets, roomSigns, rugs, rugTiles, scene1Assets, SIZE, steamOrigin, walkableGrid, wallHeight, windowSlots } from "../../../layout";
 import { IdleBehavior } from "../../../idle-behavior";
 import { ambient, contactShadow, LIGHT, SHADOW_COLOR, type ShadowKind } from "../../../lighting";
 import { arcadeFlicker, lampPulse, plantSway, steamWisp, STEAM_PERIOD, windowDrift } from "../../../ambient-motion";
@@ -537,7 +537,7 @@ export class OfficeScene {
       role: agent.role, status: poses[agent.state], idleLocation: "desk", currentTask: agent.task,
       tokensIn: 0, tokensOut: 0, subAgents: [], startedAt: "", lastActivity: "", source: "demo",
     };
-    const sprite = new AgentSprite(record, this.agentSheets.get(agent.tier) ?? null);
+    const sprite = new AgentSprite(record, this.agentSheets.get(agent.tier) ?? null, accentForAgent(agent.id, agent.room));
     this.agentLayer.addChild(sprite);
     this.sprites.set(agent.id, sprite);
     sprite.snapToGrid(agent.state === "idle" && agent.room !== "pool" ? grid(agent.rest) : this.seat(agent), tileCenter);
@@ -571,7 +571,10 @@ export class OfficeScene {
     for (const [id, visuals] of this.deskVisuals) {
       const sprite = this.sprites.get(id);
       const seated = !!visuals.seated && !!sprite?.visible && sprite.isWorkingAtDesk(visuals.seat);
-      if (visuals.seated) visuals.seated.visible = seated;
+      if (visuals.seated) {
+        visuals.seated.visible = seated;
+        visuals.seated.tint = sprite?.presentationTint ?? 0xffffff;
+      }
       visuals.desk.visible = !seated;
       if (visuals.chair) visuals.chair.visible = !seated;
       if (visuals.chairShadow) visuals.chairShadow.visible = !seated;
