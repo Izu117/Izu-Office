@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { verifiedRoot } from "./cli-bridge.mjs";
@@ -13,9 +14,25 @@ const permission = Object.fromEntries(tools.map((tool) => [tool, "deny"]));
 const redact = (text) => text.replace(/((?:authorization|api[_-]?key|access[_-]?token|password|secret)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s"',}]+/gi, "$1[REDACTED]")
   .replace(/\b(?:sk-|sk_)[a-zA-Z0-9_-]{16,}\b/g, "[REDACTED]");
 
-function configDirectory(runsRoot) {
-  const cwd = join(runsRoot, "deepseek-ro");
+export function defaultConfigRoot() {
+  return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "IzuOffice", "deepseek-ro-cwd");
+}
+
+function checkConfigDirectory(cwd) {
+  for (let directory = cwd; ; directory = dirname(directory)) {
+    if (existsSync(join(directory, ".git")) || ["AGENTS.md", "CLAUDE.md"].some((name) => {
+      const path = join(directory, name);
+      return existsSync(path) && statSync(path).isFile();
+    })) throw new Error("Unsafe read-only agent configuration directory.");
+    if (dirname(directory) === directory) break;
+  }
+}
+
+function configDirectory(configRoot) {
+  const cwd = resolve(configRoot);
+  checkConfigDirectory(cwd);
   mkdirSync(cwd, { recursive: true });
+  checkConfigDirectory(realpathSync(cwd));
   const path = join(cwd, "opencode.json");
   const isSafe = () => {
     try {
@@ -80,6 +97,7 @@ function execute({ runId, prompt, files, cwd, cli, prefix, timeoutMs, directory 
   let child;
   try {
     child = spawn(cli, args, { cwd, shell: false, windowsHide: true,
+      env: { ...process.env, OPENCODE_DISABLE_CLAUDE_CODE: "1" },
       detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
   } catch {
     const result = { runId, ok: false, exitCode: null, signal: null, timedOut: false, cancelled: false,
@@ -149,6 +167,7 @@ function execute({ runId, prompt, files, cwd, cli, prefix, timeoutMs, directory 
 // Dependency overrides keep contract tests synthetic; production always uses verifiedRoot.
 export function deepseekBridge({ resolveRoot = verifiedRoot,
   runsRoot = fileURLToPath(new URL("../runs/", import.meta.url)), timeoutMs = 180000,
+  configRoot = defaultConfigRoot(),
   cli = process.env.IZU_OPENCODE_CLI || "C:\\Users\\admin\\AppData\\Local\\Programs\\ai.opencode.desktop\\resources\\opencode-cli.exe",
   cliArgsPrefix = JSON.parse(process.env.IZU_OPENCODE_CLI_ARGS_PREFIX || "[]"),
 } = {}) {
@@ -189,7 +208,7 @@ export function deepseekBridge({ resolveRoot = verifiedRoot,
         if (active.has(runId)) return reply(409, { error: "Run ID is already active." });
         if (active.size >= 2) return reply(429, { error: "Two runs are already active." });
         try {
-          const cwd = configDirectory(runsRoot);
+          const cwd = configDirectory(configRoot);
           const directory = join(runsRoot, "deepseek-runs", runId);
           mkdirSync(join(runsRoot, "deepseek-runs"), { recursive: true });
           mkdirSync(directory); // Never overwrite evidence for an earlier run ID.
