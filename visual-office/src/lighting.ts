@@ -1,3 +1,5 @@
+import { windowSlots } from "./layout.ts";
+
 export const LIGHT = { dx: 6, dy: 3 } as const;
 export const SHADOW_COLOR = 0x2b1d17;
 
@@ -20,8 +22,9 @@ export const ambient = {
     { col: 8, row: 5, color: 0xffd6a0, radius: 88, alpha: 0.08 },
     { col: 0, row: 5, color: 0xffdba6, radius: 96, alpha: 0.09 },
   ],
-  windows: [
-    { col: -1, row: 3, color: 0xffe6b8, radius: 110, alpha: 0.10 },
-    { col: 5, row: -1, color: 0xffe6b8, radius: 110, alpha: 0.10 },
-  ],
+  windows: windowSlots.map(({ wall, col, row }) => ({
+    col: col + (wall === "left" ? 1.5 : 0),
+    row: row + (wall === "right" ? 1.5 : 0),
+    color: 0xffe6b8, radius: 110, alpha: 0.10,
+  })),
 } as const;

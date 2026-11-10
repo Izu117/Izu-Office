@@ -1,0 +1,74 @@
+{
+  "bookshelf": {
+    "file": "bookshelf.png",
+    "w": 93,
+    "h": 150,
+    "anchor": [
+      0.5,
+      0.9067
+    ]
+  },
+  "plant_large": {
+    "file": "plant_large.png",
+    "w": 89,
+    "h": 150,
+    "anchor": [
+      0.5,
+      0.9067
+    ]
+  },
+  "floor_lamp": {
+    "file": "floor_lamp.png",
+    "w": 63,
+    "h": 185,
+    "anchor": [
+      0.5,
+      0.9459
+    ]
+  },
+  "water_cooler": {
+    "file": "water_cooler.png",
+    "w": 47,
+    "h": 125,
+    "anchor": [
+      0.5,
+      0.904
+    ]
+  },
+  "sofa": {
+    "file": "sofa.png",
+    "w": 230,
+    "h": 200,
+    "anchor": [
+      0.5,
+      0.89
+    ]
+  },
+  "coffee_bar": {
+    "file": "coffee_bar.png",
+    "w": 235,
+    "h": 223,
+    "anchor": [
+      0.5,
+      0.9013
+    ]
+  },
+  "server_rack_row": {
+    "file": "server_rack_row.png",
+    "w": 195,
+    "h": 171,
+    "anchor": [
+      0.5,
+      0.8947
+    ]
+  },
+  "arcade": {
+    "file": "arcade.png",
+    "w": 86,
+    "h": 150,
+    "anchor": [
+      0.5,
+      0.92
+    ]
+  }
+}

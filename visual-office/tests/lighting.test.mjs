@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { ambient, contactShadow, LIGHT, SHADOW_COLOR } from "../src/lighting.ts";
-import { desks, SIZE, walkableGrid } from "../src/layout.ts";
+import { desks, SIZE, walkableGrid, wallHeight, windowSlots } from "../src/layout.ts";
 import { isoToScreen } from "../src/vendor/office-ai/renderer/utils/isometric.ts";
 
 const source = readFileSync(new URL("../src/vendor/office-ai/renderer/OfficeScene.ts", import.meta.url), "utf8");
@@ -19,7 +19,7 @@ test("contact shadows share a warm palette and bounded footprints", () => {
   assert.deepEqual(contactShadow("agent"), { rx: 22, ry: 9, alpha: 0.3 });
 });
 
-test("ambient lighting is subtle, with three prop pools away from desks and two wall patches", () => {
+test("ambient lighting is subtle, with three prop pools away from desks and six window patches", () => {
   for (const alpha of [ambient.tintAlpha, ambient.vignetteAlpha,
     ...ambient.lamps.map((lamp) => lamp.alpha), ...ambient.windows.map((patch) => patch.alpha)]) {
     assert.ok(alpha > 0 && alpha <= 0.2);
@@ -32,9 +32,13 @@ test("ambient lighting is subtle, with three prop pools away from desks and two 
     assert.ok(col >= 0 && col < SIZE && row >= 0 && row < SIZE && radius > 0);
     assert.ok(!desks.some(({ position }) => position.col === col && position.row === row));
   }
-  assert.equal(ambient.windows.length, 2);
-  assert.ok(ambient.windows.some(({ col }) => col === -1));
-  assert.ok(ambient.windows.some(({ row }) => row === -1));
+  assert.equal(ambient.windows.length, 6);
+  for (const [index, patch] of ambient.windows.entries()) {
+    const slot = windowSlots[index];
+    assert.equal(patch.col, slot.col + (slot.wall === "left" ? 1.5 : 0));
+    assert.equal(patch.row, slot.row + (slot.wall === "right" ? 1.5 : 0));
+    assert.ok(patch.col > -1 && patch.row > -1 && patch.col < SIZE && patch.row < SIZE);
+  }
 });
 
 test("scene layers preserve floor < shadow < agent < light < sign and remove cool shadows", () => {
@@ -68,9 +72,9 @@ test("production display list follows moving feet and visibility without recreat
     .replace("import.meta.env.BASE_URL", '"/"')
     .replace("export class OfficeScene", "class OfficeScene");
   const Scene = new Function("Application", "Container", "Graphics", "DeskManager", "Pathfinder",
-    "walkableGrid", "contactShadow", "LIGHT", "SHADOW_COLOR", "ambient", "isoToScreen", "SIZE",
+    "walkableGrid", "contactShadow", "LIGHT", "SHADOW_COLOR", "ambient", "isoToScreen", "SIZE", "wallHeight",
     code + "\nreturn OfficeScene;")(class {}, Container, Graphics, class {}, class {},
-      walkableGrid, contactShadow, LIGHT, SHADOW_COLOR, ambient, isoToScreen, SIZE);
+      walkableGrid, contactShadow, LIGHT, SHADOW_COLOR, ambient, isoToScreen, SIZE, wallHeight);
   const scene = new Scene(() => {}, () => {});
   const sprite = new Container();
   sprite.position.set(48, 72);
@@ -98,7 +102,7 @@ test("production display list follows moving feet and visibility without recreat
   scene.drawLighting();
   assert.equal(scene.lightLayer.children[0].blendMode, "multiply");
   const pools = scene.lightLayer.children[1];
-  assert.equal(pools.children.filter((child) => child.blendMode === "add").length, 5);
+  assert.equal(pools.children.filter((child) => child.blendMode === "add").length, 9);
   for (const pool of pools.children.filter((child) => child.blendMode === "add")) {
     assert.equal(pool.shapes.length, 3);
     assert.ok(pool.fills.every(({ alpha }) => alpha <= 0.2));

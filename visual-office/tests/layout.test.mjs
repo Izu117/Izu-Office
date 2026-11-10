@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { advanceWalk } from "../src/vendor/office-ai/renderer/walkMotion.ts";
 import { agents, createWorkers, deepSeekPool, rooms } from "../src/demo.ts";
-import { coordinatorSign, deskApproach, deskDepth, desks, floorBacking, floorTheme, furniture, grid, idleZones, poolLabelOffsets, roomSigns, rugs, scene1Assets, SIZE, walkableGrid } from "../src/layout.ts";
+import { coordinatorSign, deskApproach, deskDepth, desks, floorBacking, floorTheme, furniture, grid, idleZones, poolLabelOffsets, propAssets, roomSigns, rugs, scene1Assets, SIZE, walkableGrid } from "../src/layout.ts";
 import { DeskManager } from "../src/vendor/office-ai/renderer/DeskManager.ts";
 import { Pathfinder } from "../src/vendor/office-ai/renderer/Pathfinder.ts";
 import { isoToScreen, screenToIso } from "../src/vendor/office-ai/renderer/utils/isometric.ts";
@@ -155,7 +155,7 @@ test("every leisure spot is distinct and reachable from each workstation", () =>
   }
 });
 
-test("SCENE-1 assets keep their anchors and desk while coffee joins the separate lounge", () => {
+test("SCENE-1 assets keep their anchors and desk while prop coffee joins the separate lounge", () => {
   assert.deepEqual(scene1Assets.map(({ kind }) => kind), ["scene1_desk", "scene1_sofa", "scene1_coffee"]);
   for (const asset of scene1Assets) {
     const png = readFileSync(new URL("../public/static/tiles/" + asset.file, import.meta.url));
@@ -165,7 +165,7 @@ test("SCENE-1 assets keep their anchors and desk while coffee joins the separate
     assert.ok(asset.anchor.every((value) => value > 0 && value <= 1));
   }
   assert.deepEqual(desks.find(({ agentId }) => agentId === "claude").position, { col: 3, row: 2 });
-  assert.deepEqual(furniture.filter(([, , kind]) => kind.startsWith("scene1_")), [[1, 4, "scene1_sofa"], [0, 5, "scene1_coffee"]]);
+  assert.deepEqual(furniture.filter(([, , kind]) => kind === "prop_sofa" || kind === "prop_coffee_bar"), [[1, 4, "prop_sofa"], [0, 5, "prop_coffee_bar"]]);
   for (const [col, row] of [[1, 4], [0, 5]]) assert.equal(walkableGrid[row][col], false);
   for (const [col, row] of [[3, 1], [1, 5], [0, 6], [2, 4]]) assert.equal(walkableGrid[row][col], true);
   assert.deepEqual(idleZones.filter(({ id }) => id === "coffee" || id === "lounge").map(({ id, position }) => [id, position]), [
@@ -381,10 +381,10 @@ test("pool station labels clear furniture, chairs and other labels at sizes 1/2/
   const overlaps = (a, b, gap = 6) => a[0] < b[2] + gap && a[2] + gap > b[0]
     && a[1] < b[3] + gap && a[3] + gap > b[1];
   const fixed = furniture.map(([col, row, kind]) => {
-    const asset = scene1Assets.find((asset) => asset.kind === kind);
+    const asset = scene1Assets.find((asset) => asset.kind === kind) ?? propAssets.find((asset) => asset.kind === kind);
     if (!asset) return box({ col, row }, kind.startsWith("plant") ? -30 : -64, -110,
       kind.startsWith("plant") ? 30 : 64, 2);
-    const png = readFileSync(new URL("../public/static/tiles/" + asset.file, import.meta.url));
+    const png = readFileSync(new URL("../public/static/" + (kind.startsWith("prop_") ? "props/" : "tiles/") + asset.file, import.meta.url));
     const w = png.readUInt32BE(16), h = png.readUInt32BE(20);
     return box({ col, row }, -w * asset.anchor[0], -h * asset.anchor[1], w * (1 - asset.anchor[0]), h * (1 - asset.anchor[1]));
   });

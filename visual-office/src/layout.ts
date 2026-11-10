@@ -1,6 +1,15 @@
 import { agents } from "./demo.ts";
+import { isoToScreen } from "./vendor/office-ai/renderer/utils/isometric.ts";
 
 export const SIZE = 13;
+export const wallHeight = 88;
+export const windowSlots = (["left", "right"] as const).flatMap((wall) =>
+  [2.5 / SIZE, 6.5 / SIZE, 10.5 / SIZE].map((t) => {
+    const col = wall === "left" ? -1 : -1 + SIZE * t;
+    const row = wall === "left" ? -1 + SIZE * t : -1;
+    const base = isoToScreen(col, row);
+    return { wall, t, file: `window_${wall}.png`, col, row, x: base.x, y: base.y - 0.55 * wallHeight };
+  }));
 export const grid = (coordinates: readonly [number, number]) => ({
   col: coordinates[0],
   row: coordinates[1],
@@ -59,12 +68,12 @@ export const coordinatorSign = { col: 0, row: -2.3, scale: 1.15, standHeight: 12
 export const poolLabelOffsets: Record<string, { x: number; y: number }> = {
   "deepseek-01": { x: 0, y: 40 },
   "deepseek-02": { x: -64, y: 40 },
-  "deepseek-03": { x: 128, y: -48 },
+  "deepseek-03": { x: 128, y: -80 },
   "deepseek-04": { x: 224, y: -40 },
   "deepseek-05": { x: -128, y: 0 },
   "deepseek-06": { x: 192, y: -80 },
   "deepseek-07": { x: 0, y: 40 },
-  "deepseek-08": { x: 0, y: 40 },
+  "deepseek-08": { x: 0, y: 72 },
 };
 
 // Outside the floor footprint: signs cannot cover a desk or a walking character.
@@ -81,12 +90,27 @@ export const scene1Assets = [
   { kind: "scene1_coffee", file: "scene1-coffee.png", anchor: [125 / 248, 304 / 309] },
 ] as const;
 
+// Mirrored from public/static/props/props.json; props.test.mjs checks parity.
+export const propAssets = [
+  { kind: "prop_bookshelf", file: "bookshelf.png", anchor: [0.5, 0.9067] },
+  { kind: "prop_plant_large", file: "plant_large.png", anchor: [0.5, 0.9067] },
+  { kind: "prop_floor_lamp", file: "floor_lamp.png", anchor: [0.5, 0.9459] },
+  { kind: "prop_water_cooler", file: "water_cooler.png", anchor: [0.5, 0.904] },
+  { kind: "prop_sofa", file: "sofa.png", anchor: [0.5, 0.89] },
+  { kind: "prop_coffee_bar", file: "coffee_bar.png", anchor: [0.5, 0.9013] },
+  { kind: "prop_server_rack_row", file: "server_rack_row.png", anchor: [0.5, 0.8947] },
+  { kind: "prop_arcade", file: "arcade.png", anchor: [0.5, 0.92] },
+] as const;
+
+export const steamOrigin = { fx: 0.30, fy: 0.06 };
+export const arcadeScreenRect = { fx: 0.30, fy: 0.30, fw: 0.38, fh: 0.22 };
+
 export const furniture = [
-  [1, 1, "bookshelf"], [4, 1, "plant_large"], [1, 4, "scene1_sofa"], [0, 5, "scene1_coffee"],
-  [7, 1, "plant_small"], [12, 2, "lamp_floor"], [11, 5, "plant_large"], [8, 5, "arcade"],
-  [1, 7, "plant_small"], [1, 10, "bookshelf"], [5, 11, "plant_small"], [1, 11, "swatches"],
-  [7, 7, "plant_small"], [11, 8, "server"], [11, 12, "plant_large"],
-  [12, 6, "water_cooler"], [6, 12, "plant_small"],
+  [1, 1, "prop_bookshelf"], [4, 1, "prop_plant_large"], [1, 4, "prop_sofa"], [0, 5, "prop_coffee_bar"],
+  [7, 1, "plant_small"], [12, 2, "prop_floor_lamp"], [11, 5, "prop_plant_large"], [8, 5, "prop_arcade"],
+  [1, 7, "plant_small"], [1, 10, "prop_bookshelf"], [5, 11, "plant_small"], [1, 11, "swatches"],
+  [7, 7, "plant_small"], [11, 8, "prop_server_rack_row"], [11, 12, "prop_plant_large"],
+  [12, 6, "prop_water_cooler"], [6, 12, "plant_small"],
 ] as const;
 
 export const idleZones = [
