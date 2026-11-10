@@ -65,7 +65,7 @@ Agent.prototype.drawSelectionHighlight = () => {};
 Agent.prototype.snapToGrid = () => {};
 const Scene = rendererClass("OfficeScene.ts", "OfficeScene", { Container: Node });
 
-test("walking and seated Sol sprites share three subtle tints and disconnect overrides both", () => {
+test("walking Sol sprites retain room tints; precoloured seats stay white and disconnect overrides both", () => {
   const tints = new Set();
   for (const agent of agents.filter(({ id }) => id.startsWith("sol-"))) {
     const accent = accentForAgent(agent.id, agent.room);
@@ -78,7 +78,7 @@ test("walking and seated Sol sprites share three subtle tints and disconnect ove
     const tint = tintForAccent(accent);
     tints.add(tint);
     assert.equal(actor.body.tint, tint);
-    assert.equal(visuals.seated.tint, tint);
+    assert.equal(visuals.seated.tint, 0xffffff);
     assert.equal(visuals.seated.visible, true);
     for (const shift of [16, 8, 0]) {
       assert.ok(((tint >>> shift) & 255) > ((accent >>> shift) & 255));

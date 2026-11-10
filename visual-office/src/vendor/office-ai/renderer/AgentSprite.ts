@@ -78,6 +78,7 @@ export class AgentSprite extends Container {
   readonly agentId: string;
 
   private body: AnimatedSprite;
+  private disconnectedTint?: number;
   private readonly leisureProp = new Graphics();
   private leisure?: Leisure;
   private leisureTime = 0;
@@ -184,13 +185,14 @@ export class AgentSprite extends Container {
   }
 
   setDisconnected(tint: number): void {
+    this.disconnectedTint = tint;
     this.body.tint = tint;
     this.activityLabel.text = "Chưa kết nối";
   }
 
-  /** Both walking and seated presentations use the current tint, including disconnects. */
+  /** Precoloured Sol workstations need no room tint; disconnects still win. */
   get presentationTint(): number {
-    return this.body.tint;
+    return this.disconnectedTint ?? (this.agentId.startsWith("sol-") ? 0xffffff : this.body.tint);
   }
 
   /** A queued work status must not seat an actor while it is still walking. */

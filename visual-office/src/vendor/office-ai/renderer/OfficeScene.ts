@@ -303,7 +303,7 @@ export class OfficeScene {
         : this.workstation(col, row, false);
       const chair = desk.agentId === "claude" ? undefined
         : this.placeProp("chair_n", seat.col, seat.row, -0.2);
-      const kind = workstationForAgent(desk.agentId);
+      const kind = workstationForAgent(desk.agentId, agents.find((agent) => agent.id === desk.agentId)?.room);
       let seated: Sprite | undefined;
       if (kind) {
         seated = this.createTileSprite(kind, col, row);

@@ -25,9 +25,11 @@ test("workstation mapping covers every staff id and all DeepSeek slots", () => {
 
 test("workstation assets match the existing manifest and fit the desk spacing", () => {
   const manifest = JSON.parse(readFileSync(new URL("../public/static/props/props.json", import.meta.url)));
-  assert.deepEqual(workstationAssets.map(({ kind }) => kind).sort(), Object.keys(manifest).filter((key) => key.startsWith("ws_")).sort());
+  assert.deepEqual(workstationAssets.filter(({ kind }) => !["ws_sol_hoc", "ws_sol_auto"].includes(kind)).map(({ kind }) => kind).sort(), Object.keys(manifest).filter((key) => key.startsWith("ws_")).sort());
   for (const { kind, file, anchor } of workstationAssets) {
     const meta = manifest[kind];
+    if (["ws_sol_hoc", "ws_sol_auto"].includes(kind)) continue; // Verified in variants.test.mjs.
+    assert.ok(meta, kind);
     assert.equal(file, meta.file);
     assert.deepEqual(anchor, meta.anchor);
     const png = readFileSync(new URL("../public/static/props/" + file, import.meta.url));
@@ -52,7 +54,7 @@ function rendererClass(file, name, bindings) {
 }
 const Agent = rendererClass("AgentSprite.ts", "AgentSprite", { Container: class {}, TextStyle: class {} });
 const Scene = rendererClass("OfficeScene.ts", "OfficeScene", {
-  ...layout, LIGHT, workstationAssets, workstationForAgent, workstationScale,
+  ...layout, agents, LIGHT, workstationAssets, workstationForAgent, workstationScale,
 });
 
 test("layout creates one initially hidden composite per desk at the existing desk depth", () => {
@@ -62,14 +64,15 @@ test("layout creates one initially hidden composite per desk at the existing des
     floorLayer: { addChild() {} }, agentLayer: { addChild(sprite) { composites.push(sprite); } },
     deskManager: { loadDesks() {}, getAllDeskPositions: () => [] }, pathfinder: { setDeskPositions() {} },
     deskVisuals: new Map(), plant() {}, studioProp() {}, drawBackWalls() {}, board() {}, sign() {},
-    workstation: () => ({}), placeProp: () => ({ sprite: {}, shadow: {} }),
-    createTileSprite: () => ({ y: 0, scale: { set(value) { this.x = this.y = value; } } }),
+    workstation: () => ({}), placeProp: () => ({ sprite: { scale: { set() {} } }, shadow: { scale: { set() {} } } }),
+    createTileSprite: (kind) => ({ kind, y: 0, scale: { set(value) { this.x = this.y = value; } } }),
   };
   Scene.prototype.loadLayout.call(scene);
   assert.equal(composites.length, agents.length);
-  for (const { id, desk } of agents) {
+  for (const { id, desk, room } of agents) {
     const visuals = scene.deskVisuals.get(id);
     assert.equal(visuals.seated.visible, false);
+    assert.equal(visuals.seated.kind, workstationForAgent(id, room));
     assert.equal(visuals.seated.scale.x, workstationScale);
     assert.equal(visuals.seated.zIndex, deskDepth(grid(desk)));
     assert.deepEqual(visuals.seat, deskApproach(grid(desk)));

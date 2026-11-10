@@ -30,6 +30,14 @@ im.putalpha(a)
 # grow background by 1px to drop magenta fringe
 from PIL import ImageFilter
 al = im.getchannel("A").filter(ImageFilter.MinFilter(3)); im.putalpha(al)
+# drop pink fringe pixels (magenta-tinted, still opaque) within 2px of transparency, including enclosed gaps
+_a = im.getchannel("A"); _near = _a.point(lambda v: 255 - v).filter(ImageFilter.MaxFilter(5))
+_px, _ap, _np = im.load(), _a.load(), _near.load()
+for y in range(H):
+    for x in range(W):
+        r, g, b = _px[x, y][:3]
+        if _ap[x, y] and _np[x, y] and r - g > 45 and b - g > 45 and r > 90 and b > 90: _ap[x, y] = 0
+im.putalpha(_a)
 im = im.crop(im.getbbox())
 h = round(im.height * width / im.width)
 im = im.resize((width, h), Image.BOX)
