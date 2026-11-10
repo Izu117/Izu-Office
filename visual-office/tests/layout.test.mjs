@@ -8,6 +8,80 @@ import { coordinatorSign, deskApproach, deskDepth, desks, floorBacking, floorThe
 import { DeskManager } from "../src/vendor/office-ai/renderer/DeskManager.ts";
 import { Pathfinder } from "../src/vendor/office-ai/renderer/Pathfinder.ts";
 import { isoToScreen, screenToIso } from "../src/vendor/office-ai/renderer/utils/isometric.ts";
+import { overviewCamera, rugTiles } from "../src/layout.ts";
+
+test("oak floor is deterministic, covers all variants and avoids four-cell runs", () => {
+  const atlas = JSON.parse(readFileSync(new URL("../public/static/tiles/floor_tiles.json", import.meta.url)));
+  const choices = new Set();
+  for (let row = 0; row < SIZE; row++) {
+    for (let col = 0; col < SIZE; col++) {
+      const theme = floorTheme(col, row);
+      assert.deepEqual(theme, floorTheme(col, row));
+      assert.match(theme.type, /^floor_oak_[a-d]$/);
+      assert.equal(theme.alpha, 1);
+      assert.equal(theme.tint, undefined);
+      assert.ok(atlas.frames[theme.type]);
+      choices.add(theme.type);
+      for (const [dc, dr] of [[1, 0], [0, 1]]) {
+        if (col + dc * 3 >= SIZE || row + dr * 3 >= SIZE) continue;
+        assert.ok([1, 2, 3].some((step) => floorTheme(col + dc * step, row + dr * step).type !== theme.type),
+          `four-cell run at ${col},${row} direction ${dc},${dr}`);
+      }
+    }
+  }
+  assert.equal(choices.size, 4);
+});
+
+test("rug cells use their room's outward edges and rounded corners exactly once", () => {
+  const atlas = JSON.parse(readFileSync(new URL("../public/static/tiles/floor_tiles.json", import.meta.url)));
+  for (const rug of rugs) {
+    assert.deepEqual(rugTiles(rug).map(({ frame }) => frame),
+      ["round_n", "edge_ne", "round_e", "round_w", "edge_sw", "round_s"].map((piece) => `rug_${rug.room}_${piece}`));
+    for (const rectangle of [rug, { ...rug, cols: 5, rows: 4 }]) {
+      const tiles = rugTiles(rectangle);
+      assert.equal(tiles.length, rectangle.cols * rectangle.rows);
+      assert.equal(new Set(tiles.map(({ col, row }) => `${col},${row}`)).size, tiles.length);
+      for (const { col, row, frame } of tiles) {
+        assert.ok(col >= rectangle.col && col < rectangle.col + rectangle.cols);
+        assert.ok(row >= rectangle.row && row < rectangle.row + rectangle.rows);
+        assert.ok(frame.startsWith(`rug_${rug.room}_`));
+        assert.ok(atlas.frames[frame]);
+        const sides = [];
+        if (col === rectangle.col) sides.push("nw");
+        if (col === rectangle.col + rectangle.cols - 1) sides.push("se");
+        if (row === rectangle.row) sides.push("ne");
+        if (row === rectangle.row + rectangle.rows - 1) sides.push("sw");
+        const corners = { "nw,ne": "n", "se,ne": "e", "se,sw": "s", "nw,sw": "w" };
+        const expected = sides.length === 2 ? `round_${corners[sides.join(",")]}`
+          : sides.length === 1 ? `edge_${sides[0]}` : "center";
+        assert.equal(frame, `rug_${rug.room}_${expected}`);
+      }
+    }
+  }
+});
+
+test("overview centers real bounds and fits desktop viewports with a twelve-pixel margin", () => {
+  // Includes the floor slab, raised coordinator board and exterior signs.
+  const bounds = { x: -833, y: -228, width: 1666, height: 1010 };
+  for (const [width, height] of [[1440, 900], [900, 700], [4000, 2400]]) {
+    const { zoom, center } = overviewCamera(width, height, bounds);
+    assert.ok(zoom >= 0.18 && zoom <= 1.1);
+    const point = isoToScreen(center.col, center.row);
+    const left = width / 2 + (bounds.x - point.x) * zoom;
+    const top = height / 2 + (bounds.y - point.y) * zoom;
+    assert.ok(left >= 12 - 1e-9 && top >= 12 - 1e-9);
+    assert.ok(left + bounds.width * zoom <= width - 12 + 1e-9);
+    assert.ok(top + bounds.height * zoom <= height - 12 + 1e-9);
+  }
+  assert.equal(overviewCamera(4000, 2400, bounds).zoom, 1.1);
+  assert.equal(overviewCamera(900, 100, bounds).zoom, 0.18);
+  for (const width of [320, 559]) {
+    assert.deepEqual(overviewCamera(width, 700, bounds), {
+      zoom: Math.min((width - 22) / (SIZE * 128), (700 - 40) / (SIZE * 64 + 105), 0.85),
+      center: { col: 5.35, row: 5.35 },
+    });
+  }
+});
 
 test("three distinct projects and a central coordinator have separate desks", () => {
   assert.deepEqual(rooms.map(({ id, name }) => [id, name]), [["lora", "LoRA"], ["hoc", "Hốc List"], ["auto", "Auto"]]);
@@ -100,10 +174,10 @@ test("SCENE-1 assets keep their anchors and desk while coffee joins the separate
 });
 
 test("cozy wood connects compact rugs, clear cross aisles and three exterior signs", () => {
-  const atlas = JSON.parse(readFileSync(new URL("../public/static/tiles/office-tileset.json", import.meta.url)));
+  const atlas = JSON.parse(readFileSync(new URL("../public/static/tiles/floor_tiles.json", import.meta.url)));
   for (let row = 0; row < SIZE; row++) {
     for (let col = 0; col < SIZE; col++) {
-      assert.equal(floorTheme(col, row).type, "floor_wood");
+      assert.match(floorTheme(col, row).type, /^floor_oak_[a-d]$/);
       assert.ok(atlas.frames[floorTheme(col, row).type]);
     }
   }
@@ -200,10 +274,10 @@ test("rear actors sort behind desktops; front/side pool actors cannot paint over
   assert.ok(scene.includes("sprite.setLabelLayer(this.signLayer, agent.room"));
 });
 
-test("wood retains grain at reduced seam contrast over a light warm backing", () => {
+test("oak variants draw opaque over a light warm backing", () => {
   const theme = floorTheme(0, 0);
-  assert.deepEqual(floorTheme(0, 1), theme, "no alternating dark tile checkerboard");
-  assert.ok(theme.alpha > 0 && theme.alpha <= 0.3, "grain/seam contrast at most 30% of atlas");
+  assert.equal(theme.alpha, 1, "hand-drawn oak tiles are opaque, no tint hack");
+  assert.equal(theme.tint, undefined);
   const channels = (value) => [value >> 16, value >> 8 & 255, value & 255];
   const [r, g, b] = channels(floorBacking);
   assert.ok(r >= g && g >= b && b >= 180, "light warm oak backing");

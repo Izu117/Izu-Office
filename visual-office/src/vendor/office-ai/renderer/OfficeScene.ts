@@ -8,7 +8,7 @@ import { DeskManager } from "./DeskManager";
 import { Pathfinder } from "./Pathfinder";
 import { isoToScreen } from "./utils/isometric";
 import { agents, rooms, type DemoState } from "../../../demo";
-import { coordinatorSign, deskApproach, deskDepth, desks, floorBacking, floorTheme, furniture, grid, idleZones, poolLabelOffsets, roomSigns, rugs, scene1Assets, SIZE, walkableGrid } from "../../../layout";
+import { coordinatorSign, deskApproach, deskDepth, desks, floorBacking, floorTheme, furniture, grid, idleZones, overviewCamera, poolLabelOffsets, roomSigns, rugs, rugTiles, scene1Assets, SIZE, walkableGrid } from "../../../layout";
 import { IdleBehavior } from "../../../idle-behavior";
 
 const poses: Record<DemoState, Status> = {
@@ -31,6 +31,7 @@ export class OfficeScene {
   private readonly sprites = new Map<string, AgentSprite>();
   private readonly agentSheets = new Map<Tier, Spritesheet>();
   private tilesheet!: Spritesheet;
+  private floorSheet!: Spritesheet;
   private readonly scene1Textures = new Map<string, Texture>();
   private camera!: CameraController;
   private container!: HTMLElement;
@@ -114,9 +115,10 @@ export class OfficeScene {
     this.focusId = id;
     const room = rooms.find((item) => item.id === id);
     const { clientWidth: width, clientHeight: height } = this.container;
-    const overview = Math.min((width - 22) / (SIZE * 128), (height - 40) / (SIZE * 64 + 105), 0.85);
+    const view = overviewCamera(width, height, this.world.getLocalBounds());
+    const overview = view.zoom;
     const zoom = room ? Math.min(overview * (width < 560 ? 2 : 1.54), 1.08) : overview;
-    const center = room?.focus ?? { col: 5.35, row: 5.35 };
+    const center = room?.focus ?? view.center;
     this.camera.setView(center.col, center.row, zoom);
   }
 
@@ -215,6 +217,7 @@ export class OfficeScene {
       this.agentSheets.set(tier, sheet);
     }));
     this.tilesheet = await this.loadSpritesheetFromUrl(root + "tiles/office-tileset.json");
+    this.floorSheet = await this.loadSpritesheetFromUrl(root + "tiles/floor_tiles.json");
     await Promise.all(scene1Assets.map(async ({ kind, file }) => {
       const url = root + "tiles/" + file;
       const response = await fetch(url);
@@ -230,21 +233,17 @@ export class OfficeScene {
     this.drawFoundation();
     for (let row = 0; row < SIZE; row++) {
       for (let col = 0; col < SIZE; col++) {
-        const { type, tint, alpha } = floorTheme(col, row);
-        const tile = this.createTileSprite(type, col, row);
-        tile.tint = tint;
+        const { type, alpha } = floorTheme(col, row);
+        const tile = this.createTileSprite(type, col, row, this.floorSheet);
         tile.alpha = alpha;
         this.floorLayer.addChild(tile);
       }
     }
 
     for (const rug of rugs) {
-      for (let row = rug.row; row < rug.row + rug.rows; row++) {
-        for (let col = rug.col; col < rug.col + rug.cols; col++) {
-          const tile = this.createTileSprite("floor_tile", col, row);
-          tile.tint = rug.tint;
-          this.floorLayer.addChild(tile);
-        }
+      for (const { col, row, frame } of rugTiles(rug)) {
+        const tile = this.createTileSprite(frame, col, row, this.floorSheet);
+        this.floorLayer.addChild(tile);
       }
     }
 
@@ -270,10 +269,10 @@ export class OfficeScene {
     for (const sign of roomSigns) this.sign(sign.col, sign.row, sign.label, sign.color);
   }
 
-  private createTileSprite(kind: string, col: number, row: number): Sprite {
+  private createTileSprite(kind: string, col: number, row: number, sheet = this.tilesheet): Sprite {
     const screen = isoToScreen(col, row);
     const asset = scene1Assets.find((item) => item.kind === kind);
-    const sprite = new Sprite(asset ? this.scene1Textures.get(kind)! : this.tilesheet.textures[kind]);
+    const sprite = new Sprite(asset ? this.scene1Textures.get(kind)! : sheet.textures[kind]);
     sprite.anchor.set(asset?.anchor[0] ?? 0.5, asset?.anchor[1] ?? 1);
     sprite.position.set(screen.x, screen.y);
     sprite.zIndex = col + row;
