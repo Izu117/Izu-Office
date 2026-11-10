@@ -1,31 +1,34 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, existsSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, existsSync, readdirSync, unlinkSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import { deepseekBridge } from "../deepseek-bridge.mjs";
+import { deepseekBridge, defaultConfigRoot } from "../deepseek-bridge.mjs";
 
-const evidence = resolve("runs/ds-004-skill");
+const evidence = resolve("runs/ds-006");
 mkdirSync(evidence, { recursive: true });
 const stub = fileURLToPath(new URL("./fixtures/stub-opencode.mjs", import.meta.url));
 const headers = { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173", "x-izu-cli": "1" };
 function setup(timeoutMs = 4000, verifyConfig = false) {
   const home = mkdtempSync(join(evidence, "fixture-"));
+  const configRoot = join(mkdtempSync(join(tmpdir(), "izu-ds-006-")), "cwd");
   const root = join(home, "project");
   mkdirSync(root);
   const cliStub = verifyConfig ? join(home, "check-config.mjs") : stub;
   if (verifyConfig) writeFileSync(cliStub, `
     import assert from "node:assert/strict";
-    import { readFileSync } from "node:fs";
+    import { readFileSync, writeFileSync } from "node:fs";
+    writeFileSync(${JSON.stringify(join(home, "stub-spawned"))}, "spawned");
     (${assertSafeConfig.toString()})(JSON.parse(readFileSync("opencode.json", "utf8")));
     await import(${JSON.stringify(new URL("./fixtures/stub-opencode.mjs", import.meta.url).href)});
   `);
   let handler;
   deepseekBridge({ resolveRoot: (id) => id === "hoc" ? root : undefined,
-    runsRoot: home, timeoutMs, cli: process.execPath, cliArgsPrefix: [cliStub] })
+    runsRoot: home, configRoot, timeoutMs, cli: process.execPath, cliArgsPrefix: [cliStub] })
     .configureServer({ middlewares: { use: (path, fn) => { assert.equal(path, "/__izu/ds"); handler = fn; } } });
   async function call(path = "/run", body = {}, overrides = {}) {
     const req = Object.assign(Readable.from([typeof body === "string" ? body : JSON.stringify(body)]), {
@@ -35,7 +38,7 @@ function setup(timeoutMs = 4000, verifyConfig = false) {
     await handler(req, { writeHead: (value) => { code = value; }, end: (value) => { payload = JSON.parse(value); } });
     return { code, body: payload };
   }
-  return { home, root, call, run: (prompt, extra = {}) => call("/run", { project: "hoc", prompt, ...extra }) };
+  return { home, root, configRoot, call, run: (prompt, extra = {}) => call("/run", { project: "hoc", prompt, ...extra }) };
 }
 async function waitFor(predicate) {
   for (let i = 0; i < 200; i++) { if (predicate()) return; await delay(20); }
@@ -49,8 +52,44 @@ function assertSafeConfig(config) {
   }
 }
 
+test("DeepSeek default config root is absolute and outside the repo and runs root", () => {
+  const configRoot = defaultConfigRoot();
+  assert.ok(isAbsolute(configRoot));
+  const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+  for (const root of [repoRoot, join(repoRoot, "runs")]) {
+    const path = relative(root, configRoot);
+    assert.ok(isAbsolute(path) || path === ".." || path.startsWith(".." + sep));
+  }
+});
+
+for (const marker of ["AGENTS.md", "CLAUDE.md", ".git file", ".git directory"]) {
+  test(`DeepSeek refuses config roots below ${marker} without spawning`, async () => {
+    const { run, home, configRoot } = setup(4000, true);
+    const path = join(dirname(configRoot), marker.startsWith(".git") ? ".git" : marker);
+    if (marker === ".git directory") mkdirSync(path);
+    else writeFileSync(path, "synthetic project marker");
+    const { code } = await run("success");
+    assert.equal(code, 500);
+    assert.equal(existsSync(join(home, "stub-spawned")), false);
+    assert.equal(existsSync(configRoot), false);
+    assert.equal(existsSync(join(home, "deepseek-runs")), false);
+  });
+}
+
+test("DeepSeek rechecks config ancestors on every run", async () => {
+  const { run, home, configRoot } = setup(4000, true);
+  assert.equal((await run("success")).body.ok, true);
+  const spawned = join(home, "stub-spawned");
+  assert.ok(existsSync(spawned));
+  unlinkSync(spawned);
+  writeFileSync(join(dirname(configRoot), "AGENTS.md"), "synthetic policy");
+  assert.equal((await run("success")).code, 500);
+  assert.equal(existsSync(spawned), false);
+  assert.equal(readdirSync(join(home, "deepseek-runs")).length, 1);
+});
+
 test("DeepSeek success preserves prompt argv, denies all tools, parses tokens and writes evidence", async () => {
-  const { run, root, home } = setup();
+  const { run, root, home, configRoot } = setup();
   const file = join(root, "synthetic.txt");
   writeFileSync(file, "synthetic");
   const prompt = 'inspect $(never) & `data` --auto';
@@ -59,10 +98,11 @@ test("DeepSeek success preserves prompt argv, denies all tools, parses tokens an
   assert.deepEqual(body.tokens, { input: 12, output: 7, reasoning: 3 });
   assert.equal(body.cost, 0); assert.equal(body.events, 3); assert.equal(body.toolEvents, 0);
   assert.ok(body.elapsedMs >= 0); assert.equal(body.exitCode, 0);
-  const { args, cwd } = JSON.parse(body.text);
+  const { args, cwd, disableClaudeCode } = JSON.parse(body.text);
   assert.deepEqual(args, ["run", "--standalone", "--agent", "izu-ro", "-m", "opencode-go/deepseek-v4.1-flash", "--format", "json", "--file", file, prompt]);
   assert.equal(args.includes("--auto"), false);
-  assert.equal(cwd, join(home, "deepseek-ro"));
+  assert.equal(cwd, configRoot);
+  assert.equal(disableClaudeCode, "1");
   const config = JSON.parse(readFileSync(join(cwd, "opencode.json")));
   assertSafeConfig(config);
   const saved = join(home, "deepseek-runs", body.runId);
@@ -71,8 +111,7 @@ test("DeepSeek success preserves prompt argv, denies all tools, parses tokens an
 
 for (const scenario of ["missing skill", "top-level allow", "agent allow", "invalid JSON", "null JSON"]) {
   test(`DeepSeek regenerates ${scenario} config before executing the stub`, async () => {
-    const { run, home } = setup(4000, true);
-    const cwd = join(home, "deepseek-ro");
+    const { run, configRoot: cwd } = setup(4000, true);
     mkdirSync(cwd);
     const permission = Object.fromEntries(["*", "edit", "write", "bash", "webfetch", "websearch", "read", "glob", "grep", "list", "task", "external_directory", "skill"].map((tool) => [tool, "deny"]));
     const config = { permission: { ...permission }, agent: { "izu-ro": { permission: { ...permission } } } };
@@ -101,7 +140,7 @@ test("DeepSeek failures include stderr, nonzero exit, malformed JSON, empty outp
 });
 
 test("DeepSeek validates requests before creating config or spawning", async () => {
-  const { run, call, home, root } = setup();
+  const { run, call, home, root, configRoot } = setup();
   const large = join(root, "large"); writeFileSync(large, Buffer.alloc(256 * 1024 + 1));
   const small = join(root, "small"); writeFileSync(small, "x");
   const medium = join(root, "medium"); writeFileSync(medium, Buffer.alloc(200 * 1024));
@@ -118,7 +157,7 @@ test("DeepSeek validates requests before creating config or spawning", async () 
   }
   assert.equal((await call("/run", "{bad")).code, 400);
   assert.equal((await call("/other")).code, 400);
-  assert.equal(existsSync(join(home, "deepseek-ro")), false);
+  assert.equal(existsSync(configRoot), false);
   assert.equal(existsSync(join(home, "deepseek-runs")), false);
 });
 

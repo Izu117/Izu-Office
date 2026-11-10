@@ -25,6 +25,6 @@ if (prompt.startsWith("tree:")) {
   emit("text", { text: "refused" });
 } else {
   emit("step_start");
-  emit("text", { text: JSON.stringify({ args, cwd: process.cwd() }) });
+  emit("text", { text: JSON.stringify({ args, cwd: process.cwd(), disableClaudeCode: process.env.OPENCODE_DISABLE_CLAUDE_CODE }) });
   emit("step_finish", { tokens: { input: 12, output: 7, reasoning: 3, cache: { read: 0, write: 0 } }, cost: 0 });
 }
