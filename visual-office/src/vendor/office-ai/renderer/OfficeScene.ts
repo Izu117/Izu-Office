@@ -10,6 +10,7 @@ import { isoToScreen } from "./utils/isometric";
 import { agents, rooms, type DemoState } from "../../../demo";
 import { coordinatorSign, deskApproach, deskDepth, desks, floorBacking, floorTheme, furniture, grid, idleZones, overviewCamera, poolLabelOffsets, roomSigns, rugs, rugTiles, scene1Assets, SIZE, walkableGrid } from "../../../layout";
 import { IdleBehavior } from "../../../idle-behavior";
+import { ambient, contactShadow, LIGHT, SHADOW_COLOR, type ShadowKind } from "../../../lighting";
 
 const poses: Record<DemoState, Status> = {
   idle: "idle",
@@ -24,8 +25,11 @@ export class OfficeScene {
   private readonly app = new Application();
   private readonly world = new Container();
   private readonly floorLayer = new Container();
+  private readonly shadowLayer = new Container();
   private readonly agentLayer = new Container();
+  private readonly lightLayer = new Container();
   private readonly signLayer = new Container();
+  private readonly agentShadows: { sprite: AgentSprite; shadow: Graphics }[] = [];
   private readonly deskManager = new DeskManager();
   private readonly pathfinder = new Pathfinder(walkableGrid);
   private readonly sprites = new Map<string, AgentSprite>();
@@ -62,7 +66,9 @@ export class OfficeScene {
     canvas.tabIndex = 0;
     container.appendChild(canvas);
     this.agentLayer.sortableChildren = true;
-    this.world.addChild(this.floorLayer, this.agentLayer, this.signLayer);
+    this.shadowLayer.eventMode = "none";
+    this.lightLayer.eventMode = "none";
+    this.world.addChild(this.floorLayer, this.shadowLayer, this.agentLayer, this.lightLayer, this.signLayer);
     this.app.stage.addChild(this.world);
 
     this.camera = new CameraController(this.world);
@@ -76,12 +82,14 @@ export class OfficeScene {
       const { clientWidth, clientHeight } = container;
       this.app.renderer.resize(clientWidth, clientHeight);
       this.camera.resize(clientWidth, clientHeight);
+      this.drawLighting();
       this.focus(this.focusId);
     });
     this.resizeObserver.observe(container);
 
     await this.loadAssets();
     this.loadLayout();
+    this.drawLighting();
     for (const agent of agents) this.addAgent(agent);
     this.behavior = new IdleBehavior(agents.map((agent) => agent.id), idleZones, {
       travel: (id, zone, arrived) => this.travel(id, zone.position, () => {
@@ -100,6 +108,7 @@ export class OfficeScene {
     });
     this.app.ticker.add((ticker) => {
       if (!document.hidden && !this.reduced) this.behavior?.tick(Math.min(ticker.deltaMS, 50));
+      this.updateAgentShadows();
     });
     this.focus("all");
   }
@@ -281,6 +290,7 @@ export class OfficeScene {
 
   private placeProp(kind: string, col: number, row: number, depthOffset = 0.1): void {
     const sprite = this.createTileSprite(kind, col, row);
+    this.castShadow(kind === "scene1_desk" ? "desk" : "prop", sprite.x, sprite.y);
     sprite.zIndex += depthOffset;
     this.agentLayer.addChild(sprite);
   }
@@ -290,7 +300,7 @@ export class OfficeScene {
     const color = leader ? 0xe9a84d : rugs.find((rug) => col >= rug.col && col < rug.col + rug.cols
       && row >= rug.row && row < rug.row + rug.rows)?.tint ?? 0xc6ae92;
     const desk = new Graphics();
-    desk.ellipse(6, -2, 52, 18).fill({ color: 0x506c9a, alpha: 0.24 });
+    this.castShadow("desk", x, y - 12);
     desk.poly([-51,-41, 2,-14, 2,15, -51,-12]).fill(0x8ca6d2);
     desk.poly([2,-14, 52,-39, 52,-11, 2,15]).fill(color);
     desk.moveTo(11,-8).lineTo(45,-25).stroke({ color: 0x37578c, alpha: 0.45, width: 2 });
@@ -314,7 +324,7 @@ export class OfficeScene {
     const { x, y } = isoToScreen(col, row);
     const color = kind === "arcade" ? 0xe28b52 : kind === "swatches" ? 0x59baa0 : 0x8974cf;
     const prop = new Graphics();
-    prop.ellipse(4, 0, 37, 12).fill({ color: 0x405c85, alpha: 0.21 });
+    this.castShadow("prop", x, y - 12);
     prop.poly([25,-58, 43,-67, 43,-9, 25,0]).fill(color)
       .stroke({ color: 0x344b70, width: 2 });
     prop.poly([-24,-58, -6,-67, 43,-67, 25,-58]).fill(0xf2f7ff)
@@ -343,7 +353,7 @@ export class OfficeScene {
   private plant(col: number, row: number, scale: number): void {
     const { x, y } = isoToScreen(col, row);
     const plant = new Graphics();
-    plant.ellipse(4, 1, 27, 10).fill({ color: 0x5578a1, alpha: 0.2 });
+    this.castShadow("plant", x, y - 24).scale.set(scale);
     plant.poly([-15,-19, 15,-19, 10,2, -10,2]).fill(0xe4a88c)
       .stroke({ color: 0xaf7968, width: 2 });
     plant.ellipse(0,-19,15,6).fill(0xffc4a9);
@@ -400,8 +410,8 @@ export class OfficeScene {
     frame.position.set(x, y - 38);
     frame.scale.set(scale);
     frame.zIndex = col + row + 0.2;
+    this.castShadow("sign", x, y - 38 + (standHeight - 16) * scale).scale.set(scale);
     frame.addChild(new Graphics()
-      .ellipse(0, standHeight - 16, 35, 8).fill({ color: 0x101421, alpha: 0.58 })
       .rect(-4, -15, 8, standHeight).fill(0x8491ad)
       .roundRect(-69, -67, 138, 55, 7).fill(0xf5faff)
       .stroke({ color, width: 3 })
@@ -452,9 +462,67 @@ export class OfficeScene {
     this.agentLayer.addChild(sprite);
     this.sprites.set(agent.id, sprite);
     sprite.snapToGrid(agent.state === "idle" && agent.room !== "pool" ? grid(agent.rest) : this.seat(agent), tileCenter);
+    const shadow = this.castShadow("agent", sprite.x, sprite.y);
+    shadow.visible = sprite.visible;
+    this.agentShadows.push({ sprite, shadow });
     sprite.setLabelLayer(this.signLayer, agent.room === "pool"
       ? { position: this.seat(agent), ...poolLabelOffsets[agent.id] } : undefined);
     sprite.setState(poses[agent.state]);
     if (agent.room === "pool") sprite.setDisconnected(agent.avatar === "sky" ? 0xa9ceff : 0xffffff);
+  }
+
+  private castShadow(kind: ShadowKind, x: number, y: number): Graphics {
+    const { rx, ry, alpha } = contactShadow(kind);
+    const shadow = new Graphics().ellipse(0, 0, rx, ry)
+      .fill({ color: kind === "sign" ? 0x101421 : SHADOW_COLOR, alpha: kind === "sign" ? 0.58 : alpha });
+    shadow.position.set(x + LIGHT.dx, y + LIGHT.dy);
+    this.shadowLayer.addChild(shadow);
+    return shadow;
+  }
+
+  private updateAgentShadows(): void {
+    for (let i = 0; i < this.agentShadows.length; i++) {
+      const entry = this.agentShadows[i];
+      entry.shadow.position.set(entry.sprite.x + LIGHT.dx, entry.sprite.y + LIGHT.dy);
+      entry.shadow.visible = entry.sprite.visible && entry.sprite.renderable;
+    }
+  }
+
+  private drawLighting(): void {
+    for (const child of this.lightLayer.removeChildren()) child.destroy({ children: true });
+    // The same projected corners as the foundation, plus the existing 44px back walls.
+    const top = isoToScreen(-1, -1), left = isoToScreen(-1, SIZE - 1);
+    const right = isoToScreen(SIZE - 1, -1), front = isoToScreen(SIZE - 1, SIZE - 1);
+    const outline = [top.x, top.y - 44, right.x, right.y - 44, right.x, right.y,
+      front.x, front.y, left.x, left.y, left.x, left.y - 44];
+    const tint = new Graphics().poly(outline).fill({ color: ambient.tint, alpha: ambient.tintAlpha });
+    tint.blendMode = "multiply";
+    this.lightLayer.addChild(tint);
+    const pools = new Container();
+    const mask = new Graphics().poly(outline).fill(0xffffff);
+    pools.mask = mask;
+    this.lightLayer.addChild(pools, mask);
+    // Three discrete bands preserve the pixel-art lighting vocabulary without filters.
+    const vignette = new Graphics();
+    for (const corner of [top, left, right, front]) {
+      for (let band = 3; band >= 1; band--) {
+        vignette.ellipse(corner.x, corner.y, 96 * band, 48 * band)
+          .fill({ color: ambient.vignette, alpha: ambient.vignetteAlpha / (band * 3) });
+      }
+    }
+    vignette.blendMode = "multiply";
+    pools.addChild(vignette);
+    for (const light of [...ambient.lamps, ...ambient.windows]) {
+      const point = isoToScreen(light.col, light.row);
+      const window = light.col === -1 || light.row === -1;
+      const pool = new Graphics();
+      for (let band = 3; band >= 1; band--) {
+        const radius = light.radius * band / 3;
+        pool.ellipse(point.x, point.y - (window ? 22 : 0), radius, radius * (window ? 0.3 : 0.5))
+          .fill({ color: light.color, alpha: light.alpha / (band * 3) });
+      }
+      pool.blendMode = "add";
+      pools.addChild(pool);
+    }
   }
 }
