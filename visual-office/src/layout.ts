@@ -7,8 +7,17 @@ export const grid = (coordinates: readonly [number, number]) => ({
 });
 
 export function floorTheme(col: number, row: number) {
-  // Multiplicative tint cannot lighten the orange atlas; blend its grain over pale oak.
-  return { type: "floor_wood", tint: 0xf1f0e9, alpha: 0.25 };
+  // Hash-shuffled 2x2 blocks prevent long identical runs without repeating stripes.
+  let hash = Math.imul(Math.floor(col / 2), 374761393) ^ Math.imul(Math.floor(row / 2), 668265263);
+  hash = Math.imul(hash ^ (hash >>> 13), 1274126177);
+  hash ^= hash >>> 16;
+  const variants = ["a", "b", "c", "d"];
+  for (let index = 3; index > 0; index--) {
+    hash = Math.imul(hash ^ (hash >>> 15), 2246822519);
+    const other = (hash >>> 0) % (index + 1);
+    [variants[index], variants[other]] = [variants[other], variants[index]];
+  }
+  return { type: `floor_oak_${variants[(col & 1) + (row & 1) * 2]}`, alpha: 1 };
 }
 
 export const floorBacking = 0xe8d8bb;
@@ -19,6 +28,29 @@ export const rugs = [
   { room: "hoc", col: 2, row: 7, cols: 3, rows: 2, tint: 0x96ae88 },
   { room: "auto", col: 8, row: 1, cols: 3, rows: 2, tint: 0xc69d7e },
 ] as const;
+
+export function rugTiles(rug: { room: string; col: number; row: number; cols: number; rows: number }) {
+  return Array.from({ length: rug.cols * rug.rows }, (_, index) => {
+    const u = index % rug.cols, v = Math.floor(index / rug.cols);
+    const minCol = u === 0, maxCol = u === rug.cols - 1;
+    const minRow = v === 0, maxRow = v === rug.rows - 1;
+    const piece = minCol && minRow ? "round_n" : maxCol && minRow ? "round_e"
+      : maxCol && maxRow ? "round_s" : minCol && maxRow ? "round_w"
+      : minCol ? "edge_nw" : maxCol ? "edge_se"
+      : minRow ? "edge_ne" : maxRow ? "edge_sw" : "center";
+    return { col: rug.col + u, row: rug.row + v, frame: `rug_${rug.room}_${piece}` };
+  });
+}
+
+export function overviewCamera(width: number, height: number, bounds: { x: number; y: number; width: number; height: number }) {
+  if (width < 560) {
+    return { zoom: Math.min((width - 22) / (SIZE * 128), (height - 40) / (SIZE * 64 + 105), 0.85),
+      center: { col: 5.35, row: 5.35 } };
+  }
+  const zoom = Math.max(0.18, Math.min((width - 24) / bounds.width, (height - 24) / bounds.height, 1.1));
+  const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+  return { zoom, center: { col: x / 128 + y / 64, row: y / 64 - x / 128 } };
+}
 
 // Raised above the coordinator's crown, still aligned with its desk corner.
 export const coordinatorSign = { col: 0, row: -2.3, scale: 1.15, standHeight: 120 };

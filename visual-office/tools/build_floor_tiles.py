@@ -24,7 +24,6 @@ RUGS = {
     "hoc": {"field": (58, 156, 142), "band": (25, 124, 113)},
     "auto": {"field": (237, 152, 110), "band": (201, 113, 74)},
 }
-KINDS = ("center", "edge", "corner", "round")
 
 
 def point(u: float, v: float) -> tuple[float, float]:
@@ -85,50 +84,94 @@ def oak_tile(variant: int) -> Image.Image:
     return finish(clip(canvas, [(0, 0), (1, 0), (1, 1), (0, 1)]))
 
 
-def rug_tile(room: str, kind: str) -> Image.Image:
+# Compass names for the four tile sides (u runs along columns, v along rows):
+# u0 = north-west edge, u1 = south-east, v0 = north-east, v1 = south-west.
+SIDES = {"nw": "u0", "se": "u1", "ne": "v0", "sw": "v1"}
+# Corners sit where two sides meet: name -> (sides, rounded vertex in (u, v)).
+CORNERS = {"n": (("nw", "ne"), (0, 0)), "e": (("se", "ne"), (1, 0)),
+           "s": (("se", "sw"), (1, 1)), "w": (("nw", "sw"), (0, 1))}
+
+
+def band_region(side: str, width: float):
+    return {"nw": [(0, 0), (width, 0), (width, 1), (0, 1)],
+            "se": [(1 - width, 0), (1, 0), (1, 1), (1 - width, 1)],
+            "ne": [(0, 0), (1, 0), (1, width), (0, width)],
+            "sw": [(0, 1 - width), (1, 1 - width), (1, 1), (0, 1)]}[side]
+
+
+def stitch(side: str, width: float):
+    inset = width + 0.04
+    return {"nw": ((inset, 0.06), (inset, 0.94)), "se": ((1 - inset, 0.06), (1 - inset, 0.94)),
+            "ne": ((0.06, inset), (0.94, inset)), "sw": ((0.06, 1 - inset), (0.94, 1 - inset))}[side]
+
+
+def rug_tile(room: str, sides: tuple[str, ...] = (), rounded: tuple[int, int] | None = None) -> Image.Image:
     palette = RUGS[room]
     field, band = palette["field"], palette["band"]
     canvas, draw = blank()
     poly(draw, [(0, 0), (1, 0), (1, 1), (0, 1)], field)
-    # faint woven pattern on the field
     pattern = tuple(min(255, c + 14) for c in field)
     for i in range(1, 8):
         t = i / 8
         line(draw, (t, 0.08), (t, 0.92), pattern + (255,), 0.35)
     width = 0.22
-    if kind in ("edge", "corner", "round"):
-        poly(draw, [(0, 0), (1, 0), (1, width), (0, width)], band)  # band along v=0
-        line(draw, (0, width + 0.04), (1, width + 0.04), CREAM, 0.5)
-    if kind in ("corner", "round"):
-        poly(draw, [(0, 0), (width, 0), (width, 1), (0, 1)], band)  # band along u=0
-        line(draw, (width + 0.04, width + 0.04), (width + 0.04, 1), CREAM, 0.5)
+    for side in sides:
+        poly(draw, band_region(side, width), band)
+    for side in sides:
+        a, b = stitch(side, width)
+        line(draw, a, b, CREAM, 0.5)
     region = [(0, 0), (1, 0), (1, 1), (0, 1)]
-    if kind == "round":  # round the outer (u,v)=(0,0) corner with a quarter circle
+    if rounded is not None:  # round one outer vertex with a quarter circle
         radius = 0.3
-        arc = [(radius - radius * math.sin(t), radius - radius * math.cos(t))
-               for t in (i / 12 * math.pi / 2 for i in range(13))]
-        region = [(1, 0), (1, 1), (0, 1)] + arc[::-1]
+        cu, cv = rounded
+        corners = [(0, 0), (1, 0), (1, 1), (0, 1)]
+        pts = []
+        for index, vertex in enumerate(corners):
+            if vertex != (cu, cv):
+                pts.append(vertex)
+                continue
+            su, sv = (1 if cu == 0 else -1), (1 if cv == 0 else -1)
+            ccu, ccv = cu + su * radius, cv + sv * radius
+            arc = []
+            for i in range(13):
+                t = i / 12 * math.pi / 2
+                arc.append((ccu - su * radius * math.cos(t), ccv - sv * radius * math.sin(t)))
+            before = corners[index - 1]  # keep polygon order: the arc starts next to the previous vertex
+            if math.dist(arc[0], before) > math.dist(arc[-1], before):
+                arc.reverse()
+            pts.extend(arc)
+        region = pts
     return finish(clip(canvas, region))
 
 
 def build() -> tuple[Image.Image, dict]:
-    sheet = Image.new("RGBA", (CELL * 4, CELL * 4), (0, 0, 0, 0))
+    names: list[str] = [f"floor_oak_{c}" for c in "abcd"]
+    tiles_by_name: dict[str, Image.Image] = {f"floor_oak_{'abcd'[i]}": oak_tile(i) for i in range(4)}
+    for room in RUGS:
+        tiles_by_name[f"rug_{room}_center"] = rug_tile(room)
+        names.append(f"rug_{room}_center")
+        for side in SIDES:
+            tiles_by_name[f"rug_{room}_edge_{side}"] = rug_tile(room, (side,))
+            names.append(f"rug_{room}_edge_{side}")
+        for key, (pair, vertex) in CORNERS.items():
+            tiles_by_name[f"rug_{room}_corner_{key}"] = rug_tile(room, pair)
+            names.append(f"rug_{room}_corner_{key}")
+        for key, (pair, vertex) in CORNERS.items():
+            tiles_by_name[f"rug_{room}_round_{key}"] = rug_tile(room, pair, vertex)
+            names.append(f"rug_{room}_round_{key}")
+    columns = 8
+    rows = (len(names) + columns - 1) // columns
+    sheet = Image.new("RGBA", (CELL * columns, CELL * rows), (0, 0, 0, 0))
     frames = {}
-
-    def put(name: str, tile: Image.Image, col: int, row: int) -> None:
-        sheet.alpha_composite(tile, (col * CELL, row * CELL))
+    for index, name in enumerate(names):
+        col, row = index % columns, index // columns
+        sheet.alpha_composite(tiles_by_name[name], (col * CELL, row * CELL))
         frames[name] = {"frame": {"x": col * CELL, "y": row * CELL, "w": CELL, "h": CELL},
                         "rotated": False, "trimmed": False,
                         "spriteSourceSize": {"x": 0, "y": 0, "w": CELL, "h": CELL},
                         "sourceSize": {"w": CELL, "h": CELL}}
-
-    for col in range(4):
-        put(f"floor_oak_{'abcd'[col]}", oak_tile(col), col, 0)
-    for row, room in enumerate(RUGS, start=1):
-        for col, kind in enumerate(KINDS):
-            put(f"rug_{room}_{kind}", rug_tile(room, kind), col, row)
-    meta = {"app": "izu-floor-tiles", "version": "1.0.0", "image": "floor_tiles.png",
-            "format": "RGBA8888", "size": {"w": CELL * 4, "h": CELL * 4}, "scale": "1"}
+    meta = {"app": "izu-floor-tiles", "version": "2.0.0", "image": "floor_tiles.png",
+            "format": "RGBA8888", "size": {"w": sheet.width, "h": sheet.height}, "scale": "1"}
     return sheet, {"frames": frames, "meta": meta}
 
 
