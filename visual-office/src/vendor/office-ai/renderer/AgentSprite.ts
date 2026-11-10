@@ -17,6 +17,7 @@ import { isoToScreen } from "./utils/isometric";
 import { AnimationController, walkAnimationForDirection } from "./AnimationController";
 import { SpeechBubble } from "./SpeechBubble";
 import { advanceWalk, type WalkPoint } from "./walkMotion";
+import { tintForAccent } from "../../../workstations";
 
 /** Walking speed in pixels per second */
 const WALK_SPEED_PX = 205;
@@ -57,7 +58,7 @@ const INDICATOR_COLORS = {
 } as const;
 
 const FRAME_SIZE = 96;
-const CHIBI_SCALE = 1.3;
+const CHIBI_SCALE = 0.85;
 const ACTIVITY_LABELS: Partial<Record<Status, string>> = {
   idle: "Sẵn sàng", walking_to_desk: "Đang đi", tool_use: "Đang làm", thinking: "Review",
 };
@@ -77,6 +78,7 @@ export class AgentSprite extends Container {
   readonly agentId: string;
 
   private body: AnimatedSprite;
+  private disconnectedTint?: number;
   private readonly leisureProp = new Graphics();
   private leisure?: Leisure;
   private leisureTime = 0;
@@ -87,6 +89,7 @@ export class AgentSprite extends Container {
 
   private tier: Tier;
   private readonly nameLabel: Text;
+  private readonly roomDot?: Graphics;
   private readonly activityLabel: Text;
   private readonly labels = new Container();
   private stationLabel?: { position: GridPosition; x: number; y: number };
@@ -107,7 +110,7 @@ export class AgentSprite extends Container {
   // Thinking bounce animation
   private _thinkingBounce: ((ticker: Ticker) => void) | null = null;
 
-  constructor(agent: AgentState, spritesheet: Spritesheet | null) {
+  constructor(agent: AgentState, spritesheet: Spritesheet | null, accent: number | null = null) {
     super();
 
     this.agentId = agent.id;
@@ -122,6 +125,7 @@ export class AgentSprite extends Container {
 
     // Body â€” animated sprite from spritesheet
     this.body = this.createBody(agent.tier, spritesheet);
+    this.body.tint = accent === null ? 0xffffff : tintForAccent(accent);
     this.addChild(this.body);
     this.addChild(this.leisureProp);
 
@@ -130,6 +134,12 @@ export class AgentSprite extends Container {
     this.nameLabel.anchor.set(0.5, 0);
     this.nameLabel.y = 1;
     this.labels.addChild(this.nameLabel);
+    if (accent !== null) {
+      this.roomDot = new Graphics().circle(0, 0, 6).fill(accent)
+        .stroke({ color: 0x243e70, width: 1 });
+      this.roomDot.position.set(this.nameLabel.width / 2 + 9, this.nameLabel.y + 13);
+      this.labels.addChild(this.roomDot);
+    }
     this.activityLabel = new Text({
       text: ACTIVITY_LABELS.idle,
       style: { fontFamily: "Segoe UI, sans-serif", fontSize: 17, fontWeight: "700",
@@ -175,8 +185,21 @@ export class AgentSprite extends Container {
   }
 
   setDisconnected(tint: number): void {
+    this.disconnectedTint = tint;
     this.body.tint = tint;
     this.activityLabel.text = "Chưa kết nối";
+  }
+
+  /** Precoloured Sol workstations need no room tint; disconnects still win. */
+  get presentationTint(): number {
+    return this.disconnectedTint ?? (this.agentId.startsWith("sol-") ? 0xffffff : this.body.tint);
+  }
+
+  /** A queued work status must not seat an actor while it is still walking. */
+  isWorkingAtDesk(seat: GridPosition): boolean {
+    const status = this.animController.getStatus();
+    return !this.walkPoints.length && (status === "tool_use" || status === "thinking")
+      && this.currentGridPos.col === seat.col && this.currentGridPos.row === seat.row;
   }
 
   setLeisure(activity: Leisure): void {
@@ -418,6 +441,7 @@ export class AgentSprite extends Container {
    */
   update(agent: AgentState): void {
     this.nameLabel.text = agent.name;
+    if (this.roomDot) this.roomDot.x = this.nameLabel.width / 2 + 9;
     this.tier = agent.tier;
     this.animController.transition(agent.status);
   }
@@ -466,7 +490,7 @@ export class AgentSprite extends Container {
     Ticker.shared.remove(this.onTick, this);
     this.animController.destroy();
     this.speechBubble.destroy(options);
-    if (this.labels.parent !== this) this.labels.destroy({ children: true });
+    this.labels.destroy({ children: true });
     super.destroy(options);
   }
 

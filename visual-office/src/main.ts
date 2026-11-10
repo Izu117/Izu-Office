@@ -5,6 +5,7 @@ import { setupRunner } from "./runner-ui";
 import { bindSession, confirmHandoff, currentStatus, deepSeekResult, enqueue, progressLabels, readLegacyNotes, readQueue, recoverInterruptedRuns, saveDeepSeekRun, updateTask,
   type LocalTask, type Progress } from "./task-queue";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
+import { BackdropScene } from "./vendor/office-ai/renderer/BackdropScene";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const list = element("agent-list");
@@ -35,7 +36,9 @@ const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Đi�
 const agentName = (id: string) => id === "deepseek" ? "DeepSeek · Flash" : agents.find((agent) => agent.id === id)?.name ?? id;
 const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi bộ", working: "Làm việc", reviewing: "Review" };
 const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" });
-const scene = new OfficeScene(selectAgent, updateState);
+const Scene = new URLSearchParams(location.search).get("scene") === "v2" ? BackdropScene : OfficeScene;
+if (Scene === BackdropScene) document.body.classList.add("scene-v2");
+const scene = new Scene(selectAgent, updateState);
 const shortId = (id: string) => "IZU-" + id.slice(0, 8).toUpperCase();
 const cliClient = (task: LocalTask) => {
   const room = projectRoom(task.room);
