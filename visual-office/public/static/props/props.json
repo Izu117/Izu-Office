@@ -70,5 +70,50 @@
       0.5,
       0.92
     ]
+  },
+  "ws_sol": {
+    "file": "ws_sol.png",
+    "w": 200,
+    "h": 201,
+    "anchor": [
+      0.5,
+      0.9
+    ]
+  },
+  "ws_deepseek_01": {
+    "file": "ws_deepseek_01.png",
+    "w": 200,
+    "h": 194,
+    "anchor": [
+      0.5,
+      0.9
+    ]
+  },
+  "ws_claude": {
+    "file": "ws_claude.png",
+    "w": 200,
+    "h": 205,
+    "anchor": [
+      0.5,
+      0.9
+    ]
+  },
+  "ws_gemini": {
+    "file": "ws_gemini.png",
+    "w": 200,
+    "h": 204,
+    "anchor": [
+      0.5,
+      0.9
+    ]
+  },
+  "ws_deepseek_02": {
+    "file": "ws_deepseek_02.png",
+    "w": 200,
+    "h": 209,
+    "anchor": [
+      0.5,
+      0.9
+    ]
   }
 }
