@@ -352,9 +352,9 @@ test("actor labels follow snap/walk in the overlay and are cleaned up without ch
   assert.deepEqual([labels.x, labels.y], [actor.x - 64, actor.y + 40], "station offset returns on arrival");
   const feet = [actor.x, actor.y];
   actor.setLeisure("sitting");
-  assert.equal(actor.body.scale.y, 1.3 * 0.86);
+  assert.equal(actor.body.scale.y, 0.85 * 0.86);
   actor.clearLeisure();
-  assert.equal(actor.body.scale.y, 1.3);
+  assert.equal(actor.body.scale.y, 0.85);
   assert.deepEqual([actor.x, actor.y], feet, "pose changes preserve the bottom anchor/feet");
   actor.destroy();
   assert.equal(labels.destroyed, true);
