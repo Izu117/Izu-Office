@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 if ($RunnerFixture -and $RealRunnerSmoke) { throw 'Choose only one runner mode.' }
 $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'runs/phase3a-lab/app'
-$items = 'package.json', 'package-lock.json', 'index.html', 'src', 'public', 'tests',
+$items = 'package.json', 'package-lock.json', 'tsconfig.json', 'index.html', 'src', 'public', 'tests',
     'vite.config.mjs', 'cli-bridge.mjs', 'Test-ClaudeProcess.ps1',
     'runner-host.py', 'background-runner.mjs', 'session-watch.mjs'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
