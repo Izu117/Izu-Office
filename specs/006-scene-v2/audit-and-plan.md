@@ -131,39 +131,44 @@ flowchart TB
 
 Bước 6 có thể đổi lên trước bước 4 nếu OWNER muốn "sống" trước "đẹp".
 
-## 7. Sổ tay điều phối cho Sonnet
+## 7. Sổ tay điều phối (Codex Sol 6.1 điều phối từ 2026-11-11)
+
+Phân vai chính thức nằm ở `AGENTS.md`. Mục này là cách làm rút ra từ thực tế; nó được viết lúc Claude còn điều phối và đã đổi tên vai cho khớp.
 
 ### Ai làm gì
 
 ```mermaid
 flowchart LR
   O["OWNER: duyệt từng cổng, dán Gemini web khi agy hỏng"]
-  C["Claude Sonnet: điều phối, kiểm toán, sửa nhỏ, script cục bộ"]
-  S["Codex Sol High: mã nhiều file, test. KHÔNG vẽ"]
-  A["agy (Gemini): MỌI hình vẽ và chấm điểm hình"]
-  D["DeepSeek Flash: đọc, phân tích văn bản, chỉ đọc"]
+  C["Codex Sol 6.1: điều phối, lập kế hoạch, tích hợp, sửa nhỏ, script cục bộ"]
+  S["Claude Sonnet: viết mã chính, test. KHÔNG vẽ"]
+  F["Claude Fable 5.2: kiểm toán cuối, chỉ khi được gọi"]
+  A["Antigravity Image / Vision, ComfyUI cục bộ: MỌI hình vẽ và chấm hình"]
+  D["DeepSeek Flash / Pro: hiện chỉ đọc; viết mã khi OWNER cấp quyền"]
   O --> C
   C -->|hợp đồng tiếng Anh| S
   C -->|prompt + 1 ảnh tham chiếu| A
   C -->|file + câu hỏi| D
   S -->|báo cáo, chưa commit| C
+  C -->|diff gọn + bằng chứng test| F
+  F -->|kết luận kiểm toán| C
   A -->|ảnh JPEG nền hồng| C
   C -->|ảnh chụp, câu hỏi 1 dòng| O
 ```
 
 ### Quy tắc chọn người (đọc từ trên xuống, dừng ở dòng đầu khớp)
-1. Là hình vẽ hoặc chấm hình: `agy`. Không bao giờ Sol.
+1. Là hình vẽ hoặc chấm hình: Antigravity hoặc ComfyUI cục bộ. Không bao giờ giao người viết mã vẽ.
 2. Sửa dưới 20 dòng, 1 file, không logic (hằng số, chuỗi, toạ độ): điều phối tự sửa.
 3. Tách nền, cắt, ghép bảng ảnh, đo, chụp màn hình: script cục bộ, 0 token.
-4. Mã nhiều file hoặc có logic: Sol, 1 lượt, 1 mục tiêu.
+4. Mã nhiều file hoặc có logic: Claude Sonnet, 1 lượt, 1 mục tiêu. Xong mã và test thì gọi Fable kiểm toán với diff gọn và bằng chứng; không gọi Fable cho thay đổi chỉ là dữ liệu hay tài liệu.
 5. Đọc log dài, so tài liệu, rà soát văn bản: DeepSeek.
 6. Không rõ: hỏi OWNER một câu.
 
-### Trước mỗi lượt Sol
+### Trước mỗi lượt giao việc viết mã
 - Chạy `git status --short`, dán nguyên kết quả vào `CURRENT_STATE` làm trạng thái mong đợi.
 - Ghi `CODE ONLY, NO DRAWING`, danh sách file được sửa, lệnh test (loại trừ test bridge).
-- Kiểm tra chỗ đặt, kích thước, toạ độ bằng script trước; không để Sol đoán.
-- Sau lượt: `tasklist | grep codex`, chạy đủ bộ test ngoài sandbox, chụp ảnh, rồi mới báo OWNER.
+- Kiểm tra chỗ đặt, kích thước, toạ độ bằng script trước; không để người viết mã đoán.
+- Sau lượt: kiểm tra không còn tiến trình worker treo, chạy đủ bộ test ngoài sandbox, chụp ảnh, rồi mới báo OWNER.
 
 ### Trước mỗi lượt agy
 - Chạy từ thư mục ngoài repo, chỉ có 1 ảnh `ref.jpg`. Prompt mở đầu bằng câu cấm shell, cấm subagent.
@@ -203,3 +208,6 @@ flowchart LR
 - 2026-11-10 bước 5 XONG, chưa commit: Sol thêm `WalkerSprite.ts`, viết lại `BackdropScene.ts` dùng hình ngồi cắt từ concept + dải đi bộ, khôi phục `AgentSprite.ts` về HEAD; test 113/113 ngoài sandbox. Trình duyệt thật: cảnh v2 hiện đúng 7 nhân vật ở ghế, console sạch (`runs/scene-v2/v2_step5_working.jpg`); cho Sol Hốc List và Gemini nghỉ thì cả hai chuyển sang hình ngồi sofa, ghế cũ trống (`v2_step5_rest.png`). CHƯA xem được hoạt ảnh đi bộ bằng mắt (khung trình duyệt bị ẩn nên không chạy khung hình). Còn lại: mảnh che, nền 2K (ESRGAN chờ duyệt), cảnh toàn khung, đội hình 18 + dự án thứ tư, spec 005, dọn mã v1, commit.
 - 2026-11-10 nền 2K + toàn khung XONG, chưa commit (OWNER chọn "Nền 2K + toàn khung"): `room_empty_2x.jpg` (2752×1536, ESRGAN) và 11 hình ngồi `_2x.png` cắt lại từ concept đã phóng; `scene.json` giữ toạ độ logic 1376×768, thêm `image.pixelScale: 2`; mã vẽ hình ngồi theo cỡ logic, trần zoom 2 (toàn cảnh) và 2,5 (phòng). CSS `body.scene-v2`: cảnh chiếm cả cửa sổ trên nền #363d4f, hai panel nổi gập sát mép và hiện ra khi rê chuột, ẩn khung giao việc. Sửa trực tiếp (không qua Sol): 2 dòng BackdropScene, 1 dòng scene-v2.ts, 2 dòng main.ts, 16 dòng CSS, 3 dòng test. Test 113/113. Ảnh: `runs/scene-v2/v2_fullbleed.jpg`. Lưu ý R1 lặp lại: một test khoá nguyên văn dòng `const Scene = ...` trong main.ts. Chưa làm: mảnh che; xem trên màn 2K thật.
 - 2026-11-10 mảnh che XONG, chưa commit: 6 mảnh trong `scene.json` (sofa, bàn trà, đèn chia 3 phần: chụp, cột, đế; máy arcade), mỗi mảnh là một đa giác + `baseY`; nhân vật có chân cao hơn `baseY` thì bị mảnh vẽ đè. Sofa đặt `baseY` 585, thấp hơn hai chỗ ngồi sofa (590, 620), để hình người ngồi sofa không bị che; điểm mốc w15 dời sang (760,598). Ảnh kiểm tra đa giác: `runs/scene-v2/occluders_check.jpg`. Test 113/113; trình duyệt: không thấy lỗi ghép, người ngồi sofa hiện đúng. CHƯA thấy tận mắt nhân vật đi sau đèn/arcade/bàn trà. Chưa che: bàn làm việc, vách, cây (đường đi hiện không vòng sau các vật này).
+- 2026-11-11 OWNER xem trên màn thật: bản ESRGAN "xấu" và có nhân vật "tàng hình". (1) LỖI tàng hình: mảnh che dùng mask là con của sprite nền; khi nền vẽ ở 2x thì sprite bị thu 0,5 và mask co theo, nên các mảnh che rơi vào nửa toạ độ (mảnh sofa đè đúng chỗ Sol LoRA). Sửa: mask nằm ở không gian world (`BackdropScene.ts`). (2) Trả nền và hình ngồi về bản gốc 1x (`scene.json` pixelScale 1); file `_2x` vẫn trong repo nhưng không dùng. Test 113/113, trình duyệt: Sol LoRA hiện đủ. CHƯA commit; main (a7c687f) vẫn mang lỗi này.
+- Thử "pixel thật" bằng thu nhỏ + giảm màu + phóng nearest (PIL): xấu hơn, mất viền và màu (`runs/res-check/pixel_compare.png`). Ảnh không nằm trên lưới pixel thật nên cách này không hợp.
+- agy tra cứu web (90.514 token, 16 lượt tìm; CHƯA tự kiểm chứng các repo): de-fake: Astropulse/pixeldetector, ComfyUI-PixelArt-Detector, PixelOE; model phóng riêng cho pixel: 4x_NMKD-PixelArt, PixelPerfectV4 (OpenModelDB); phía hiển thị: shader sharp-bilinear cho tỉ lệ không nguyên. Chờ OWNER chọn hướng thử.
