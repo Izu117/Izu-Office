@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { closeSync, openSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, normalize } from "node:path";
@@ -9,11 +9,8 @@ const projects = new Map([
   ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
   ["auto", "G:\\AI-Workstation\\Projects\\COTK-Auto-Bot"],
 ]);
-const clients = new Set(["claude", "codex"]);
-const origin = "http://127.0.0.1:4173";
 const samePath = (left, right) => typeof left === "string" &&
   normalize(left).toLowerCase() === normalize(right).toLowerCase();
-const launcher = fileURLToPath(new URL("./Open-ProjectCli.ps1", import.meta.url));
 const processProbe = fileURLToPath(new URL("./Test-ClaudeProcess.ps1", import.meta.url));
 const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const sessionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -125,51 +122,4 @@ export function observeSessions(root, client, selected, {
     }
   }
   return selected ? observed.get(selected) ?? { state: "UNKNOWN" } : [...observed.values()].slice(0, 12);
-}
-
-export function cliBridge() {
-  return {
-    name: "izu-local-cli",
-    configureServer(server) {
-      server.middlewares.use("/__izu/cli", async (req, res) => {
-        const reply = (status, payload) => {
-          res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-          res.end(JSON.stringify(payload));
-        };
-        if (req.socket.remoteAddress !== "127.0.0.1" ||
-            req.headers.host !== "127.0.0.1:4173" || req.headers.origin !== origin ||
-            req.method !== "POST" || req.headers["x-izu-cli"] !== "1") {
-          return reply(403, { error: "Yêu cầu localhost không hợp lệ." });
-        }
-        const url = new URL(origin + req.url);
-        const project = url.searchParams.get("project");
-        const client = url.searchParams.get("client");
-        if (!clients.has(client) || !["/status", "/open"].includes(url.pathname)) {
-          return reply(400, { error: "CLI hoặc thao tác chưa được hỗ trợ." });
-        }
-        const root = verifiedRoot(project);
-        if (url.pathname === "/status") {
-          const selected = url.searchParams.get("session");
-          if (selected && !sessionId.test(selected)) return reply(400, { error: "Session ID không hợp lệ." });
-          if (!root) return reply(200, { state: "UNKNOWN" });
-          return reply(200, selected ? observeSessions(root, client, selected.toLowerCase())
-            : { state: "UNKNOWN", sessions: observeSessions(root, client) });
-        }
-        if (!root) return reply(409, { error: "Chưa có Git root cục bộ đã xác minh cho dự án." });
-        try {
-          const terminal = join(process.env.LOCALAPPDATA, "Microsoft", "WindowsApps", "wt.exe");
-          const child = spawn(terminal,
-            ["-w", "new", "new-tab", "-d", root, powershell, "-NoLogo", "-NoProfile",
-              "-File", launcher, "-Client", client, "-ExpectedRoot", root], {
-              cwd: root, detached: true, stdio: "ignore", windowsHide: false,
-            });
-          await new Promise((resolve, reject) => child.once("spawn", resolve).once("error", reject));
-          child.unref();
-          return reply(200, { root });
-        } catch {
-          return reply(500, { error: "Chưa mở được terminal. Hãy dùng bản sao task contract." });
-        }
-      });
-    },
-  };
 }

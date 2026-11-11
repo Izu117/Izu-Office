@@ -129,6 +129,17 @@ export function setupRunner(onExecution?: (project: string, state: string) => vo
     catch { if (epoch === generation) render({ state: "UNKNOWN", activity: "Chưa xác nhận dừng." }); }
   });
 
+  function show(current?: Draft) {
+    const epoch = ++generation;
+    clearTimeout(timer);
+    draft = current;
+    approval = undefined;
+    card.hidden = !current;
+    panel.hidden = true;
+    render({ state: "DRAFT" });
+    if (current) void poll(current, epoch);
+  }
+
   return {
     review,
     async prepareSmoke() {
@@ -152,15 +163,11 @@ export function setupRunner(onExecution?: (project: string, state: string) => vo
         render({ state: "UNKNOWN", activity: "Không đọc được smoke draft." });
       }
     },
-    show(current?: Draft) {
-      const epoch = ++generation;
-      clearTimeout(timer);
-      draft = current;
-      approval = undefined;
-      card.hidden = !current;
-      panel.hidden = true;
-      render({ state: "DRAFT" });
-      if (current) void poll(current, epoch);
+    show,
+    // Entry point that does not depend on any task UI: a fixed synthetic draft for the fixture runner
+    // (or the BLOCKED approval screen when the backend is not in fixture mode).
+    prepareFixture() {
+      show({ id: crypto.randomUUID(), project: "lora", prompt: "Synthetic fixture task. No model call.", seconds: 60 });
     },
   };
 }

@@ -6,9 +6,15 @@ if ($RunnerFixture -and $RealRunnerSmoke) { throw 'Choose only one runner mode.'
 $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'runs/phase3a-lab/app'
 $items = 'package.json', 'package-lock.json', 'index.html', 'src', 'public', 'tests',
-    'vite.config.mjs', 'cli-bridge.mjs', 'deepseek-bridge.mjs', 'Open-ProjectCli.ps1', 'Test-ClaudeProcess.ps1',
+    'vite.config.mjs', 'cli-bridge.mjs', 'Test-ClaudeProcess.ps1',
     'runner-host.py', 'background-runner.mjs'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
+# Files retired by spec 005 step 1. Remove them from an older staged copy so stale modules and tests cannot run.
+$retired = 'deepseek-bridge.mjs', 'Open-ProjectCli.ps1', 'src/task-queue.ts', 'src/worker-pool.ts',
+    'tests/activity-feed.test.mjs', 'tests/deepseek-bridge.test.mjs', 'tests/deepseek-ui.test.mjs', 'tests/fixtures/stub-opencode.mjs'
+foreach ($file in $retired) {
+    Remove-Item -LiteralPath (Join-Path $app $file) -Force -ErrorAction SilentlyContinue
+}
 foreach ($item in $items) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination $app -Recurse -Force
 }

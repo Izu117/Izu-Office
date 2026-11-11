@@ -13,12 +13,6 @@
       <div class="brand-mark" aria-hidden="true"><svg width="27" height="27" viewBox="0 0 36 36" fill="none"><path d="M18 5 31 12.5 18 20 5 12.5Z" fill="currentColor"/><path d="M5 17.5 18 25 31 17.5M5 23 18 30.5 31 23" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/></svg></div>
       <div><strong>Izu Office</strong><small>CHIBI WORKSPACE</small></div>
     </div>
-    <div class="top-counts" aria-label="Thống kê hàng đợi cục bộ">
-      <span><i data-state="queued"></i> Chờ gửi <b id="queued-count">0</b></span>
-      <span><i data-state="working"></i> Đang làm <b id="working-count">0</b></span>
-      <span><i data-state="blocked"></i> Bị chặn <b id="blocked-count">0</b></span>
-      <span><i data-state="done"></i> Hoàn tất <b id="done-count">0</b></span>
-    </div>
     <div class="local"><i></i> Cục bộ <b>DEMO</b></div>
   </header>
 
@@ -49,26 +43,12 @@
         <p id="scene-message" role="status">Đang nạp sàn văn phòng…</p>
         <div class="canvas-tip">Kéo để di chuyển · Cuộn để thu phóng</div>
       </div>
-      <form id="task-composer" class="task-composer" aria-label="Giao việc cục bộ">
-        <div class="composer-heading"><strong>✦ Giao việc</strong><span>HÀNG ĐỢI CỤC BỘ</span></div>
-        <div class="composer-inputs">
-          <label for="task-project">Phòng dự án<select id="task-project" required></select></label>
-          <label for="task-recipient">Người nhận<select id="task-recipient" required></select></label>
-          <label for="task-draft">Nội dung công việc<textarea id="task-draft" rows="1" maxlength="1000" placeholder="Mô tả việc cần làm…"></textarea></label>
-          <button id="task-save" class="primary" type="submit" disabled>Lưu task · Mở CLI</button>
-        </div>
-        <label id="deepseek-files-label" class="composer-help" for="deepseek-files" hidden>DeepSeek · chỉ đọc · tối đa 5 tệp tương đối, mỗi dòng một tệp
-          <textarea id="deepseek-files" rows="2" aria-label="Tệp đính kèm DeepSeek" placeholder="src/example.ts"></textarea>
-        </label>
-        <p class="composer-help">Claude: mở CLI để bạn tự gửi. Sol: xem phê duyệt trước khi chạy.</p>
-        <div class="composer-foot"><p id="task-feedback" role="status">Lưu cục bộ · 0 lượt gọi AI</p><button id="open-saved-task" class="text-button" type="button" hidden>Xem nhiệm vụ</button><span class="key-hint">Enter để lưu · Shift+Enter xuống dòng</span></div>
-      </form>
     </section>
 
     <aside class="rail dispatch" aria-label="Điều phối công việc">
       <div class="rail-heading">
-        <div class="eyebrow">BẢNG ĐIỀU PHỐI</div>
-        <h2>Nhật ký công việc</h2>
+        <div class="eyebrow">THEO DÕI</div>
+        <h2>Hoạt động</h2>
         <div class="panel-tabs" aria-label="Nội dung điều phối">
           <button id="tab-feed" type="button" aria-controls="feed-panel" aria-pressed="true">Nhật ký</button>
           <button id="tab-detail" type="button" aria-controls="detail-panel" aria-pressed="false">Chi tiết</button>
@@ -76,57 +56,25 @@
       </div>
       <div class="rail-scroll">
         <section id="feed-panel" aria-labelledby="tab-feed">
-          <p class="feed-help">Nhật ký cục bộ. DeepSeek chạy khi bấm Chạy DeepSeek. Bàn giao hoặc gắn phiên chưa xác nhận AI đã nhận việc.</p>
+          <p class="feed-help">Chỉ xem. Văn phòng không giao việc và không gọi AI. Dữ liệu hiện là mô phỏng.</p>
           <div id="feed" class="feed" aria-live="polite"></div>
         </section>
         <section id="detail-panel" aria-labelledby="tab-detail" hidden>
-          <section id="task-detail-card" class="detail-card" hidden>
-            <div class="eyebrow">NHIỆM VỤ CỤC BỘ</div>
-            <h3 id="saved-title"></h3>
-            <p id="saved-meta" class="muted"></p>
-            <span id="handoff-state" class="source-badge">Chưa gửi AI</span>
-            <p id="saved-body" class="task-body"></p>
-            <section id="deepseek-detail" hidden aria-label="Kết quả DeepSeek">
-              <p id="deepseek-result" class="task-body" role="status"></p>
-              <button id="deepseek-cancel" class="secondary" type="button" hidden>Hủy DeepSeek</button>
-            </section>
-            <button id="copy-contract" class="secondary" type="button">Sao chép task contract</button>
-            <div id="cli-actions" class="detail-meta" hidden>
-              <button id="open-cli" class="secondary" type="button">Mở trong CLI</button>
-              <button id="confirm-handoff" class="secondary" type="button">Xác nhận đã bàn giao</button>
-              <button id="check-cli" class="secondary" type="button">Kiểm tra phiên CLI</button>
-            </div>
-            <p id="cli-status" class="muted" role="status"></p>
-            <section id="runner-card" class="progress-form" hidden>
-              <h4>Codex Sol · Chạy nền</h4>
-              <label for="runner-timeout">Timeout (giây)</label>
-              <input id="runner-timeout" type="number" min="1" max="300" value="60">
-              <button id="runner-review" type="button" class="secondary">Xem phê duyệt</button>
-              <p id="runner-state" class="muted" role="status"></p>
-              <div id="runner-approval" hidden>
-                <p id="runner-target" class="task-body"></p>
-                <textarea id="runner-contract" class="contract-text" rows="8" readonly aria-label="Task contract cần phê duyệt"></textarea>
-                <div class="detail-meta">
-                  <button id="runner-approve" class="secondary" type="button">Phê duyệt &amp; Chạy</button>
-                  <button id="runner-reject" class="secondary" type="button">Từ chối</button>
-                </div>
+          <section id="runner-card" class="progress-form" hidden>
+            <h4>Codex Sol · Chạy nền</h4>
+            <label for="runner-timeout">Timeout (giây)</label>
+            <input id="runner-timeout" type="number" min="1" max="300" value="60">
+            <button id="runner-review" type="button" class="secondary">Xem phê duyệt</button>
+            <p id="runner-state" class="muted" role="status"></p>
+            <div id="runner-approval" hidden>
+              <p id="runner-target" class="task-body"></p>
+              <textarea id="runner-contract" class="contract-text" rows="8" readonly aria-label="Task contract cần phê duyệt"></textarea>
+              <div class="detail-meta">
+                <button id="runner-approve" class="secondary" type="button">Phê duyệt &amp; Chạy</button>
+                <button id="runner-reject" class="secondary" type="button">Từ chối</button>
               </div>
-              <button id="runner-stop" class="secondary" type="button" hidden>Dừng nhiệm vụ</button>
-            </section>
-            <p id="session-binding" class="muted" role="status"></p>
-            <div id="session-actions" class="detail-meta" hidden>
-              <select id="cli-sessions" aria-label="Phiên CLI đã quan sát"></select>
-              <button id="bind-session" class="secondary" type="button">Gắn phiên</button>
             </div>
-            <textarea id="contract-text" class="contract-text" aria-label="Task contract để sao chép thủ công" rows="6" readonly hidden></textarea>
-            <form id="progress-form" class="progress-form">
-              <label for="task-progress">Tiến độ ghi tay</label>
-              <select id="task-progress"></select>
-              <label for="task-result">Kết quả / ghi chú</label>
-              <textarea id="task-result" rows="3" maxlength="2000" placeholder="Nhập kết quả nếu có…"></textarea>
-              <button id="save-progress" class="secondary" type="submit">Lưu cập nhật</button>
-            </form>
-            <p id="detail-feedback" role="status" class="muted"></p>
+            <button id="runner-stop" class="secondary" type="button" hidden>Dừng nhiệm vụ</button>
           </section>
           <section id="agent-detail" class="detail-card" aria-labelledby="agent-name">
             <div class="agent-identity">
@@ -138,23 +86,10 @@
             <h4 id="task-title"></h4>
             <p id="task-detail" class="muted"></p>
             <div id="state-actions" class="state-actions" aria-label="Đổi trạng thái mô phỏng"></div>
-            <form id="worker-form" class="progress-form" hidden>
-              <label for="worker-project">Dự án phân công</label>
-              <select id="worker-project" required></select>
-              <label for="worker-task">Nhiệm vụ đọc và đối chiếu</label>
-              <textarea id="worker-task" rows="3" maxlength="2000" required></textarea>
-              <div class="detail-meta">
-                <button class="secondary" type="submit">Lưu phân công</button>
-                <button id="worker-clear" class="secondary" type="button">Bỏ phân công</button>
-              </div>
-              <p id="worker-policy" class="muted"></p>
-              <p id="worker-feedback" class="muted" role="status"></p>
-            </form>
-            <section id="legacy-notes" hidden><h4>Ghi chú Phase 3A</h4><ul></ul></section>
           </section>
         </section>
       </div>
-      <div class="rail-foot"><i data-state="idle"></i> CLI thủ công</div>
+      <div class="rail-foot"><i data-state="idle"></i> Chỉ xem</div>
     </aside>
   </main>
   <script type="module" src="/src/main.ts"></script>
