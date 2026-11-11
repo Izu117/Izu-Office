@@ -2,6 +2,7 @@ import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture, typ
 import { WalkerSprite, type WalkCharacter } from "./WalkerSprite";
 import { agents, type DemoState } from "../../../demo";
 import { SceneV2, type PixelPoint, type ScenePoint, type Seat } from "../../../scene-v2";
+import { FALLBACK_MAX_TEXTURE, prescaleSize, sharpFactor } from "../../../sharp-scale";
 
 interface Actor {
   walker: WalkerSprite;
@@ -52,7 +53,9 @@ export class BackdropScene {
     const response = await fetch(root + "scene/scene.json");
     if (!response.ok) throw new Error("Scene HTTP " + response.status);
     this.scene = new SceneV2(await response.json());
-    this.backdrop = await this.loadTexture(root + "scene/" + this.scene.data.image.file);
+    const image = this.scene.data.image;
+    const backdropUrl = root + "scene/" + image.file;
+    const painted = await this.loadTexture(backdropUrl);
     const walkResponse = await fetch(root + "scene/walk/walk.json");
     if (!walkResponse.ok) throw new Error("Walk HTTP " + walkResponse.status);
     const walk = await walkResponse.json() as { characters: Record<string, WalkCharacter> };
@@ -73,6 +76,9 @@ export class BackdropScene {
       background: 0x363d4f, antialias: false, autoDensity: true,
       resolution: Math.min(window.devicePixelRatio || 1, 2), preference: "webgl",
     });
+    this.backdrop = this.prescaleBackdrop(painted, image.w, image.h);
+    if (this.backdrop !== painted) painted.destroy(true);
+    this.textures.set(backdropUrl, this.backdrop);
     this.initialized = true;
     this.app.canvas.setAttribute("aria-label", "Văn phòng Izu Office · Scene v2");
     this.app.canvas.tabIndex = 0;
@@ -286,6 +292,26 @@ export class BackdropScene {
       if (actor.index === actor.path.length) actor.arrive?.();
     }
   };
+
+  /** Classic sharp-bilinear: nearest prescale once, GPU LINEAR filtering when drawn at logical size. */
+  private prescaleBackdrop(texture: Texture, width: number, height: number): Texture {
+    // Pixi 8 exposes no max texture size, so ask the WebGL context; non-WebGL falls back to 4096.
+    const gl = (this.app.renderer as unknown as { gl?: WebGLRenderingContext }).gl;
+    const maxTextureSize = gl ? Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) : FALLBACK_MAX_TEXTURE;
+    const factor = sharpFactor(window.devicePixelRatio || 1, maxTextureSize, width, height);
+    if (factor === 1) return texture;
+    const size = prescaleSize(width, height, factor);
+    const canvas = document.createElement("canvas");
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const context = canvas.getContext("2d");
+    if (!context) return texture;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(texture.source.resource as unknown as CanvasImageSource, 0, 0, size.width, size.height);
+    const prescaled = Texture.from({ resource: canvas, label: "scene-backdrop@" + factor + "x" });
+    prescaled.source.scaleMode = "linear";
+    return prescaled;
+  }
 
   private async loadTexture(url: string): Promise<Texture> {
     const cached = this.textures.get(url);
