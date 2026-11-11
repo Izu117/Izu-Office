@@ -266,3 +266,24 @@ test("watch middleware is loopback-only, GET-only and exact-host/origin", async 
   assert.equal((await call({ url: "/other" })).code, 404);
   assert.equal((await call({ url: "/" })).code, 200);
 });
+
+test("real-world command shapes: shell variables, compound commands, wrappers; heredoc bodies and look-alikes are not delegations", () => {
+  const at = 1_000_000;
+  const cases = [
+    ['OC="C:/Users/x/AppData/ai.opencode.desktop/resources/opencode-cli.exe"; cd "G:/p" && "$OC" run --standalone --agent build -m m "go"', "deepseek"],
+    ['cd "G:/p" && OC=/opt/opencode && "$OC" run -m x "go"', "deepseek"],
+    ['$oc = "C:\\tools\\opencode-cli.exe"; & $oc run --agent build "go"', "deepseek"],
+    ['cd G:/p && timeout 600 opencode run -m x "go"', "deepseek"],
+    ['cd /p && codex exec --sandbox read-only "go"', "sol"],
+    ['agy -p "draw"', "gemini"],
+    ['git status && codex exec "go" | tee out.log', "sol"],
+    ['cat > c.md <<\'EOF\'\nopencode run fake\nEOF\ngit status', undefined],
+    ['echo codex exec is a command', undefined],
+    ['grep -rn "opencode run" docs', undefined],
+    ['ls agyfile', undefined],
+  ];
+  const records = cases.flatMap(([command], index) => [assistant(command, { id: "t" + index, at: at + index })]);
+  const parsed = parseTranscriptTail(records.map(line).join(""), { fromStart: true });
+  const byId = new Map(parsed.delegations.map((d) => [d.id, d.target]));
+  cases.forEach(([command, target], index) => assert.equal(byId.get("t" + index), target, command));
+});

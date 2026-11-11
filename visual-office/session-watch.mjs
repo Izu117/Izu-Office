@@ -20,25 +20,29 @@ const timestampMs = (value) => {
   return Number.isNaN(ms) ? 0 : ms;
 };
 
-// Strip an optional leading `cd ... &&`/`;` prefix and env assignments so the
-// remaining text can be matched against a known delegation command.
-function stripShellPrefix(command) {
-  let cmd = String(command).trim();
-  for (let i = 0; i < 12; i++) {
-    const before = cmd;
-    cmd = cmd.replace(/^cd(?:\s+".*?"|\s+'.*?'|\s+[^&;\n]*)?\s*(?:&&|;)\s*/i, "");
-    cmd = cmd.replace(/^(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^&;\n]*)\s*(?:&&|;)\s*/, "");
-    if (cmd === before) break;
-  }
-  return cmd.trim();
-}
+// Delegation detection. The command is split into simple commands; a heredoc body is
+// data and is dropped. Shell/PowerShell variables assigned earlier in the same command
+// (`OC="...opencode-cli.exe"` then `"$OC" run`) are expanded for the command word only.
+const WRAPPERS = /^(?:(?:timeout|nohup|time|command|exec|start)\s+(?:\/\w+\s+)?(?:\d+[smh]?\s+)?)+/i;
+const DELEGATIONS = [
+  ["sol", /^"?(?:[^\s"']*[\\/])?codex(?:\.exe|\.cmd)?"?\s+exec(?:\s|$)/i],
+  ["deepseek", /^"?(?:[^\s"']*[\\/])?opencode(?:-cli)?(?:\.exe)?"?\s+run(?:\s|$)/i],
+  ["gemini", /^"?(?:[^\s"']*[\\/])?agy(?:\.exe|\.cmd)?"?(?:\s|$)/i],
+];
 
 function detectTarget(command) {
-  const cmd = stripShellPrefix(command);
-  if (/^codex\s+exec(?:\s|$)/.test(cmd)) return "sol";
-  if (/^opencode\s+run(?:\s|$)/.test(cmd)) return "deepseek";
-  if (/opencode-cli\.exe["']?\s+run(?:\s|$)/.test(cmd)) return "deepseek";
-  if (/^agy(?:\s|$)/.test(cmd)) return "gemini";
+  let text = String(command);
+  const heredoc = text.search(/<<-?\s*['"]?\w+/);
+  if (heredoc >= 0) text = text.slice(0, heredoc);
+  const vars = new Map();
+  for (const segment of text.split(/&&|\|\||[;|\r\n]/)) {
+    let cmd = segment.trim().replace(/^export\s+/i, "");
+    const assign = cmd.match(/^\$?([A-Za-z_]\w*)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S*))$/);
+    if (assign) { vars.set(assign[1], assign[2] ?? assign[3] ?? assign[4] ?? ""); continue; }
+    cmd = cmd.replace(/^(?:[A-Za-z_]\w*=\S+\s+)+/, "").replace(/^&\s*/, "").replace(WRAPPERS, "");
+    cmd = cmd.replace(/^"?\$\{?(\w+)\}?"?/, (whole, name) => (vars.has(name) ? '"' + vars.get(name) + '"' : whole));
+    for (const [target, pattern] of DELEGATIONS) if (pattern.test(cmd)) return target;
+  }
   return null;
 }
 
