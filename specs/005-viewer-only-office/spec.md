@@ -40,8 +40,8 @@ Any task assignment or chat (future spec 006: click an employee to chat through 
 - A7 (live, no paid call): with this very Claude Code session active in the Izu Office root, the viewer shows it, and shows Sol while a real `codex exec` runs.
 
 ## Open items (do not assume)
-- UNVERIFIED: the transcript record format for Bash tool calls and whether it is stable across Claude Code versions; confirm on a real file before planning.
-- UNVERIFIED: whether Claude Code writes the transcript quickly enough for a 3 s poll to look live.
+- VERIFIED 2026-11-11 on two real transcripts of this project (Claude Code 2.1.321, read-only, shapes only): a tool call is a line with `type:"assistant"`, top-level `timestamp`, `cwd`, `sessionId`, `version`, and `message.content[]` parts `{type:"tool_use", id, name:"Bash", input:{command, description, timeout?}}`. Its end is a line with `type:"user"`, `message.content[]` part `{type:"tool_result", tool_use_id, is_error}` and top-level `toolUseResult:{stdout, stderr, interrupted, ...}`. No exit code is recorded: outcome is `is_error` / `interrupted` only. Parser notes: (a) lines of `type:"api-request-blob"` repeat earlier `tool_use` parts and must be skipped (match on `type` exactly); (b) shell commands can also come through the `PowerShell` tool, same `input.command`; (c) lines can be very large (67 lines in a 256 KiB tail), so the first partial line must be dropped and a tail may hold few records. Still UNVERIFIED: stability across Claude Code versions (one version seen).
+- VERIFIED 2026-11-11 (one observation): the transcript mtime equalled the wall clock in the same second as a running tool call, so a 3 s poll is plausible, but this is one observation and not proof; re-check in step 3.
 - Whether to show Claude sessions whose project root is not one of the three rooms (default: ignore).
 - Whether the runner (spec 001) panel stays visible (default: untouched).
 - A fourth project: needs an allowlisted root, a room and layout space; separate change.
