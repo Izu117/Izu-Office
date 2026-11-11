@@ -1,5 +1,6 @@
 import "./style.css";
 import { agents, deepSeekPool, rooms, stateNames, type DemoState } from "./demo";
+import { desiredStates, feedRows, isWatchPayload, type Desired, type WatchPayload } from "./presence";
 import { setupRunner } from "./runner-ui";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
 import { BackdropScene } from "./vendor/office-ai/renderer/BackdropScene";
@@ -10,6 +11,8 @@ const tabs = element("room-tabs");
 const actions = element("state-actions");
 const statuses = new Map<string, DemoState>(agents.map((agent) => [agent.id, agent.state]));
 let selectedAgent: string = "claude";
+let live = false;
+let lastDesired: Desired = {};
 
 const projectRoom = (id: string) => rooms.find((room) => room.id === id);
 const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Điều phối" : "Dự án cũ · ngoài phạm vi");
@@ -60,7 +63,7 @@ function updateState(id: string, state: DemoState): void {
   }
   if (id !== selectedAgent) return;
   const badge = element("agent-status");
-  badge.textContent = disconnected ? "Chưa kết nối" : stateNames[state] + " · Mô phỏng";
+  badge.textContent = disconnected ? "Chưa kết nối" : stateNames[state] + (live ? " · Trực tiếp" : " · Mô phỏng");
   badge.dataset.state = disconnected ? "blocked" : state;
   for (const button of actions.querySelectorAll("button")) {
     button.setAttribute("aria-pressed", String(button.dataset.state === state));
@@ -92,6 +95,83 @@ function showRoster(): void {
       updateState(agent.id, agent.state);
     }
   }
+}
+
+const targetNames = { sol: "Codex Sol", deepseek: "DeepSeek", gemini: "Gemini" } as const;
+const outcomeNames = { running: "Đang chạy", ended: "Đã kết thúc", failed: "Lỗi hoặc bị ngắt" } as const;
+const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" });
+
+function showLiveFeed(payload: WatchPayload): void {
+  const feed = element("feed");
+  feed.replaceChildren();
+  const title = document.createElement("h3");
+  title.className = "feed-heading";
+  title.textContent = "Ủy quyền gần đây";
+  feed.appendChild(title);
+  const rows = feedRows(payload);
+  if (!rows.length) {
+    const empty = document.createElement("p");
+    empty.className = "feed-empty";
+    empty.textContent = "Chưa thấy phiên Claude Code nào ủy quyền trong ba phòng.";
+    feed.appendChild(empty);
+    return;
+  }
+  for (const row of rows) {
+    const entry = document.createElement("div");
+    entry.className = "feed-entry";
+    entry.dataset.outcome = row.outcome;
+    const copy = document.createElement("div");
+    copy.className = "feed-copy";
+    const identity = document.createElement("p");
+    identity.className = "feed-identity";
+    identity.textContent = "Claude · " + roomName(row.project) + " → " + targetNames[row.target];
+    const label = document.createElement("strong");
+    label.textContent = outcomeNames[row.outcome];
+    const description = document.createElement("p");
+    description.textContent = row.label;
+    const time = document.createElement("small");
+    const date = new Date(row.at ?? "");
+    time.textContent = Number.isNaN(date.getTime()) ? "Giờ chưa rõ" : clock.format(date);
+    copy.append(identity, label, description, time);
+    entry.appendChild(copy);
+    feed.appendChild(entry);
+  }
+}
+
+function applyWatch(payload: WatchPayload): void {
+  const workerIds = agents.filter((agent) => agent.room === "pool").map((agent) => agent.id);
+  const desired = desiredStates(payload, rooms, workerIds);
+  if (!live) {
+    live = true;
+    document.querySelector(".local b")!.textContent = "TRỰC TIẾP";
+  }
+  for (const [id, state] of Object.entries(desired)) {
+    if (lastDesired[id] === state) continue;
+    lastDesired[id] = state;
+    scene.setDemoState(id, state);
+  }
+  showLiveFeed(payload);
+  updateState(selectedAgent, statuses.get(selectedAgent) ?? "idle");
+}
+
+// Read-only poll of the local watch endpoint. Any failure keeps the last view (or the demo before the first success).
+function startWatch(): void {
+  let busy = false;
+  const poll = async () => {
+    if (busy || document.hidden) return;
+    busy = true;
+    try {
+      const response = await fetch("/__izu/watch", { cache: "no-store" });
+      const data: unknown = await response.json();
+      if (response.ok && isWatchPayload(data)) applyWatch(data);
+    } catch {
+      // Endpoint unavailable (not on the local dev server): the demo view stays.
+    } finally {
+      busy = false;
+    }
+  };
+  void poll();
+  setInterval(() => void poll(), 3000);
 }
 
 function showFeed(): void {
@@ -154,6 +234,7 @@ async function start(): Promise<void> {
   selectAgent("claude", false);
   await scene.init(element("office-canvas"));
   scene.selectAgent(selectedAgent);
+  startWatch();
   const motion = element<HTMLButtonElement>("reduce-motion");
   const setMotion = (reduced: boolean) => {
     motion.setAttribute("aria-pressed", String(reduced));

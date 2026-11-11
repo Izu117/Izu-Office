@@ -7,7 +7,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'runs/phase3a-lab/app'
 $items = 'package.json', 'package-lock.json', 'index.html', 'src', 'public', 'tests',
     'vite.config.mjs', 'cli-bridge.mjs', 'Test-ClaudeProcess.ps1',
-    'runner-host.py', 'background-runner.mjs'
+    'runner-host.py', 'background-runner.mjs', 'session-watch.mjs'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 # Files retired by spec 005 step 1. Remove them from an older staged copy so stale modules and tests cannot run.
 $retired = 'deepseek-bridge.mjs', 'Open-ProjectCli.ps1', 'src/task-queue.ts', 'src/worker-pool.ts',

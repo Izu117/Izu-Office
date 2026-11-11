@@ -9,6 +9,7 @@ const projects = new Map([
   ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
   ["auto", "G:\\AI-Workstation\\Projects\\COTK-Auto-Bot"],
 ]);
+export const projectRoots = projects;
 const samePath = (left, right) => typeof left === "string" &&
   normalize(left).toLowerCase() === normalize(right).toLowerCase();
 const processProbe = fileURLToPath(new URL("./Test-ClaudeProcess.ps1", import.meta.url));

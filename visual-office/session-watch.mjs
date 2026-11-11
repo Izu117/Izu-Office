@@ -1,0 +1,247 @@
+// Read-only watch module for spec 005: derive, per project room, whether a Claude
+// Code session is active and which delegations (Sol/DeepSeek/Gemini) it is running.
+// Data comes only from local transcript tails; nothing is written and no command,
+// prompt body, file content or stdout/stderr is ever returned.
+import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { projectRoots } from "./cli-bridge.mjs";
+
+const DEFAULT_READ_BYTES = 256 * 1024;
+const DEFAULT_ACTIVE_MS = 120000;
+const MAX_DELEGATIONS = 20;
+const MAX_SESSIONS = 5;
+const MAX_LABEL = 80;
+const GENERIC_LABEL = "đang xử lý";
+
+const timestampMs = (value) => {
+  if (typeof value !== "string") return 0;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? 0 : ms;
+};
+
+// Delegation detection. The command is split into simple commands; a heredoc body is
+// data and is dropped. Shell/PowerShell variables assigned earlier in the same command
+// (`OC="...opencode-cli.exe"` then `"$OC" run`) are expanded for the command word only.
+const WRAPPERS = /^(?:(?:timeout|nohup|time|command|exec|start)\s+(?:\/\w+\s+)?(?:\d+[smh]?\s+)?)+/i;
+const DELEGATIONS = [
+  ["sol", /^"?(?:[^\s"']*[\\/])?codex(?:\.exe|\.cmd)?"?\s+exec(?:\s|$)/i],
+  ["deepseek", /^"?(?:[^\s"']*[\\/])?opencode(?:-cli)?(?:\.exe)?"?\s+run(?:\s|$)/i],
+  ["gemini", /^"?(?:[^\s"']*[\\/])?agy(?:\.exe|\.cmd)?"?(?:\s|$)/i],
+];
+
+function detectTarget(command) {
+  let text = String(command);
+  const heredoc = text.search(/<<-?\s*['"]?\w+/);
+  if (heredoc >= 0) text = text.slice(0, heredoc);
+  const vars = new Map();
+  for (const segment of text.split(/&&|\|\||[;|\r\n]/)) {
+    let cmd = segment.trim().replace(/^export\s+/i, "");
+    const assign = cmd.match(/^\$?([A-Za-z_]\w*)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S*))$/);
+    if (assign) { vars.set(assign[1], assign[2] ?? assign[3] ?? assign[4] ?? ""); continue; }
+    cmd = cmd.replace(/^(?:[A-Za-z_]\w*=\S+\s+)+/, "").replace(/^&\s*/, "").replace(WRAPPERS, "");
+    cmd = cmd.replace(/^"?\$\{?(\w+)\}?"?/, (whole, name) => (vars.has(name) ? '"' + vars.get(name) + '"' : whole));
+    for (const [target, pattern] of DELEGATIONS) if (pattern.test(cmd)) return target;
+  }
+  return null;
+}
+
+// Replace obvious secrets in a label; never leaves the module.
+function redactSecrets(text) {
+  return String(text)
+    .replace(/\bsk-[A-Za-z0-9_-]{4,}/g, "[đã ẩn]")
+    .replace(/\bghp_[A-Za-z0-9]{4,}/g, "[đã ẩn]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/g, "[đã ẩn]")
+    .replace(/\b(?:password|passwd|token|secret|api[_-]?key)\s*[:=]\s*\S+/gi, "[đã ẩn]")
+    .replace(/\b[0-9a-f]{32,}\b/gi, "[đã ẩn]")
+    .replace(/\b[A-Za-z0-9+/_-]{40,}={0,2}\b/g, "[đã ẩn]");
+}
+
+function capLabel(label) {
+  return label.length > MAX_LABEL ? label.slice(0, MAX_LABEL - 1) + "…" : label;
+}
+
+// Label = the first TASK: line of the command, else a generic string. The command
+// may carry a real newline or an escaped literal "\n".
+function delegationLabel(command) {
+  const raw = String(command);
+  let match = raw.match(/^\s*TASK:\s*(.+)$/m);
+  if (!match) match = raw.replace(/\\n/g, "\n").match(/^\s*TASK:\s*(.+)$/m);
+  const label = match ? match[1].trim() : GENERIC_LABEL;
+  return capLabel(redactSecrets(label));
+}
+
+// Pure parser over the last 256 KiB of a transcript .jsonl. Only top-level
+// `type` "assistant" (tool_use starts) and "user" (tool_result ends) matter.
+export function parseTranscriptTail(text, { fromStart = false } = {}) {
+  const lines = String(text).split("\n");
+  const delegations = new Map();
+  let lastTimestamp = null;
+  let lastTimestampMs = -1;
+
+  for (let i = fromStart ? 0 : 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line || !line.trim()) continue;
+    let record;
+    try { record = JSON.parse(line); } catch { continue; }
+    if (!record || typeof record !== "object") continue;
+    const type = record.type;
+    if (type !== "assistant" && type !== "user") continue;
+
+    if (typeof record.timestamp === "string") {
+      const ms = timestampMs(record.timestamp);
+      if (ms > lastTimestampMs) {
+        lastTimestampMs = ms;
+        lastTimestamp = record.timestamp;
+      }
+    }
+
+    const parts = Array.isArray(record.message?.content) ? record.message.content : [];
+    if (type === "assistant") {
+      for (const part of parts) {
+        if (!part || part.type !== "tool_use") continue;
+        if (part.name !== "Bash" && part.name !== "PowerShell") continue;
+        if (typeof part.input?.command !== "string") continue;
+        const target = detectTarget(part.input.command);
+        if (!target || typeof part.id !== "string") continue;
+        delegations.set(part.id, {
+          id: part.id,
+          target,
+          label: delegationLabel(part.input.command),
+          state: "running",
+          startedAt: typeof record.timestamp === "string" ? record.timestamp : null,
+        });
+      }
+    } else {
+      const interrupted = Boolean(record.toolUseResult?.interrupted);
+      for (const part of parts) {
+        if (!part || part.type !== "tool_result") continue;
+        const running = delegations.get(part.tool_use_id);
+        if (!running || running.state !== "running") continue;
+        running.state = "ended";
+        running.ok = !(part.is_error || interrupted);
+        running.endedAt = typeof record.timestamp === "string" ? record.timestamp : null;
+      }
+    }
+  }
+
+  return {
+    delegations: [...delegations.values()]
+      .sort((a, b) => timestampMs(b.startedAt) - timestampMs(a.startedAt))
+      .slice(0, MAX_DELEGATIONS),
+    lastTimestamp,
+  };
+}
+
+function transcriptDirectory(claudeHome, root) {
+  return join(claudeHome, "projects", String(root).replace(/[^a-z0-9_-]/gi, "-"));
+}
+
+// Read only the last `readBytes` of a file via the low-level fs API; never the whole file.
+function readTail(file, readBytes) {
+  const fd = openSync(file, "r");
+  try {
+    const size = fstatSync(fd).size;
+    const fromStart = size <= readBytes;
+    const offset = fromStart ? 0 : size - readBytes;
+    const length = fromStart ? size : readBytes;
+    const buffer = Buffer.alloc(length);
+    const count = readSync(fd, buffer, 0, length, offset);
+    return { text: buffer.toString("utf8", 0, count), fromStart };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function watchProject(root, claudeHome, { now, activeMs, readBytes }) {
+  const directory = transcriptDirectory(claudeHome, root);
+  const project = { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [] };
+
+  let files = [];
+  try {
+    files = readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
+      .flatMap((entry) => {
+        const file = join(directory, entry.name);
+        try { return [{ file, mtime: statSync(file).mtimeMs }]; } catch { return []; }
+      })
+      .sort((a, b) => b.mtime - a.mtime)
+      .slice(0, MAX_SESSIONS);
+  } catch {
+    // Missing or unreadable transcript directory: inactive, empty delegations.
+  }
+
+  project.claude.sessions = files.length;
+  if (files.length) {
+    const newest = files[0].mtime;
+    project.claude.lastActivity = new Date(newest).toISOString();
+    project.claude.active = now - newest <= activeMs;
+  }
+
+  const collected = [];
+  for (const { file, mtime } of files) {
+    const sessionActive = now - mtime <= activeMs;
+    let parsed;
+    try {
+      const { text, fromStart } = readTail(file, readBytes);
+      parsed = parseTranscriptTail(text, { fromStart }).delegations;
+    } catch {
+      continue; // Unreadable, huge or malformed file never throws.
+    }
+    for (const delegation of parsed) {
+      if (!sessionActive && delegation.state === "running") {
+        // A dangling tool_use whose session stopped updating is not "running" anymore.
+        const ended = { ...delegation, state: "ended" };
+        delete ended.ok;
+        collected.push(ended);
+      } else if (sessionActive) {
+        collected.push(delegation);
+      }
+    }
+  }
+
+  project.delegations = collected
+    .sort((a, b) => timestampMs(b.startedAt) - timestampMs(a.startedAt))
+    .slice(0, MAX_DELEGATIONS);
+  return project;
+}
+
+export function watchProjects({
+  roots = projectRoots,
+  claudeHome = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
+  now = Date.now(),
+  activeMs = DEFAULT_ACTIVE_MS,
+  readBytes = DEFAULT_READ_BYTES,
+} = {}) {
+  const projects = {};
+  for (const [id, root] of roots) {
+    projects[id] = watchProject(root, claudeHome, { now, activeMs, readBytes });
+  }
+  return { projects, observedAt: new Date(now).toISOString() };
+}
+
+export function sessionWatch(options = {}) {
+  return {
+    name: "izu-session-watch",
+    configureServer(server) {
+      server.middlewares.use("/__izu/watch", (req, res) => {
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+          res.end(JSON.stringify(payload));
+        };
+        const origin = req.headers.origin;
+        if (req.socket.remoteAddress !== "127.0.0.1" ||
+            req.headers.host !== "127.0.0.1:4173" ||
+            (origin !== undefined && origin !== "http://127.0.0.1:4173") ||
+            req.method !== "GET") {
+          return reply(403, { error: "Chỉ cho phép ứng dụng localhost." });
+        }
+        const path = (req.url || "").split("?")[0];
+        if (path !== "/" && path !== "") {
+          return reply(404, { error: "Không tìm thấy." });
+        }
+        return reply(200, watchProjects(options));
+      });
+    },
+  };
+}
