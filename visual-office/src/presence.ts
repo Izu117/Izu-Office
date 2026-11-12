@@ -28,6 +28,11 @@ export function desiredStates(payload: WatchPayload, rooms: readonly { id: strin
   return desired;
 }
 
+/** One Claude per project room, shown only while a Claude Code session for that project is active. */
+export function claudePresence(payload: WatchPayload, rooms: readonly { id: string }[]): Record<string, boolean> {
+  return Object.fromEntries(rooms.map((room) => ["claude-" + room.id, payload.projects[room.id]?.claude.active === true]));
+}
+
 const time = (value: string | null) => (value && Number.isFinite(Date.parse(value)) ? Date.parse(value) : 0);
 
 /** Recent delegations across all projects, newest first. Never carries more than the 80-char label. */

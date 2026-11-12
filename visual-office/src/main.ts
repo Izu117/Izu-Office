@@ -1,6 +1,6 @@
 import "./style.css";
 import { agents, deepSeekPool, rooms, stateNames, type DemoState } from "./demo";
-import { desiredStates, feedRows, isWatchPayload, type Desired, type WatchPayload } from "./presence";
+import { claudePresence, desiredStates, feedRows, isWatchPayload, type Desired, type WatchPayload } from "./presence";
 import { setupRunner } from "./runner-ui";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
 import { BackdropScene } from "./vendor/office-ai/renderer/BackdropScene";
@@ -149,6 +149,9 @@ function applyWatch(payload: WatchPayload): void {
     if (lastDesired[id] === state) continue;
     lastDesired[id] = state;
     scene.setDemoState(id, state);
+  }
+  if ("setPresence" in scene) {
+    for (const [id, present] of Object.entries(claudePresence(payload, rooms))) scene.setPresence(id, present);
   }
   showLiveFeed(payload);
   updateState(selectedAgent, statuses.get(selectedAgent) ?? "idle");

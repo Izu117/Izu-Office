@@ -17,7 +17,12 @@ interface Actor {
   path: PixelPoint[];
   index: number;
   elapsed: number;
+  /** Per-project Claude: not selectable, shown only while presence is true. */
+  projectClaude?: boolean;
+  absent?: boolean;
 }
+
+const PROJECT_CLAUDE_PREFIX = "claude-";
 
 /** Painted office; the legacy isometric scene remains a separate renderer. */
 export class BackdropScene {
@@ -108,7 +113,9 @@ export class BackdropScene {
       patch.eventMode = "none";
       this.actorsLayer.addChild(patch);
     }
-    for (const agent of agents) {
+    const projectClaudes = this.scene.data.seats.filter((seat) => seat.agent?.startsWith(PROJECT_CLAUDE_PREFIX))
+      .map((seat) => ({ id: seat.agent!, short: "Claude", projectClaude: true }));
+    for (const agent of [...agents.map((entry) => ({ id: entry.id, short: entry.short, projectClaude: false })), ...projectClaudes]) {
       const seat = this.scene.seatForAgent(agent.id);
       if (!seat) continue; // Pool members without painted seats are omitted.
       const character = walk.characters[this.scene.data.cast[agent.id]];
@@ -125,9 +132,9 @@ export class BackdropScene {
       label.eventMode = "none";
       this.labelsLayer.addChild(label);
       const actor: Actor = { walker, overlay, label, seat, point: seat, hovered: false,
-        path: [], index: 0, elapsed: 0 };
+        path: [], index: 0, elapsed: 0, projectClaude: agent.projectClaude, absent: agent.projectClaude };
       this.actors.set(agent.id, actor);
-      for (const sprite of [walker, overlay]) {
+      for (const sprite of agent.projectClaude ? [] : [walker, overlay]) {
         sprite.eventMode = "static";
         sprite.cursor = "pointer";
         sprite.on("pointertap", () => this.onSelect(agent.id));
@@ -232,6 +239,14 @@ export class BackdropScene {
     this.onState(id, "walking");
   }
 
+  /** Show or hide a per-project Claude (id `claude-<room>`); other ids are ignored. */
+  setPresence(id: string, present: boolean): void {
+    const actor = this.actors.get(id);
+    if (!actor?.projectClaude || actor.absent === !present) return;
+    actor.absent = !present;
+    this.showPoint(actor);
+  }
+
   setReducedMotion(reduced: boolean): void {
     this.reduced = reduced;
     for (const actor of this.actors.values()) {
@@ -240,7 +255,7 @@ export class BackdropScene {
   }
 
   private updateLabel(id: string, actor: Actor): void {
-    actor.label.visible = id === this.selectedId || actor.hovered;
+    actor.label.visible = !actor.absent && (id === this.selectedId || actor.hovered);
     actor.label.position.set(actor.walker.x, actor.walker.y + 4);
   }
 
@@ -254,6 +269,7 @@ export class BackdropScene {
     actor.walker.stand();
     actor.walker.visible = !overlay;
     actor.overlay.visible = !!overlay;
+    if (actor.absent) { actor.walker.visible = false; actor.overlay.visible = false; }
     if (overlay) {
       actor.overlay.texture = this.textures.get(import.meta.env.BASE_URL + "static/scene/" + overlay.file)!;
       actor.overlay.position.set(overlay.x, overlay.y);
