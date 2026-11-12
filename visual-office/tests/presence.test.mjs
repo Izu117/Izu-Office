@@ -65,3 +65,14 @@ test("main.ts polls the watch endpoint with GET only and keeps the demo as fallb
   assert.doesNotMatch(main, /method:\s*"(POST|PUT|DELETE)"/);
   assert.match(main, /isWatchPayload/);
 });
+
+test("the Izu Office root (hub room) makes Claude work but never wakes a project Sol or Gemini", () => {
+  const payload = empty();
+  payload.projects.izu = { claude: { active: true }, delegations: [item(), item({ id: "g", target: "gemini" }), item({ id: "d", target: "deepseek" })] };
+  assert.equal(isWatchPayload(payload), true);
+  const desired = desiredStates(payload, rooms, workers);
+  assert.equal(desired.claude, "working");
+  assert.deepEqual(["sol-lab", "sol-web", "sol-game", "gemini"].map((id) => desired[id]), ["idle", "idle", "idle", "idle"]);
+  assert.equal(desired["deepseek-01"], "working");
+  assert.equal(feedRows(payload)[0].project, "izu");
+});

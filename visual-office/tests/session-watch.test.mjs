@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import { projectRoots } from "../cli-bridge.mjs";
-import { parseTranscriptTail, sessionWatch, watchProjects } from "../session-watch.mjs";
+import { parseTranscriptTail, sessionWatch, watchProjects, watchRoots } from "../session-watch.mjs";
 
 // Synthetic fixtures only; every test injects its own claudeHome under os.tmpdir().
 const iso = (ms) => new Date(ms).toISOString();
@@ -286,4 +286,13 @@ test("real-world command shapes: shell variables, compound commands, wrappers; h
   const parsed = parseTranscriptTail(records.map(line).join(""), { fromStart: true });
   const byId = new Map(parsed.delegations.map((d) => [d.id, d.target]));
   cases.forEach(([command, target], index) => assert.equal(byId.get("t" + index), target, command));
+});
+
+test("Izu Office is watched (hub room) but the runner allowlist stays three roots; its transcript dir matches the real folder name", () => {
+  assert.deepEqual([...watchRoots.keys()], ["lora", "hoc", "auto", "izu"]);
+  assert.equal(watchRoots.get("izu"), "G:\\AI-Workstation\\Izu Office");
+  assert.deepEqual([...projectRoots.keys()], ["lora", "hoc", "auto"]);
+  assert.equal(watchRoots.get("izu").replace(/[^a-z0-9_-]/gi, "-"), "G--AI-Workstation-Izu-Office");
+  const observed = watchProjects({ claudeHome: mkdtempSync(join(tmpdir(), "izu-watch-izu-")) });
+  assert.deepEqual(Object.keys(observed.projects), ["lora", "hoc", "auto", "izu"]);
 });

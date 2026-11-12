@@ -15,7 +15,7 @@ let live = false;
 let lastDesired: Desired = {};
 
 const projectRoom = (id: string) => rooms.find((room) => room.id === id);
-const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Điều phối" : "Dự án cũ · ngoài phạm vi");
+const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Điều phối" : id === "izu" ? "Izu Office" : "Dự án cũ · ngoài phạm vi");
 const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi bộ", working: "Làm việc", reviewing: "Review" };
 const Scene = new URLSearchParams(location.search).get("scene") === "v2" ? BackdropScene : OfficeScene;
 if (Scene === BackdropScene) document.body.classList.add("scene-v2");
@@ -112,7 +112,7 @@ function showLiveFeed(payload: WatchPayload): void {
   if (!rows.length) {
     const empty = document.createElement("p");
     empty.className = "feed-empty";
-    empty.textContent = "Chưa thấy phiên Claude Code nào ủy quyền trong ba phòng.";
+    empty.textContent = "Chưa thấy phiên Claude Code nào ủy quyền trong các phòng.";
     feed.appendChild(empty);
     return;
   }
