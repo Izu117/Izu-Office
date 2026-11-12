@@ -1,6 +1,6 @@
 import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture, type Ticker } from "pixi.js";
 import { WalkerSprite, type WalkCharacter } from "./WalkerSprite";
-import { agents, type DemoState } from "../../../demo";
+import { agents, rooms, type DemoState } from "../../../demo";
 import { SceneV2, type PixelPoint, type ScenePoint, type Seat } from "../../../scene-v2";
 import { FALLBACK_MAX_TEXTURE, prescaleSize, sharpFactor } from "../../../sharp-scale";
 
@@ -114,7 +114,7 @@ export class BackdropScene {
       this.actorsLayer.addChild(patch);
     }
     const projectClaudes = this.scene.data.seats.filter((seat) => seat.agent?.startsWith(PROJECT_CLAUDE_PREFIX))
-      .map((seat) => ({ id: seat.agent!, short: "Claude", projectClaude: true }));
+      .map((seat) => ({ id: seat.agent!, short: "Claude · " + (rooms.find((room) => room.id === seat.room)?.name ?? seat.room), projectClaude: true }));
     for (const agent of [...agents.map((entry) => ({ id: entry.id, short: entry.short, projectClaude: false })), ...projectClaudes]) {
       const seat = this.scene.seatForAgent(agent.id);
       if (!seat) continue; // Pool members without painted seats are omitted.
@@ -134,10 +134,10 @@ export class BackdropScene {
       const actor: Actor = { walker, overlay, label, seat, point: seat, hovered: false,
         path: [], index: 0, elapsed: 0, projectClaude: agent.projectClaude, absent: agent.projectClaude };
       this.actors.set(agent.id, actor);
-      for (const sprite of agent.projectClaude ? [] : [walker, overlay]) {
+      for (const sprite of [walker, overlay]) {
         sprite.eventMode = "static";
-        sprite.cursor = "pointer";
-        sprite.on("pointertap", () => this.onSelect(agent.id));
+        sprite.cursor = agent.projectClaude ? "default" : "pointer";
+        if (!agent.projectClaude) sprite.on("pointertap", () => this.onSelect(agent.id));
         sprite.on("pointerover", () => { actor.hovered = true; this.updateLabel(agent.id, actor); });
         sprite.on("pointerout", () => { actor.hovered = false; this.updateLabel(agent.id, actor); });
       }
