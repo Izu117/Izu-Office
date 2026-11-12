@@ -28,7 +28,7 @@ export function createWorkers(count: 1 | 2 | 4 | 8) {
     return {
       id: "deepseek-" + number, name: "DeepSeek-" + number, short: "DeepSeek-" + number,
       role: "Engineering Worker", room: "pool", tier: "junior", state: "idle", desk, rest,
-      task: "Chưa phân công", detail: "OpenCode Go chưa kết nối.",
+      task: "Chưa phân công", detail: "Nhận việc qua OpenCode khi Claude Code ủy quyền.",
       avatar: index % 2 === 0 ? "mint" : "sky",
     } as const;
   });

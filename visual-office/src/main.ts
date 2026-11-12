@@ -56,15 +56,14 @@ function selectAgent(id: string, showDetails = true): void {
 function updateState(id: string, state: DemoState): void {
   statuses.set(id, state);
   const row = Array.from(list.querySelectorAll("button")).find((button) => button.dataset.agent === id);
-  const disconnected = row?.dataset.pool === "true";
   if (row) {
-    row.dataset.state = disconnected ? "blocked" : state;
-    row.querySelector<HTMLElement>(".agent-state")!.textContent = disconnected ? "Chưa kết nối" : stateNames[state];
+    row.dataset.state = state;
+    row.querySelector<HTMLElement>(".agent-state")!.textContent = stateNames[state];
   }
   if (id !== selectedAgent) return;
   const badge = element("agent-status");
-  badge.textContent = disconnected ? "Chưa kết nối" : stateNames[state] + (live ? " · Trực tiếp" : " · Mô phỏng");
-  badge.dataset.state = disconnected ? "blocked" : state;
+  badge.textContent = stateNames[state] + (live ? " · Trực tiếp" : " · Mô phỏng");
+  badge.dataset.state = state;
   for (const button of actions.querySelectorAll("button")) {
     button.setAttribute("aria-pressed", String(button.dataset.state === state));
   }
@@ -73,7 +72,7 @@ function updateState(id: string, state: DemoState): void {
 function showRoster(): void {
   element("agent-count").textContent = String(agents.length).padStart(2, "0");
   for (const group of [{ id: "hub", name: "Điều phối", color: "#db9a39" }, ...rooms,
-    { id: "pool", name: "DeepSeek dùng chung · tối đa " + deepSeekPool.maxActive, color: "#45988e" }]) {
+    { id: "pool", name: "DeepSeek · tối đa " + deepSeekPool.maxActive, color: "#45988e" }]) {
     const title = document.createElement("h3");
     title.className = "team-group";
     title.style.setProperty("--zone", group.color);
@@ -144,6 +143,8 @@ function applyWatch(payload: WatchPayload): void {
   if (!live) {
     live = true;
     document.querySelector(".local b")!.textContent = "TRỰC TIẾP";
+    const foot = document.querySelector(".rail.team .rail-foot");
+    if (foot?.lastChild) foot.lastChild.textContent = " Trực tiếp từ phiên Claude Code";
   }
   for (const [id, state] of Object.entries(desired)) {
     if (lastDesired[id] === state) continue;
