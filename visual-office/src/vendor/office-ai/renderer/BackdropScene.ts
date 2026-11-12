@@ -1,4 +1,4 @@
-import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture, type Ticker } from "pixi.js";
+import { Application, Container, FillGradient, Graphics, Rectangle, Sprite, Text, Texture, type Ticker } from "pixi.js";
 import { WalkerSprite, type WalkCharacter } from "./WalkerSprite";
 import { agents, rooms, type DemoState } from "../../../demo";
 import { SceneV2, type PixelPoint, type ScenePoint, type Seat } from "../../../scene-v2";
@@ -23,6 +23,8 @@ interface Actor {
 }
 
 const PROJECT_CLAUDE_PREFIX = "claude-";
+const EDGE_COLOR = "#363d4f"; // matches the page background and the backdrop margin
+const EDGE_FADE_PX = 40;
 
 /** Painted office; the legacy isometric scene remains a separate renderer. */
 export class BackdropScene {
@@ -94,7 +96,7 @@ export class BackdropScene {
     backdrop.eventMode = "none";
     this.actorsLayer.sortableChildren = true;
     this.labelsLayer.eventMode = "none";
-    this.world.addChild(backdrop, this.actorsLayer, this.labelsLayer);
+    this.world.addChild(backdrop, ...this.edgeFades(image.w, image.h), this.actorsLayer, this.labelsLayer);
     this.app.stage.addChild(this.world);
     for (const occluder of this.scene.data.occluders) {
       const patch = new Sprite(this.backdrop);
@@ -308,6 +310,20 @@ export class BackdropScene {
       if (actor.index === actor.path.length) actor.arrive?.();
     }
   };
+
+  /** The painted room is cropped at the top and bottom of the source image (window tops, the front armchair).
+   *  Fade those two edges into the page colour so the crop reads as depth instead of a hard cut. */
+  private edgeFades(width: number, height: number): Graphics[] {
+    const band = EDGE_FADE_PX;
+    const make = (y: number, from: string, to: string) => {
+      const fade = new FillGradient({ type: "linear", start: { x: 0, y: 0 }, end: { x: 0, y: 1 }, textureSpace: "local",
+        colorStops: [{ offset: 0, color: EDGE_COLOR + from }, { offset: 1, color: EDGE_COLOR + to }] });
+      const graphics = new Graphics().rect(0, y, width, band).fill(fade);
+      graphics.eventMode = "none";
+      return graphics;
+    };
+    return [make(0, "ff", "00"), make(height - band, "00", "ff")];
+  }
 
   /** Classic sharp-bilinear: nearest prescale once, GPU LINEAR filtering when drawn at logical size. */
   private prescaleBackdrop(texture: Texture, width: number, height: number): Texture {
