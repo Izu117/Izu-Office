@@ -1,5 +1,6 @@
 import "./style.css";
 import { agents, deepSeekPool, rooms, stateNames, type DemoState } from "./demo";
+import { setupRailToggles } from "./rail-toggle";
 import { claudePresence, desiredStates, feedRows, isWatchPayload, type Desired, type WatchPayload } from "./presence";
 import { setupRunner } from "./runner-ui";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
@@ -19,6 +20,7 @@ const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Đi�
 const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi bộ", working: "Làm việc", reviewing: "Review" };
 const Scene = new URLSearchParams(location.search).get("scene") === "v2" ? BackdropScene : OfficeScene;
 if (Scene === BackdropScene) document.body.classList.add("scene-v2");
+if (Scene === BackdropScene) setupRailToggles();
 const scene = new Scene(selectAgent, updateState);
 
 function setPanel(panel: "feed" | "detail"): void {

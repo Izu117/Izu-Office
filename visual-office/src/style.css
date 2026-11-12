@@ -207,9 +207,16 @@ body.scene-v2 .viewport { background: #363d4f; }
 body.scene-v2 .viewport::before { display: none; }
 body.scene-v2 #office-canvas canvas { image-rendering: auto; }
 body.scene-v2 .canvas-tip, body.scene-v2 .scene-caption { display: none; }
-body.scene-v2 .rail { position: absolute; z-index: 4; top: 10px; bottom: 10px; width: clamp(200px,14.5vw,248px); background: #fdfefeeb; backdrop-filter: blur(8px); opacity: .28; transition: opacity .18s ease, transform .18s ease; }
-body.scene-v2 .rail.team { left: 10px; transform: translateX(calc(-100% + 34px)); }
-body.scene-v2 .rail.dispatch { right: 10px; width: clamp(290px,21vw,358px); transform: translateX(calc(100% - 34px)); }
-body.scene-v2 .rail:hover, body.scene-v2 .rail:focus-within { opacity: 1; transform: none; }
+body.scene-v2 .rail { position: absolute; z-index: 4; top: 10px; bottom: 10px; width: clamp(200px,14.5vw,248px); background: #fdfefef2; backdrop-filter: blur(8px); transition: transform .34s cubic-bezier(.22,.8,.3,1); will-change: transform; }
+body.scene-v2 .rail.team { left: 10px; transform: translateX(calc(-100% - 12px)); }
+body.scene-v2 .rail.dispatch { right: 10px; width: clamp(290px,21vw,358px); transform: translateX(calc(100% + 12px)); }
+body.scene-v2 .rail.open { transform: none; }
+body.scene-v2 .rail:not(.open) > :not(.rail-toggle) { visibility: hidden; transition: visibility 0s .34s; }
+body.scene-v2 .rail-toggle { position: absolute; top: 12px; width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 10px; background: #fdfefef2; box-shadow: 0 2px 8px #0003; font-size: 15px; line-height: 1; cursor: pointer; z-index: 1; }
+body.scene-v2 .rail.team .rail-toggle { right: -46px; }
+body.scene-v2 .rail.dispatch .rail-toggle { left: -46px; }
+body.scene-v2 .rail.open .rail-toggle { right: 8px; left: auto; top: 8px; box-shadow: none; background: transparent; border-color: transparent; }
+body.scene-v2 .rail-toggle:hover { background: #fff; border-color: #9fb0d0; }
+body.scene-v2 .rail-toggle:focus-visible { outline: 2px solid #5782c6; outline-offset: 2px; }
 body.scene-v2 .zoom { top: auto; bottom: 12px; right: 50%; transform: translateX(50%); }
-@media (prefers-reduced-motion: reduce) { body.scene-v2 .rail { transition: none; } }
+@media (prefers-reduced-motion: reduce) { body.scene-v2 .rail, body.scene-v2 .rail:not(.open) > :not(.rail-toggle) { transition: none; } }
