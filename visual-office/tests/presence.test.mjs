@@ -76,3 +76,11 @@ test("the Izu Office root (hub room) makes Claude work but never wakes a project
   assert.equal(desired["deepseek-01"], "working");
   assert.equal(feedRows(payload)[0].project, "izu");
 });
+
+test("per-project Claude is present only for the project with an active session", async () => {
+  const { claudePresence } = await import("../src/presence.ts");
+  const payload = empty();
+  payload.projects.hoc.claude.active = true;
+  payload.projects.izu = { claude: { active: true }, delegations: [] };
+  assert.deepEqual(claudePresence(payload, rooms), { "claude-lora": false, "claude-hoc": true, "claude-auto": false });
+});

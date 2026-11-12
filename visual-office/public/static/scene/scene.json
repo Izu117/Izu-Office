@@ -118,6 +118,33 @@
     "w": 55,
     "h": 99
    }
+  },
+  {
+   "id": "claude-lora",
+   "agent": "claude-lora",
+   "room": "lora",
+   "x": 372,
+   "y": 352,
+   "face": "se",
+   "via": "lora"
+  },
+  {
+   "id": "claude-hoc",
+   "agent": "claude-hoc",
+   "room": "hoc",
+   "x": 540,
+   "y": 478,
+   "face": "se",
+   "via": "w18"
+  },
+  {
+   "id": "claude-auto",
+   "agent": "claude-auto",
+   "room": "auto",
+   "x": 775,
+   "y": 372,
+   "face": "se",
+   "via": "mid"
   }
  ],
  "rest": [
@@ -619,6 +646,9 @@
   "sol-game": "sol_auto",
   "gemini": "antigravity_1",
   "deepseek-01": "deepseek_max1",
-  "deepseek-02": "deepseek_max2"
+  "deepseek-02": "deepseek_max2",
+  "claude-lora": "claude_lora",
+  "claude-hoc": "claude_hoc",
+  "claude-auto": "claude_auto"
  }
 }
