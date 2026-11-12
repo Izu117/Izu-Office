@@ -208,7 +208,17 @@
    "x": 470,
    "y": 615,
    "pose": "sit",
-   "via": "w20"
+   "via": "w20",
+   "overlay": {
+    "file": "actors/claude_stool.png",
+    "x": 436,
+    "y": 531,
+    "w": 66,
+    "h": 114
+   },
+   "agents": [
+    "claude"
+   ]
   },
   {
    "id": "arcade",

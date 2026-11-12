@@ -170,9 +170,10 @@ test("rest selection prioritizes allowed overlays, then unpainted standing spots
   assert.equal(scene.restSpotFor("gemini", new Set()).id, "sofa-1");
   assert.equal(scene.restSpotFor("sol-lab", new Set()).id, "sofa-2");
   assert.equal(scene.restSpotFor("sol-web", new Map([["sofa-2", "sol-lab"]])).id, "stool-1");
-  assert.equal(scene.restSpotFor("claude", new Set()).id, "arcade", "no painted sitting figure: stand, never on a stool");
+  assert.equal(scene.restSpotFor("claude", new Set()).id, "stool-2", "Claude has a painted seated figure on the stool");
+  assert.equal(scene.restSpotFor("claude-lora", new Set()).id, "arcade", "no painted sitting figure: stand, never on a stool");
   const occupied = new Set(raw.rest.filter((spot) => !spot.overlay).map((spot) => spot.id));
-  assert.equal(scene.restSpotFor("claude", occupied), undefined);
+  assert.equal(scene.restSpotFor("claude-lora", occupied), undefined);
   occupied.add("sofa-1");
   assert.equal(scene.restSpotFor("gemini", occupied), undefined);
 });
@@ -273,7 +274,7 @@ test("renderer reserves rest spots, queues commands, preserves pool semantics an
   assert.equal(pool.target, undefined);
   renderer.setDemoState("claude", "idle");
   renderer.setDemoState("sol-lab", "idle");
-  assert.equal(a.target.id, "arcade");
+  assert.equal(a.target.id, "stool-2");
   assert.equal(b.target.id, "sofa-2");
   assert.deepEqual(a.path, scene.route(a.seat, a.target));
   renderer.setDemoState("claude", "working");
@@ -318,20 +319,20 @@ test("scene ticker carries distance across segments at 70 px/s, updates depth/la
 
 test("unpainted rest arrivals stand in front frame 1 and keep occupancy until returning home", () => {
   const { renderer, makeActor } = rendererFixture();
-  const actor = makeActor("claude");
-  renderer.setDemoState("claude", "idle");
+  const actor = makeActor("claude-lora");
+  renderer.setDemoState("claude-lora", "idle");
   const rest = actor.target;
   actor.arrive();
   assert.equal(actor.point.id, "arcade");
   assert.equal(actor.overlay.visible, false);
   assert.equal(actor.walker.visible, true);
   assert.equal(actor.walker.texture, actor.walker.frontFrames[1]);
-  renderer.setDemoState("claude", "idle");
+  renderer.setDemoState("claude-lora", "idle");
   assert.equal(actor.target, undefined);
-  renderer.setDemoState("claude", "reviewing");
-  assert.equal(renderer.occupied.get(rest.id), "claude");
+  renderer.setDemoState("claude-lora", "reviewing");
+  assert.equal(renderer.occupied.get(rest.id), "claude-lora");
   assert.equal(actor.target, actor.seat);
   actor.arrive();
   assert.equal(renderer.occupied.has(rest.id), false);
-  assert.equal(actor.overlay.visible, true);
+  assert.equal(actor.overlay.visible, false); // project Claudes have no painted seated figure
 });
