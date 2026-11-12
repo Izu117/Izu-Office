@@ -162,7 +162,8 @@ export class SceneV2 {
   restSpots(): readonly RestSpot[] { return this.data.rest; }
   restSpotFor(agentId: string, occupied: ReadonlySet<string> | ReadonlyMap<string, string>): RestSpot | undefined {
     return this.data.rest.find((spot) => !occupied.has(spot.id) && spot.overlay && spot.agents?.includes(agentId))
-      ?? this.data.rest.find((spot) => !occupied.has(spot.id) && !spot.overlay);
+      // No painted sitting figure for this agent: only standing spots, never a stool or sofa seat.
+      ?? this.data.rest.find((spot) => !occupied.has(spot.id) && !spot.overlay && spot.pose === "stand");
   }
 
   fitCamera(viewW: number, viewH: number): { scale: number; x: number; y: number } {

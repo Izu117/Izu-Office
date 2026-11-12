@@ -166,11 +166,11 @@ test("walkFacing covers quadrants, axes and zero", () => {
   ]) assert.deepEqual(walkFacing(dx, dy), { strip, mirror });
 });
 
-test("rest selection prioritizes allowed overlays, then unpainted free spots", () => {
+test("rest selection prioritizes allowed overlays, then unpainted standing spots", () => {
   assert.equal(scene.restSpotFor("gemini", new Set()).id, "sofa-1");
   assert.equal(scene.restSpotFor("sol-lab", new Set()).id, "sofa-2");
   assert.equal(scene.restSpotFor("sol-web", new Map([["sofa-2", "sol-lab"]])).id, "stool-1");
-  assert.equal(scene.restSpotFor("claude", new Set()).id, "stool-2");
+  assert.equal(scene.restSpotFor("claude", new Set()).id, "arcade", "no painted sitting figure: stand, never on a stool");
   const occupied = new Set(raw.rest.filter((spot) => !spot.overlay).map((spot) => spot.id));
   assert.equal(scene.restSpotFor("claude", occupied), undefined);
   occupied.add("sofa-1");
@@ -273,7 +273,7 @@ test("renderer reserves rest spots, queues commands, preserves pool semantics an
   assert.equal(pool.target, undefined);
   renderer.setDemoState("claude", "idle");
   renderer.setDemoState("sol-lab", "idle");
-  assert.equal(a.target.id, "stool-2");
+  assert.equal(a.target.id, "arcade");
   assert.equal(b.target.id, "sofa-2");
   assert.deepEqual(a.path, scene.route(a.seat, a.target));
   renderer.setDemoState("claude", "working");
@@ -322,7 +322,7 @@ test("unpainted rest arrivals stand in front frame 1 and keep occupancy until re
   renderer.setDemoState("claude", "idle");
   const rest = actor.target;
   actor.arrive();
-  assert.equal(actor.point.id, "stool-2");
+  assert.equal(actor.point.id, "arcade");
   assert.equal(actor.overlay.visible, false);
   assert.equal(actor.walker.visible, true);
   assert.equal(actor.walker.texture, actor.walker.frontFrames[1]);
