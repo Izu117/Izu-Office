@@ -126,7 +126,7 @@ test("cast covers every assigned seat and resolves an existing walk character", 
 test("every walk PNG is exactly one row of four declared cells", () => {
   for (const character of Object.values(walk.characters)) {
     assert.equal(character.frames, 4);
-    assert.equal(character.scale, 0.5);
+    assert.ok(character.scale >= 0.35 && character.scale <= 0.5, "walker scale stays near the seated figures");
     for (const [file, cell] of [[character.front, character.cell], [character.back, character.backCell ?? character.cell]]) {
       if (file) assert.deepEqual(pngSize("walk/" + file), [4 * cell[0], cell[1]], file);
     }

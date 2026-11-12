@@ -9,7 +9,7 @@
     126,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     122,
     222
@@ -23,7 +23,7 @@
     126,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     122,
     222
@@ -37,7 +37,7 @@
     119,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     103,
     222
@@ -51,7 +51,7 @@
     119,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     103,
     222
@@ -65,7 +65,7 @@
     119,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     103,
     222
@@ -79,7 +79,7 @@
     119,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     103,
     222
@@ -93,7 +93,7 @@
     120,
     202
    ],
-   "scale": 0.5
+   "scale": 0.42
   },
   "deepseek_max2": {
    "front": "deepseek_max2_front.png",
@@ -103,7 +103,7 @@
     120,
     202
    ],
-   "scale": 0.5
+   "scale": 0.42
   },
   "deepseek_pro1": {
    "front": "deepseek_pro1_front.png",
@@ -113,7 +113,7 @@
     120,
     202
    ],
-   "scale": 0.5
+   "scale": 0.42
   },
   "deepseek_pro2": {
    "front": "deepseek_pro2_front.png",
@@ -123,7 +123,7 @@
     120,
     202
    ],
-   "scale": 0.5
+   "scale": 0.42
   },
   "luna_1": {
    "front": "luna_1_front.png",
@@ -133,7 +133,7 @@
     135,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     120,
     222
@@ -147,7 +147,7 @@
     135,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     120,
     222
@@ -161,7 +161,7 @@
     127,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     129,
     222
@@ -175,7 +175,7 @@
     127,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     129,
     222
@@ -189,7 +189,7 @@
     127,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     129,
     222
@@ -203,7 +203,7 @@
     127,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     129,
     222
@@ -217,7 +217,7 @@
     135,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     113,
     222
@@ -231,7 +231,7 @@
     135,
     222
    ],
-   "scale": 0.5,
+   "scale": 0.42,
    "backCell": [
     113,
     222
