@@ -13,6 +13,8 @@ export interface SceneData {
   nodes: Record<string, [number, number]>;
   edges: [string, string][];
   occluders: { polygon: [number, number][]; baseY: number }[];
+  /** Ground footprints of furniture; no graph edge may cross one (checked by tests). */
+  blockers?: { id: string; polygon: [number, number][] }[];
 }
 
 // Reused results keep facing changes allocation-free in the ticker.
@@ -108,6 +110,16 @@ export class SceneV2 {
         && occluder.polygon.length >= 3, "occluder");
       for (const point of occluder.polygon) {
         requireScene(Array.isArray(point) && point.length === 2 && inside(point[0], point[1]), "occluder polygon");
+      }
+    }
+    if (data.blockers !== undefined) {
+      requireScene(Array.isArray(data.blockers), "blockers");
+      for (const blocker of data.blockers) {
+        requireScene(blocker && typeof blocker.id === "string" && Array.isArray(blocker.polygon)
+          && blocker.polygon.length >= 3, "blocker");
+        for (const point of blocker.polygon) {
+          requireScene(Array.isArray(point) && point.length === 2 && inside(point[0], point[1]), "blocker " + blocker.id);
+        }
       }
     }
     this.data = data;

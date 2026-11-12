@@ -92,7 +92,8 @@ test("only the allowlisted edges cross occluders", () => {
 
 test("every seat-to-rest route starts/ends at the anchors and stays within the detour budget", () => {
   let longest = ["", 0];
-  for (const seat of raw.seats) for (const rest of raw.rest) {
+  // Per-project Claudes (claude-<room>) only appear and disappear; they never walk to a rest spot.
+  for (const seat of raw.seats.filter((item) => !item.agent?.startsWith("claude-"))) for (const rest of raw.rest) {
     const path = scene.route(seat, rest);
     const label = `${seat.id}->${rest.id}`;
     assert.ok(path.length >= 2, `${label} has no route`);
@@ -118,5 +119,24 @@ test("shortest paths are symmetric in total length for every node pair", () => {
     const forward = length(a, b), backward = length(b, a);
     assert.ok(Math.abs(forward - backward) < 1e-9,
       `${a}->${b} is ${forward} px but ${b}->${a} is ${backward} px`);
+  }
+});
+
+test("furniture blockers: no waypoint sits inside one and no graph edge crosses one", () => {
+  const blockers = raw.blockers ?? [];
+  assert.ok(blockers.length >= 10, "scene.json must carry furniture blockers");
+  for (const [name, [x, y]] of Object.entries(raw.nodes)) {
+    for (const blocker of blockers) {
+      assert.ok(!pointInPolygon(blocker.polygon, x, y), `node ${name} lies inside blocker ${blocker.id}`);
+    }
+  }
+  for (const [a, b] of raw.edges) {
+    const [x1, y1] = raw.nodes[a], [x2, y2] = raw.nodes[b];
+    for (const blocker of blockers) {
+      for (let step = 0; step <= 40; step++) {
+        const x = x1 + ((x2 - x1) * step) / 40, y = y1 + ((y2 - y1) * step) / 40;
+        assert.ok(!pointInPolygon(blocker.polygon, x, y), `edge ${pair(a, b)} crosses blocker ${blocker.id} near (${Math.round(x)}, ${Math.round(y)})`);
+      }
+    }
   }
 });
