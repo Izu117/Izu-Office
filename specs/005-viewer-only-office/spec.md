@@ -26,7 +26,7 @@ Any task assignment or chat (future spec 006: click an employee to chat through 
 - New: tail-read only the last 256 KiB of each recent transcript, poll every 3 s, parse only tool-use records whose command starts with a known delegation command, plus timestamps. Keep nothing else; never store or display prompt bodies, file contents, credentials or tokens. Ignore malformed or partial lines.
 
 ## Safety requirements
-- Endpoint(s) stay loopback-only with exact Host/Origin, GET only; session ids and paths validated as today; only the three allowlisted project roots are read.
+- Endpoint(s) stay loopback-only with exact Host/Origin, GET only; session ids and paths validated as today; only the four allowlisted watch roots are read (the three project roots plus Izu Office; the Codex runner allowlist in `cli-bridge.mjs` stays at three).
 - Redact obvious secrets in any label; cap label length (80 chars).
 - The app never writes to `~/.claude`, `~/.codex` or project repos.
 
@@ -44,7 +44,9 @@ Any task assignment or chat (future spec 006: click an employee to chat through 
 - VERIFIED 2026-11-11 (one observation): the transcript mtime equalled the wall clock in the same second as a running tool call, so a 3 s poll is plausible, but this is one observation and not proof; re-check in step 3.
 - Whether to show Claude sessions whose project root is not one of the three rooms (default: ignore).
 - Whether the runner (spec 001) panel stays visible (default: untouched).
-- A fourth project: needs an allowlisted root, a room and layout space; separate change.
+- DECIDED 2026-11-12 (OWNER, "ok thêm đi"): Izu Office is a fourth WATCH root (`session-watch.mjs` `watchRoots`, id `izu`), shown in the existing hub room (the coordinator's Claude). It is NOT added to `cli-bridge.mjs` `projects`, so the runner cannot target this repo. A `codex exec`/`agy` run from the Izu Office root has no Sol/Gemini seat to wake (the hub has none): it appears in the feed as project "Izu Office" only; `opencode run` still wakes a DeepSeek worker. VERIFIED live 2026-11-12: `/__izu/watch` reports `izu` active while this Claude Code session runs. UNVERIFIED: Sol working in the hub (no seat) and a real `codex exec` from the Izu Office root (paid call, needs OWNER OK).
+- Still open: one Claude character per project room (needs per-room seat spots and sprites; art step with OWNER review).
+- A further project beyond these four: needs an allowlisted root, a room and layout space; separate change.
 
 ## Plan outline (after approval)
 1. Remove assignment features and update docs (Sol, with tests asserting removal).

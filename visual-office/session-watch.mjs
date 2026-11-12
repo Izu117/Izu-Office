@@ -206,8 +206,12 @@ function watchProject(root, claudeHome, { now, activeMs, readBytes }) {
   return project;
 }
 
+// Watch-only roots: the three project rooms plus Izu Office itself (shown in the hub room).
+// Kept apart from cli-bridge's projectRoots so the Codex runner allowlist is never widened.
+export const watchRoots = new Map([...projectRoots, ["izu", "G:\\AI-Workstation\\Izu Office"]]);
+
 export function watchProjects({
-  roots = projectRoots,
+  roots = watchRoots,
   claudeHome = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
   now = Date.now(),
   activeMs = DEFAULT_ACTIVE_MS,
