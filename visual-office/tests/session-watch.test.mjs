@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import { projectRoots } from "../cli-bridge.mjs";
-import { parseTranscriptTail, sessionWatch, watchProjects, watchRoots } from "../session-watch.mjs";
+import { execFileSync } from "node:child_process";
+import { parseTranscriptTail, parseWorktreeList, pathIdentity, sessionWatch, watchProjects, watchRoots } from "../session-watch.mjs";
 
 // Synthetic fixtures only; every test injects its own claudeHome under os.tmpdir().
 const iso = (ms) => new Date(ms).toISOString();
@@ -295,4 +296,185 @@ test("Izu Office is watched (hub room) but the runner allowlist stays three root
   assert.equal(watchRoots.get("izu").replace(/[^a-z0-9_-]/gi, "-"), "G--AI-Workstation-Izu-Office");
   const observed = watchProjects({ claudeHome: mkdtempSync(join(tmpdir(), "izu-watch-izu-")) });
   assert.deepEqual(Object.keys(observed.projects), ["lora", "hoc", "auto", "izu"]);
+});
+
+// ---- Registered Git worktree support (synthetic fixtures; no real transcripts) ----
+const sidecar = (home, path, name, records, mtimeMs) => {
+  const dir = projectDir(home, path);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, name);
+  writeFileSync(file, records.map(line).join(""));
+  const t = new Date(mtimeMs);
+  utimesSync(file, t, t);
+  return file;
+};
+const touch = (at) => [assistant("echo hi", { id: "t", at })];
+const NOW = Date.parse("2026-11-13T03:00:00.000Z");
+const registered = (map) => (root) => map[root] ?? [];
+
+test("W1: root-only behaviour is unchanged when no worktree is registered", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
+  sidecar(home, "lora-project", "a.jsonl", touch(NOW), NOW - 5000);
+  const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: () => [] });
+  assert.equal(out.projects.lora.claude.active, true);
+  assert.equal(out.projects.hoc.claude.active, false);
+});
+
+test("W2/W3: a registered worktree counts for its owner only; unregistered lookalikes are excluded", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
+  sidecar(home, "wt/lora-feature", "a.jsonl", touch(NOW), NOW - 3000);
+  sidecar(home, "lora-project-lookalike", "b.jsonl", touch(NOW), NOW - 1000); // prefix lookalike, not registered
+  sidecar(home, "wt/hoc-other", "c.jsonl", touch(NOW), NOW - 1000); // registered for hoc only
+  const out = watchProjects({
+    roots: FIXTURE_ROOTS, claudeHome: home, now: NOW,
+    listWorktrees: registered({ "lora-project": ["wt/lora-feature"], "hoc-project": ["wt/hoc-other"] }),
+  });
+  assert.equal(out.projects.lora.claude.sessions, 1);
+  assert.equal(out.projects.lora.claude.active, true);
+  assert.equal(out.projects.hoc.claude.sessions, 1);
+  assert.equal(out.projects.auto.claude.active, false);
+  assert.equal(out.projects.auto.claude.sessions, 0);
+});
+
+test("W4: worktree activity expires after the 120 s window", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
+  sidecar(home, "wt/lora-feature", "a.jsonl", touch(NOW), NOW - 119000);
+  const opts = { roots: FIXTURE_ROOTS, claudeHome: home, listWorktrees: registered({ "lora-project": ["wt/lora-feature"] }) };
+  assert.equal(watchProjects({ ...opts, now: NOW }).projects.lora.claude.active, true);
+  assert.equal(watchProjects({ ...opts, now: NOW + 3000 }).projects.lora.claude.active, false);
+});
+
+test("W5: the five-transcript cap is applied across root and worktrees, newest first, no duplicates", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
+  for (let i = 0; i < 4; i++) sidecar(home, "lora-project", `r${i}.jsonl`, touch(NOW), NOW - 600000 - i * 1000);
+  for (let i = 0; i < 4; i++) sidecar(home, "wt/lora-feature", `w${i}.jsonl`, touch(NOW), NOW - 300000 - i * 1000);
+  sidecar(home, "wt/lora-feature", "fresh.jsonl", touch(NOW), NOW - 1000);
+  const out = watchProjects({
+    roots: FIXTURE_ROOTS, claudeHome: home, now: NOW,
+    // The root listed again and a duplicate worktree entry must not double count.
+    listWorktrees: registered({ "lora-project": ["lora-project", "wt/lora-feature", "wt/lora-feature"] }),
+  });
+  assert.equal(out.projects.lora.claude.sessions, 5);
+  assert.equal(out.projects.lora.claude.active, true);
+  assert.equal(out.projects.lora.claude.lastActivity, iso(NOW - 1000));
+});
+
+test("W6: discovery failure keeps root detection; missing or invalid worktree entries are ignored", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
+  sidecar(home, "lora-project", "a.jsonl", touch(NOW), NOW - 2000);
+  const throwing = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: () => { throw new Error("git gone"); } });
+  assert.equal(throwing.projects.lora.claude.active, true);
+  const junk = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: () => ["", null, 7, "wt/does-not-exist"] });
+  assert.equal(junk.projects.lora.claude.active, true);
+  assert.equal(junk.projects.lora.claude.sessions, 1);
+  const notArray = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: () => "oops" });
+  assert.equal(notArray.projects.lora.claude.active, true);
+});
+
+test("W7: parseWorktreeList parses NUL-delimited -z output: spaces, non-ASCII, newlines, prunable skipped", () => {
+  const out = [
+    "worktree G:/AI-Workstation/Izu Office", "HEAD abc", "branch refs/heads/main", "",
+    "worktree G:/AI-Workstation/Worktrees/Claude/Izu Office/wt-a", "HEAD def", "detached", "",
+    "worktree G:/Dự án/wt-é日本", "HEAD 456", "detached", "",
+    "worktree G:/odd/with\nnewline", "HEAD 789", "detached", "",
+    "worktree G:/gone/wt-b", "HEAD 123", "detached", "prunable gitdir file points to non-existent location", "",
+  ].join("\0");
+  assert.deepEqual(parseWorktreeList(out), [
+    "G:/AI-Workstation/Izu Office",
+    "G:/AI-Workstation/Worktrees/Claude/Izu Office/wt-a",
+    "G:/Dự án/wt-é日本",
+    "G:/odd/with\nnewline",
+  ]);
+  assert.deepEqual(parseWorktreeList(""), []);
+  // Windows path equivalence: backslash and forward-slash spellings map to one transcript folder.
+  assert.equal(projectDir("h", "G:/AI-Workstation/Izu Office/wt"), projectDir("h", "G:\\AI-Workstation\\Izu Office\\wt"));
+});
+
+test("W7b: a root and its forward-slash spelling from Git are one directory", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
+  const root = "G:\\Fixture Root\\Proj";
+  sidecar(home, root, "a.jsonl", touch(NOW), NOW - 2000);
+  const out = watchProjects({ roots: new Map([["lora", root]]), claudeHome: home, now: NOW, listWorktrees: () => ["G:/Fixture Root/Proj"] });
+  assert.equal(out.projects.lora.claude.sessions, 1);
+});
+
+test("W8: worktree delegations keep parsing and confidentiality rules", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
+  const secretCmd = 'codex exec "TASK: audit token=SECRETVALUE123"\n';
+  sidecar(home, "wt/lora-feature", "a.jsonl", [assistant(secretCmd, { id: "d1", at: NOW - 4000 })], NOW - 3000);
+  const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: registered({ "lora-project": ["wt/lora-feature"] }) });
+  const [d] = out.projects.lora.delegations;
+  assert.equal(d.target, "sol");
+  assert.equal(d.state, "running");
+  assert.doesNotMatch(JSON.stringify(out), /SECRETVALUE123|wt[\\/]lora-feature|codex exec/);
+});
+
+// Only genuinely missing prerequisites (no git, or git older than 2.36 which lacks
+// `worktree list -z`) skip W9, with the reason reported; any other failure fails the test.
+function gitPrerequisite() {
+  let version;
+  try {
+    version = execFileSync("git", ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return { skip: "git executable not available" };
+  }
+  const match = version.match(/(\d+)\.(\d+)/);
+  if (!match) return { skip: `unrecognised git version output (${version.trim().slice(0, 40)})` };
+  const [major, minor] = [Number(match[1]), Number(match[2])];
+  if (major < 2 || (major === 2 && minor < 36)) return { skip: `git ${major}.${minor} lacks 'worktree list -z' (needs 2.36+)` };
+  return { skip: null };
+}
+
+test("W9: real git -z discovery finds a registered worktree with spaces and non-ASCII (temp repo)", (t) => {
+  const prerequisite = gitPrerequisite();
+  if (prerequisite.skip) {
+    t.skip(prerequisite.skip);
+    return;
+  }
+  const base = mkdtempSync(join(tmpdir(), "izu wt git-"));
+  const repo = join(base, "main repo");
+  const wt = join(base, "linked wt é日本");
+  const git = (...args) => execFileSync("git", args, { cwd: base, stdio: ["ignore", "ignore", "pipe"] });
+  mkdirSync(repo);
+  // Setup failures are real failures: no catch here.
+  git("-C", repo, "init", "-q");
+  git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-q", "-m", "x");
+  git("-C", repo, "worktree", "add", "-q", "--detach", wt);
+  const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
+  sidecar(home, wt, "a.jsonl", touch(NOW), NOW - 2000);
+  const out = watchProjects({ roots: new Map([["lora", repo]]), claudeHome: home, now: NOW });
+  assert.equal(out.projects.lora.claude.sessions, 1);
+  assert.equal(out.projects.lora.claude.active, true);
+  const none = watchProjects({ roots: new Map([["hoc", join(base, "nowhere")]]), claudeHome: home, now: NOW });
+  assert.equal(none.projects.hoc.claude.active, false);
+});
+
+test("W10: case-only aliases are one identity on Windows and do not consume session slots", () => {
+  assert.equal(pathIdentity("C:\\Proj\\A", true), pathIdentity("c:\\proj\\a", true));
+  assert.notEqual(pathIdentity("C:\\Proj\\A", false), pathIdentity("c:\\proj\\a", false));
+  const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
+  for (let i = 0; i < 3; i++) sidecar(home, "lora-project", `r${i}.jsonl`, touch(NOW), NOW - 1000 - i * 1000);
+  // The same folder reached through a case-only alias (same files on a case-insensitive FS).
+  const out = watchProjects({
+    roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, caseInsensitive: true,
+    listWorktrees: registered({ "lora-project": ["LORA-PROJECT", "Lora-Project"] }),
+  });
+  assert.equal(out.projects.lora.claude.sessions, 3);
+});
+
+test("W10b: case-sensitive mode keeps case-different directories distinct", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
+  sidecar(home, "case-proj", "a.jsonl", touch(NOW), NOW - 1000);
+  const probe = join(home, "projects", "CASE-PROJ");
+  mkdirSync(probe, { recursive: true });
+  if (readdirSync(join(home, "projects", "case-proj")).length === 0 || readdirSync(probe).length !== 0) {
+    t.skip("file system is case-insensitive: case-different directories cannot coexist");
+    return;
+  }
+  sidecar(home, "CASE-PROJ", "b.jsonl", touch(NOW), NOW - 2000);
+  const out = watchProjects({
+    roots: new Map([["lora", "case-proj"]]), claudeHome: home, now: NOW, caseInsensitive: false,
+    listWorktrees: registered({ "case-proj": ["CASE-PROJ"] }),
+  });
+  assert.equal(out.projects.lora.claude.sessions, 2);
 });
