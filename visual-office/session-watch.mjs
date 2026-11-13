@@ -2,6 +2,7 @@
 // Code session is active and which delegations (Sol/DeepSeek/Gemini) it is running.
 // Data comes only from local transcript tails; nothing is written and no command,
 // prompt body, file content or stdout/stderr is ever returned.
+import { execFileSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,8 @@ const DEFAULT_ACTIVE_MS = 120000;
 const MAX_DELEGATIONS = 20;
 const MAX_SESSIONS = 5;
 const MAX_LABEL = 80;
+const GIT_TIMEOUT_MS = 2000;
+const WORKTREE_CACHE_MS = 30000;
 const GENERIC_LABEL = "đang xử lý";
 
 const timestampMs = (value) => {
@@ -137,6 +140,51 @@ function transcriptDirectory(claudeHome, root) {
   return join(claudeHome, "projects", String(root).replace(/[^a-z0-9_-]/gi, "-"));
 }
 
+// Identity of a path for deduplication: lower-cased on Windows (case-insensitive file
+// system), exact elsewhere. `caseInsensitive` is injectable so tests cover both modes.
+export const CASE_INSENSITIVE_FS = process.platform === "win32";
+export const pathIdentity = (path, caseInsensitive = CASE_INSENSITIVE_FS) =>
+  caseInsensitive ? String(path).toLowerCase() : String(path);
+
+// Registered worktrees of a watched root, from read-only `git worktree list --porcelain -z`
+// (NUL-delimited, never C-quoted, so non-ASCII paths are exact; needs git 2.36+).
+// Membership is Git registration only, never a transcript-folder name prefix. Prunable
+// (stale) entries are skipped. Any failure returns [] so root detection is unaffected.
+export function parseWorktreeList(output) {
+  const paths = [];
+  let current = null;
+  const flush = () => { if (current && !current.prunable) paths.push(current.path); current = null; };
+  for (const field of String(output).split("\0")) {
+    if (field.startsWith("worktree ")) { flush(); current = { path: field.slice(9), prunable: false }; }
+    else if (current && /^prunable(\s|$)/.test(field)) current.prunable = true;
+  }
+  flush();
+  return paths;
+}
+
+function gitWorktrees(root) {
+  try {
+    const out = execFileSync("git", ["-C", String(root), "worktree", "list", "--porcelain", "-z"], {
+      timeout: GIT_TIMEOUT_MS, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 1024 * 1024,
+    });
+    return parseWorktreeList(out);
+  } catch {
+    return [];
+  }
+}
+
+// Git discovery is cached per root so the 3-second poll does not spawn git each time;
+// the worktree set is refreshed at most every WORKTREE_CACHE_MS (failures are cached too).
+const worktreeCache = new Map();
+function cachedWorktrees(root, now) {
+  const hit = worktreeCache.get(root);
+  if (hit && now - hit.at >= 0 && now - hit.at < WORKTREE_CACHE_MS) return hit.paths;
+  const paths = gitWorktrees(root);
+  worktreeCache.set(root, { at: now, paths });
+  return paths;
+}
+
 // Read only the last `readBytes` of a file via the low-level fs API; never the whole file.
 function readTail(file, readBytes) {
   const fd = openSync(file, "r");
@@ -153,23 +201,40 @@ function readTail(file, readBytes) {
   }
 }
 
-function watchProject(root, claudeHome, { now, activeMs, readBytes }) {
-  const directory = transcriptDirectory(claudeHome, root);
+function watchProject(root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive }) {
+  let extra = [];
+  try { extra = listWorktrees(root, now); } catch { extra = []; }
+  if (!Array.isArray(extra)) extra = [];
+  const directories = [];
+  const seenDirectories = new Set();
+  for (const p of [root, ...extra.filter((value) => typeof value === "string" && value)]) {
+    const directory = transcriptDirectory(claudeHome, p);
+    const key = pathIdentity(directory, caseInsensitive);
+    if (seenDirectories.has(key)) continue;
+    seenDirectories.add(key);
+    directories.push(directory);
+  }
   const project = { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [] };
 
+  const seen = new Set();
   let files = [];
-  try {
-    files = readdirSync(directory, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-      .flatMap((entry) => {
-        const file = join(directory, entry.name);
-        try { return [{ file, mtime: statSync(file).mtimeMs }]; } catch { return []; }
-      })
-      .sort((a, b) => b.mtime - a.mtime)
-      .slice(0, MAX_SESSIONS);
-  } catch {
-    // Missing or unreadable transcript directory: inactive, empty delegations.
+  for (const directory of directories) {
+    try {
+      files.push(...readdirSync(directory, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
+        .flatMap((entry) => {
+          const file = join(directory, entry.name);
+          const key = pathIdentity(file, caseInsensitive);
+          if (seen.has(key)) return [];
+          seen.add(key);
+          try { return [{ file, mtime: statSync(file).mtimeMs }]; } catch { return []; }
+        }));
+    } catch {
+      // Missing or unreadable transcript directory: skipped.
+    }
   }
+  // Newest MAX_SESSIONS transcripts across the root and its registered worktrees.
+  files = files.sort((a, b) => b.mtime - a.mtime).slice(0, MAX_SESSIONS);
 
   project.claude.sessions = files.length;
   if (files.length) {
@@ -216,10 +281,12 @@ export function watchProjects({
   now = Date.now(),
   activeMs = DEFAULT_ACTIVE_MS,
   readBytes = DEFAULT_READ_BYTES,
+  listWorktrees = cachedWorktrees,
+  caseInsensitive = CASE_INSENSITIVE_FS,
 } = {}) {
   const projects = {};
   for (const [id, root] of roots) {
-    projects[id] = watchProject(root, claudeHome, { now, activeMs, readBytes });
+    projects[id] = watchProject(root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive });
   }
   return { projects, observedAt: new Date(now).toISOString() };
 }

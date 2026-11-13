@@ -140,3 +140,20 @@ test("furniture blockers: no waypoint sits inside one and no graph edge crosses 
     }
   }
 });
+
+test("seat and rest stubs (point to via node) cross no blocker except the furniture the point sits in", () => {
+  const blockers = raw.blockers ?? [];
+  for (const point of points) {
+    const [vx, vy] = raw.nodes[point.via];
+    // A seat or stand spot may lie inside its own furniture (desk, bar stools).
+    const own = new Set(blockers.filter((b) => pointInPolygon(b.polygon, point.x, point.y)).map((b) => b.id));
+    for (const blocker of blockers) {
+      if (own.has(blocker.id)) continue;
+      for (let step = 0; step <= 40; step++) {
+        const x = point.x + ((vx - point.x) * step) / 40, y = point.y + ((vy - point.y) * step) / 40;
+        assert.ok(!pointInPolygon(blocker.polygon, x, y),
+          `stub ${point.id}->${point.via} crosses blocker ${blocker.id} near (${Math.round(x)}, ${Math.round(y)})`);
+      }
+    }
+  }
+});
