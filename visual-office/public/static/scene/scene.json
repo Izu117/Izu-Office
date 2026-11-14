@@ -126,7 +126,14 @@
    "x": 372,
    "y": 352,
    "face": "se",
-   "via": "lora"
+   "via": "lora",
+   "overlay": {
+    "file": "actors/claude_lora_seated.png",
+    "x": 333,
+    "y": 233,
+    "w": 74,
+    "h": 128
+   }
   },
   {
    "id": "claude-hoc",

@@ -334,5 +334,7 @@ test("unpainted rest arrivals stand in front frame 1 and keep occupancy until re
   assert.equal(actor.target, actor.seat);
   actor.arrive();
   assert.equal(renderer.occupied.has(rest.id), false);
-  assert.equal(actor.overlay.visible, false); // project Claudes have no painted seated figure
+  // claude-lora now has a painted seated figure at its seat (actors/claude_lora_seated.png): back home it shows the overlay, not the walker.
+  assert.equal(actor.overlay.visible, true);
+  assert.equal(actor.walker.visible, false);
 });
