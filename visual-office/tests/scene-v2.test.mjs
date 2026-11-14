@@ -94,10 +94,10 @@ test("valid polygon occluders are accepted", () => {
   assert.equal(new SceneV2(data).data.occluders.length, 1);
 });
 
-test("main keeps OfficeScene as the default; v2 requires the exact scene URL flag", () => {
+test("main defaults to Scene V2 (also ?scene=v2); the old scene needs the exact ?scene=v1 flag", () => {
   const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
   assert.match(main, /import \{ OfficeScene \} from "\.\/vendor\/office-ai\/renderer\/OfficeScene"/);
-  assert.match(main, /const Scene = new URLSearchParams\(location\.search\)\.get\("scene"\) === "v2" \? BackdropScene : OfficeScene;/);
+  assert.match(main, /const Scene = new URLSearchParams\(location\.search\)\.get\("scene"\) === "v1" \? OfficeScene : BackdropScene;/);
   assert.match(main, /const scene = new Scene\(selectAgent, updateState\);/);
 });
 

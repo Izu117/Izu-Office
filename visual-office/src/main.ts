@@ -18,7 +18,8 @@ let lastDesired: Desired = {};
 const projectRoom = (id: string) => rooms.find((room) => room.id === id);
 const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Điều phối" : id === "izu" ? "Izu Office" : "Dự án cũ · ngoài phạm vi");
 const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi bộ", working: "Làm việc", reviewing: "Review" };
-const Scene = new URLSearchParams(location.search).get("scene") === "v2" ? BackdropScene : OfficeScene;
+// Scene V2 is the default (also ?scene=v2); ?scene=v1 keeps the old scene.
+const Scene = new URLSearchParams(location.search).get("scene") === "v1" ? OfficeScene : BackdropScene;
 if (Scene === BackdropScene) document.body.classList.add("scene-v2");
 if (Scene === BackdropScene) setupRailToggles();
 const scene = new Scene(selectAgent, updateState);
