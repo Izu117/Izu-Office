@@ -179,8 +179,9 @@ export class BackdropScene {
       this.world.position.set(fit.x, fit.y);
       return;
     }
-    const x = seats.reduce((sum, seat) => sum + seat.x, 0) / seats.length;
-    const y = seats.reduce((sum, seat) => sum + seat.y, 0) / seats.length;
+    const point = this.scene.data.focus?.[id];
+    const x = point ? point.x : seats.reduce((sum, seat) => sum + seat.x, 0) / seats.length;
+    const y = point ? point.y : seats.reduce((sum, seat) => sum + seat.y, 0) / seats.length;
     const scale = Math.min(fit.scale * 1.54, 2.5);
     this.world.scale.set(scale);
     this.world.position.set(width / 2 - x * scale, height / 2 - y * scale);

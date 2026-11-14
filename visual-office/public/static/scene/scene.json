@@ -668,6 +668,12 @@
   "claude-hoc": "claude_hoc",
   "claude-auto": "claude_auto"
  },
+ "focus": {
+  "auto": {
+   "x": 865,
+   "y": 370
+  }
+ },
  "blockers": [
   {
    "id": "lora-desk",
