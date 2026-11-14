@@ -15,6 +15,8 @@ export interface SceneData {
   occluders: { polygon: [number, number][]; baseY: number }[];
   /** Ground footprints of furniture; no graph edge may cross one (checked by tests). */
   blockers?: { id: string; polygon: [number, number][] }[];
+  /** Optional camera focus per room id (backdrop px); falls back to the room's seat centroid. */
+  focus?: Record<string, PixelPoint>;
 }
 
 // Reused results keep facing changes allocation-free in the ticker.
@@ -120,6 +122,12 @@ export class SceneV2 {
         for (const point of blocker.polygon) {
           requireScene(Array.isArray(point) && point.length === 2 && inside(point[0], point[1]), "blocker " + blocker.id);
         }
+      }
+    }
+    if (data.focus !== undefined) {
+      requireScene(data.focus !== null && typeof data.focus === "object", "focus");
+      for (const [room, point] of Object.entries(data.focus)) {
+        requireScene(point && inside(point.x, point.y), "focus " + room);
       }
     }
     this.data = data;
