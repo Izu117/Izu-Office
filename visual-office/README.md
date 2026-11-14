@@ -1,8 +1,10 @@
 # Izu Office Visual Prototype
 
-Phase 3A is a browser-only isometric prototype. The three rooms, six characters
-and their tasks use synthetic data. The prototype binds to Windows loopback and
-uses local assets. It has no IMAO, transcript, model or provider connection.
+Izu Office is a viewer-only isometric office for the LoRA, Hốc List and Auto
+projects. Scene V2 (the painted backdrop) is the default. The app binds to
+Windows loopback and uses local assets. Characters and tasks start from
+synthetic demo data; a read-only local watcher adds live Claude Code presence
+(see "Chỉ xem" below). It has no IMAO, model or provider connection.
 
 ## Run on Windows
 
@@ -16,12 +18,16 @@ From the Izu Office repository root, use Node.js 22.18 or newer.
 .\visual-office\Start-VisualOffice.ps1
 ```
 
-Open [Izu Office on localhost](http://127.0.0.1:4173/). Stop Vite with Ctrl+C
-in its terminal. The script stages source and dependencies under
+Daily launch: `.\visual-office\Start-VisualOffice.ps1`, then open
+[Izu Office on localhost](http://127.0.0.1:4173/). That URL shows Scene V2;
+`/?scene=v2` is the same scene, and `/?scene=v1` opens the old scene. Stop Vite
+with Ctrl+C in its terminal. The script stages source and dependencies under
 `runs/phase3a-lab/app`.
 
-Select a room tab to move the camera, or choose **Toàn cảnh** to reset. Drag
-to pan and use the wheel or the +/− controls to zoom. Click a character or its
+Scene V2 controls: select a room tab to move the camera (each room is framed
+from a focus point in `scene.json`, falling back to the room's seat centre),
+choose **Toàn cảnh** to reset, and use the +/− buttons to zoom. Dragging to pan
+and the mouse wheel are Scene V1 controls (`/?scene=v1`). Click a character or its
 row to see its role and task. The four demo buttons change that character's
 state. **Đi bộ** walks to the other position and returns to **Sẵn sàng** on
 arrival. The preview state resets on refresh.
@@ -29,7 +35,7 @@ arrival. The preview state resets on refresh.
 Spec 005 (viewer-only office) removed task assignment: there is no composer,
 task queue, CLI launcher or in-app DeepSeek run, and the app has no assignment feature (only the untouched spec 001 Codex runner remains, reachable at `?phase4a-runner`).
 Data already saved in the browser by older versions is left untouched but no
-longer read. Live session data comes in later steps of spec 005.
+longer read. Live presence is described under "Chỉ xem".
 
 See [the reference comparison](PHASE-3B.md) for the design changes.
 
@@ -55,10 +61,20 @@ See [third-party attribution](THIRD_PARTY.md) for the pinned renderer and art.
 Mở ứng dụng qua `Start-VisualOffice.ps1` và truy cập `http://127.0.0.1:4173/`.
 Văn phòng chỉ để xem: không có khung giao việc, hàng đợi, nút mở CLI hay
 chạy DeepSeek trong app, và app không có tính năng giao việc (chỉ còn runner Codex của spec 001, vào bằng `?phase4a-runner`). Dữ liệu đã lưu trong trình
-duyệt bởi bản cũ được giữ nguyên nhưng không còn được đọc. Nhật ký bên phải
-hiện hoạt động mô phỏng; dữ liệu phiên thật sẽ nối vào ở các bước sau của
-spec 005. `cli-bridge.mjs` chỉ còn giữ danh sách gốc dự án đã xác minh và
-`observeSessions` (đọc chỉ-đọc), không còn endpoint nào.
+duyệt bởi bản cũ được giữ nguyên nhưng không còn được đọc. `cli-bridge.mjs` chỉ còn giữ danh
+sách gốc dự án đã xác minh và `observeSessions` (đọc chỉ-đọc).
+
+Theo dõi phiên thật: dev server có endpoint chỉ-đọc `GET /__izu/watch`
+(loopback, host `127.0.0.1:4173`). Trang gọi nó mỗi 3 giây. Một dự án được coi
+là đang hoạt động nếu transcript Claude Code mới nhất của nó (gồm các Git
+worktree đã đăng ký) được ghi trong 120 giây gần nhất. Khi đó Claude của dự án
+hiện trong phòng của nó (Scene V2: `Claude · LoRA`, `Claude · Hốc List`,
+`Claude · Auto`) và biến mất khi hết hoạt động. Nhật ký bên phải hiện các lần
+giao việc thật khi có; trước lần gọi thành công đầu tiên (hoặc nếu endpoint
+lỗi) trang giữ dữ liệu mô phỏng / bản xem cuối. Endpoint trả trạng thái hoạt động, thời điểm và nhãn
+giao việc ngắn đã được che bí mật (tối đa 80 ký tự); không trả lệnh gốc,
+đường dẫn hay nội dung prompt. Dự án không hoạt
+động là trạng thái bình thường.
 
 - LoRA dùng checkout `G:\AI-Workstation\Projects\LoRA` của `LoRA-training`.
 - Hốc List dùng checkout `G:\AI-Workstation\Projects\Hoc-List` (chỉ đọc).
