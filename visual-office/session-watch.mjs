@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { defaultActivity } from "./agent-activity.mjs";
 import { projectRoots } from "./cli-bridge.mjs";
 
 const DEFAULT_READ_BYTES = 256 * 1024;
@@ -201,7 +202,7 @@ function readTail(file, readBytes) {
   }
 }
 
-function watchProject(root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive }) {
+function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity }) {
   let extra = [];
   try { extra = listWorktrees(root, now); } catch { extra = []; }
   if (!Array.isArray(extra)) extra = [];
@@ -214,7 +215,7 @@ function watchProject(root, claudeHome, { now, activeMs, readBytes, listWorktree
     seenDirectories.add(key);
     directories.push(directory);
   }
-  const project = { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [] };
+  const project = { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null };
 
   const seen = new Set();
   let files = [];
@@ -235,6 +236,15 @@ function watchProject(root, claudeHome, { now, activeMs, readBytes, listWorktree
   }
   // Newest MAX_SESSIONS transcripts across the root and its registered worktrees.
   files = files.sort((a, b) => b.mtime - a.mtime).slice(0, MAX_SESSIONS);
+
+  try {
+    // Subagents and prompts (spec 006a): additive fields, a failure leaves the rest intact.
+    const observed = activity.observe(id, files.map((entry) => entry.file), now);
+    project.agents = observed.agents;
+    project.lastPrompt = observed.lastPrompt;
+  } catch {
+    // Unreadable activity state never breaks the watch payload.
+  }
 
   project.claude.sessions = files.length;
   if (files.length) {
@@ -283,12 +293,20 @@ export function watchProjects({
   readBytes = DEFAULT_READ_BYTES,
   listWorktrees = cachedWorktrees,
   caseInsensitive = CASE_INSENSITIVE_FS,
+  activity = defaultActivity,
+  since,
+  epoch,
 } = {}) {
   const projects = {};
   for (const [id, root] of roots) {
-    projects[id] = watchProject(root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive });
+    projects[id] = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity });
   }
-  return { projects, observedAt: new Date(now).toISOString() };
+  return {
+    projects,
+    observedAt: new Date(now).toISOString(),
+    // First load sends no `since`: current state only, no replayed events.
+    activity: { epoch: activity.epoch, cursor: activity.cursor(), events: activity.eventsSince(since, epoch) },
+  };
 }
 
 export function sessionWatch(options = {}) {
@@ -311,7 +329,10 @@ export function sessionWatch(options = {}) {
         if (path !== "/" && path !== "") {
           return reply(404, { error: "Không tìm thấy." });
         }
-        return reply(200, watchProjects(options));
+        const query = new URLSearchParams((req.url || "").split("?")[1] || "");
+        const since = /^[0-9]{1,9}$/.test(query.get("since") || "") ? Number(query.get("since")) : undefined;
+        const epoch = /^[0-9a-f]{12}$/.test(query.get("epoch") || "") ? query.get("epoch") : undefined;
+        return reply(200, watchProjects({ ...options, since, epoch }));
       });
     },
   };

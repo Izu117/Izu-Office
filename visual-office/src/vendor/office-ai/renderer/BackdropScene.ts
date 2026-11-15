@@ -1,5 +1,8 @@
 import { Application, Container, FillGradient, Graphics, Rectangle, Sprite, Text, Texture, type Ticker } from "pixi.js";
 import { WalkerSprite, type WalkCharacter } from "./WalkerSprite";
+import { ActivityDirector } from "./ActivityDirector";
+import type { SceneWorker } from "../../../activity-scene";
+import type { WorkerStatus } from "../../../presence";
 import { agents, rooms, type DemoState } from "../../../demo";
 import { SceneV2, type PixelPoint, type ScenePoint, type Seat } from "../../../scene-v2";
 import { FALLBACK_MAX_TEXTURE, prescaleSize, sharpFactor } from "../../../sharp-scale";
@@ -34,6 +37,7 @@ export class BackdropScene {
   private readonly labelsLayer = new Container();
   private readonly actors = new Map<string, Actor>();
   private readonly occupied = new Map<string, string>();
+  private director?: ActivityDirector;
   private readonly textures = new Map<string, Texture>();
   private backdrop?: Texture;
   private scene!: SceneV2;
@@ -74,6 +78,13 @@ export class BackdropScene {
       if (!seat.agent) continue;
       const character = walk.characters[this.scene.data.cast[seat.agent]];
       if (!character) throw new Error("Missing walk character for " + seat.agent);
+      files.add("walk/" + character.front);
+      if (character.back) files.add("walk/" + character.back);
+    }
+    const activity = this.scene.data.activity;
+    for (const id of activity ? [activity.visitor, ...activity.workers] : []) {
+      const character = walk.characters[id];
+      if (!character) throw new Error("Missing walk character for activity " + id);
       files.add("walk/" + character.front);
       if (character.back) files.add("walk/" + character.back);
     }
@@ -145,6 +156,21 @@ export class BackdropScene {
       }
       this.showPoint(actor);
       this.updateLabel(agent.id, actor);
+    }
+    if (activity) {
+      this.director = new ActivityDirector({
+        activity, actorsLayer: this.actorsLayer, labelsLayer: this.labelsLayer,
+        makeWalker: (id) => {
+          const character = walk.characters[id];
+          return new WalkerSprite(character, this.textures.get(root + "scene/walk/" + character.front)!,
+            character.back ? this.textures.get(root + "scene/walk/" + character.back) : undefined);
+        },
+        claude: (room) => {
+          const actor = this.actors.get(PROJECT_CLAUDE_PREFIX + room);
+          return actor ? { walker: actor.walker, x: actor.point.x, y: actor.point.y, absent: actor.absent } : undefined;
+        },
+      });
+      this.director.setReduced(this.reduced);
     }
     this.selectAgent(this.selectedId ?? "claude");
     this.resizeObserver = new ResizeObserver(() => {
@@ -250,8 +276,20 @@ export class BackdropScene {
     this.showPoint(actor);
   }
 
+  /** Spec 006a: a fresh human prompt for `room` (one shared visitor, queued). */
+  queueVisit(room: string, sessionId: string, promptId: string): void { this.director?.queueVisit({ room, sessionId, promptId }); }
+
+  /** Spec 006a: a verified delivery of one child; only a completed child walks over and shows green. */
+  reportBack(key: string, room: string, status: WorkerStatus): void { this.director?.reportBack(key, room, status); }
+
+  /** Spec 006a: persistent subagent status from the latest snapshot. */
+  setWorkers(list: readonly SceneWorker[]): void { this.director?.setWorkers(list); }
+
+  activityStats(): { visits: number; reports: number } | null { return this.director ? { ...this.director.stats } : null; }
+
   setReducedMotion(reduced: boolean): void {
     this.reduced = reduced;
+    this.director?.setReduced(reduced);
     for (const actor of this.actors.values()) {
       if (reduced && actor.target) actor.arrive?.();
     }
@@ -285,8 +323,10 @@ export class BackdropScene {
   }
 
   private readonly onTick = (ticker: Ticker): void => {
-    if (document.hidden || this.reduced) return;
+    if (document.hidden) return;
     const elapsed = Math.max(0, Math.min(ticker.deltaMS, 100));
+    this.director?.tick(elapsed);
+    if (this.reduced) return;
     for (const [id, actor] of this.actors) {
       if (!actor.target) continue;
       let budget = 70 * elapsed / 1000;
