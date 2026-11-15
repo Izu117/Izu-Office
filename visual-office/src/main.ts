@@ -18,6 +18,8 @@ let lastDesired: Desired = {};
 const cues = new ActivityCues();
 
 const projectRoom = (id: string) => rooms.find((room) => room.id === id);
+/** Rooms with watcher activity: the three projects plus the hub, whose event key stays "izu". */
+const activityRooms = [...rooms.map((room) => ({ id: room.id as string })), { id: "izu" }];
 const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Điều phối" : id === "izu" ? "Izu Office" : "Dự án cũ · ngoài phạm vi");
 const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi bộ", working: "Làm việc", reviewing: "Review" };
 // Scene V2 is the default (also ?scene=v2); ?scene=v1 keeps the old scene.
@@ -107,7 +109,7 @@ const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-dig
 
 // Spec 006a: subagent status per project room, grouped by parent session (up to 3 workers per room, +N overflow).
 function showWorkers(feed: HTMLElement, payload: WatchPayload): void {
-  const boards = agentBoard(payload, rooms).filter((board) => board.workers.length);
+  const boards = agentBoard(payload, activityRooms).filter((board) => board.workers.length);
   if (!boards.length) return;
   const heading = document.createElement("h3");
   heading.className = "feed-heading";
@@ -212,7 +214,7 @@ function applyWatch(payload: WatchPayload): void {
   showLiveFeed(payload);
   // One-shot cues: nothing on first load or after a server restart; only fresh, verified events afterwards.
   if ("setWorkers" in scene) {
-    const roomIds = rooms.map((room) => room.id);
+    const roomIds = activityRooms.map((room) => room.id);
     // One-shot beats first (a reporting worker keeps its slot), then persistent status from the snapshot.
     for (const cue of cues.accept(payload, roomIds)) {
       if (cue.kind === "handoff") scene.queueVisit(cue.room, cue.sessionId ?? "", cue.promptId ?? String(cue.seq));
