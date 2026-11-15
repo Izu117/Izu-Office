@@ -54,7 +54,7 @@ test("visitor routes and report walks cross no furniture blocker", () => {
 
 test("each room's spots are distinct and close to that room's Claude", () => {
   for (const [room, spec] of Object.entries(activity.rooms)) {
-    const seat = raw.seats.find((item) => item.id === "claude-" + room);
+    const seat = raw.seats.find((item) => item.id === (room === "izu" ? "claude" : "claude-" + room)); // the hub Claude renders watcher project izu
     assert.ok(seat, "claude seat for " + room);
     const claude = [seat.x, seat.y];
     // Handoff and report stand within conversation distance but never on Claude, and never on each other.
@@ -148,6 +148,23 @@ test("visitor routes keep clear of standing rest spots (no walking through a res
         const t = Math.max(0, Math.min(1, ((spot.x - ax) * (bx - ax) + (spot.y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)));
         const gap = Math.hypot(ax + (bx - ax) * t - spot.x, ay + (by - ay) * t - spot.y);
         assert.ok(gap >= 30, `${room} route passes ${Math.round(gap)} px from rest spot ${spot.id}`);
+      }
+    }
+  }
+});
+
+test("all four rooms (LoRA, Hốc List, Auto, hub) are choreographed and every Claude seat stays clear of other rooms' visitor routes", () => {
+  assert.deepEqual(Object.keys(activity.rooms).sort(), ["auto", "hoc", "izu", "lora"]);
+  for (const [room, spec] of Object.entries(activity.rooms)) {
+    const own = room === "izu" ? "claude" : "claude-" + room;
+    const points = [activity.entry, ...spec.route, spec.approach];
+    for (const seat of raw.seats.filter((item) => item.agent === "claude" || item.agent?.startsWith("claude-"))) {
+      if (seat.id === own) continue;
+      for (let i = 1; i < points.length; i++) {
+        const [ax, ay] = points[i - 1], [bx, by] = points[i];
+        const t = Math.max(0, Math.min(1, ((seat.x - ax) * (bx - ax) + (seat.y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)));
+        const gap = Math.hypot(ax + (bx - ax) * t - seat.x, ay + (by - ay) * t - seat.y);
+        assert.ok(gap >= 30, `${room} route passes ${Math.round(gap)} px from ${seat.id}`);
       }
     }
   }

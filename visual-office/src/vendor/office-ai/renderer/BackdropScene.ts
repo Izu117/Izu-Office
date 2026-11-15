@@ -166,7 +166,8 @@ export class BackdropScene {
             character.back ? this.textures.get(root + "scene/walk/" + character.back) : undefined);
         },
         claude: (room) => {
-          const actor = this.actors.get(PROJECT_CLAUDE_PREFIX + room);
+          // Watcher project "izu" is the hub: it renders on the existing hub Claude (agent "claude").
+          const actor = this.actors.get(room === "izu" ? "claude" : PROJECT_CLAUDE_PREFIX + room);
           return actor ? { walker: actor.walker, x: actor.point.x, y: actor.point.y, absent: actor.absent } : undefined;
         },
       });
