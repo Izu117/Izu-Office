@@ -17,6 +17,19 @@ export interface SceneData {
   blockers?: { id: string; polygon: [number, number][] }[];
   /** Optional camera focus per room id (backdrop px); falls back to the room's seat centroid. */
   focus?: Record<string, PixelPoint>;
+  /** Spec 006a: visitor and subagent beats (optional, additive). */
+  activity?: SceneActivity;
+}
+export type XY = [number, number];
+export interface ActivityRoom {
+  /** Where the visitor stops to hand off, and the polyline from the entry to it (entry and approach excluded). */
+  approach: XY; route: XY[];
+  /** Where a worker stands to report to its Claude, reached from its slot through reportVia. */
+  report: XY; reportVia?: XY[];
+  slots: XY[]; overflow: XY;
+}
+export interface SceneActivity {
+  visitor: string; workers: string[]; entry: XY; rooms: Record<string, ActivityRoom>;
 }
 
 // Reused results keep facing changes allocation-free in the ticker.
@@ -128,6 +141,22 @@ export class SceneV2 {
       requireScene(data.focus !== null && typeof data.focus === "object", "focus");
       for (const [room, point] of Object.entries(data.focus)) {
         requireScene(point && inside(point.x, point.y), "focus " + room);
+      }
+    }
+    if (data.activity !== undefined) {
+      const activity = data.activity;
+      const xy = (p: unknown, what: string) => requireScene(Array.isArray(p) && p.length === 2 && inside(p[0], p[1]), what);
+      requireScene(activity && typeof activity.visitor === "string" && Array.isArray(activity.workers)
+        && activity.workers.length > 0 && activity.workers.every((id) => typeof id === "string"), "activity cast");
+      xy(activity.entry, "activity entry");
+      requireScene(activity.rooms && typeof activity.rooms === "object", "activity rooms");
+      for (const [room, spec] of Object.entries(activity.rooms)) {
+        xy(spec?.approach, "activity approach " + room);
+        xy(spec.report, "activity report " + room);
+        xy(spec.overflow, "activity overflow " + room);
+        requireScene(Array.isArray(spec.route) && Array.isArray(spec.slots) && spec.slots.length > 0
+          && (spec.reportVia === undefined || Array.isArray(spec.reportVia)), "activity lists " + room);
+        for (const point of [...spec.route, ...spec.slots, ...(spec.reportVia ?? [])]) xy(point, "activity point " + room);
       }
     }
     this.data = data;

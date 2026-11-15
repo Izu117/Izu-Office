@@ -5,7 +5,8 @@ export type WatchDelegation = {
   state: "running" | "ended"; ok?: boolean; startedAt: string | null; endedAt?: string | null;
 };
 export type WatchPayload = {
-  projects: Record<string, { claude: { active: boolean }; delegations: WatchDelegation[] }>;
+  projects: Record<string, { claude: { active: boolean }; delegations: WatchDelegation[]; agents?: WatchAgent[] }>;
+  observedAt?: string;
 };
 export type Desired = Record<string, "working" | "idle">;
 export type FeedRow = {
@@ -51,4 +52,93 @@ export function isWatchPayload(value: unknown): value is WatchPayload {
   const projects = (value as WatchPayload | null)?.projects;
   return Boolean(projects) && typeof projects === "object" && Object.values(projects).every((project) =>
     typeof project?.claude?.active === "boolean" && Array.isArray(project.delegations));
+}
+
+// Spec 006a: subagent status board and one-shot cues from the additive `agents` / `activity` fields.
+export type AgentOutcome = "completed" | "failed" | "killed" | "unknown" | "pending";
+export type WatchAgent = {
+  agentId: string; parentSessionId: string; agentType: string; mode: string;
+  state: "running" | "stopped" | "ended"; outcome: AgentOutcome | null; label: string | null;
+  startedAt: string | null; lastActivityAt: string | null; endedAt: string | null;
+  delivery: "delivered" | "unknown"; deliveredAt: string | null;
+};
+export type WatchEvent = {
+  seq: number; type: string; project: string; sessionId?: string; agentId?: string; promptId?: string; at?: string | null;
+};
+export type ActivityBlock = { epoch: string; cursor: number; events: WatchEvent[] };
+
+export type WorkerStatus = "running" | "pending" | "completed" | "failed" | "killed" | "unknown";
+export type WorkerRow = {
+  agentId: string; sessionId: string; agentType: string; status: WorkerStatus; text: string; delivered: boolean;
+};
+export type RoomBoard = { room: string; workers: WorkerRow[]; overflow: number };
+
+/** "Chờ kết quả" (stopped, no authoritative result) is its own status and is never shown as success. */
+export const WORKER_TEXT: Record<WorkerStatus, string> = {
+  running: "Đang chạy", pending: "Chờ kết quả", completed: "Đã xong", failed: "Thất bại", killed: "Đã dừng", unknown: "Chưa rõ",
+};
+export const MAX_WORKERS_PER_ROOM = 3;
+
+const statusOf = (agent: WatchAgent): WorkerStatus =>
+  agent.state === "running" ? "running" : agent.outcome === null || agent.outcome === "pending" ? "pending" : agent.outcome;
+
+/** Per room: up to `max` workers (active ones first), grouped by parent session, with +N overflow. */
+export function agentBoard(payload: WatchPayload, rooms: readonly { id: string }[], max = MAX_WORKERS_PER_ROOM): RoomBoard[] {
+  return rooms.map((room) => {
+    const agents = (payload.projects[room.id]?.agents ?? []).filter((agent) => typeof agent?.agentId === "string");
+    const active = (agent: WatchAgent) => (agent.state === "ended" ? 1 : 0);
+    const ranked = [...agents].sort((a, b) => active(a) - active(b) || time(b.startedAt) - time(a.startedAt));
+    const shown = ranked.slice(0, max).sort((a, b) =>
+      a.parentSessionId.localeCompare(b.parentSessionId) || time(a.startedAt) - time(b.startedAt));
+    return {
+      room: room.id,
+      overflow: Math.max(0, agents.length - shown.length),
+      workers: shown.map((agent): WorkerRow => {
+        const status = statusOf(agent);
+        return { agentId: agent.agentId, sessionId: agent.parentSessionId, agentType: agent.agentType, status,
+          text: WORKER_TEXT[status], delivered: agent.delivery === "delivered" };
+      }),
+    };
+  });
+}
+
+export type Cue = { kind: "handoff" | "report"; room: string; seq: number; agentId?: string; sessionId?: string; promptId?: string };
+const CUE_MAX_AGE_MS = 20000;
+
+/**
+ * Turns the server's one-shot events into cues. The first payload (page load) and any payload from a new
+ * server epoch only set the baseline: current state is shown, nothing is replayed. A report-back cue also
+ * needs the matching child to be present in the same payload with a verified delivery.
+ */
+export class ActivityCues {
+  private epoch: string | null = null;
+  private cursor = 0;
+  query(): string {
+    return this.epoch === null ? "" : `?since=${this.cursor}&epoch=${this.epoch}`;
+  }
+  accept(payload: WatchPayload, roomIds: readonly string[]): Cue[] {
+    const block = (payload as { activity?: ActivityBlock }).activity;
+    if (!block || typeof block.epoch !== "string" || !Number.isInteger(block.cursor) || !Array.isArray(block.events)) return [];
+    if (this.epoch !== block.epoch) {
+      this.epoch = block.epoch;
+      this.cursor = block.cursor;
+      return [];
+    }
+    const observed = time((payload as { observedAt?: string }).observedAt ?? null);
+    const cues: Cue[] = [];
+    for (const event of [...block.events].sort((a, b) => a.seq - b.seq)) {
+      if (!Number.isInteger(event.seq) || event.seq <= this.cursor) continue;
+      if (!roomIds.includes(event.project)) continue;
+      const at = time(event.at ?? null);
+      if (observed && at && observed - at > CUE_MAX_AGE_MS) continue; // stale: never replay old cues
+      if (event.type === "prompt_received") cues.push({ kind: "handoff", room: event.project, seq: event.seq, sessionId: event.sessionId, promptId: event.promptId });
+      else if (event.type === "child_delivered" && event.agentId && event.sessionId) {
+        const child = payload.projects[event.project]?.agents?.find((agent) =>
+          agent.agentId === event.agentId && agent.parentSessionId === event.sessionId);
+        if (child && child.delivery === "delivered") cues.push({ kind: "report", room: event.project, seq: event.seq, agentId: event.agentId, sessionId: event.sessionId });
+      }
+    }
+    this.cursor = Math.max(this.cursor, block.cursor);
+    return cues;
+  }
 }

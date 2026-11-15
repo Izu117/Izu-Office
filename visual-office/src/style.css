@@ -220,3 +220,13 @@ body.scene-v2 .rail-toggle:hover { background: #fff; border-color: #9fb0d0; }
 body.scene-v2 .rail-toggle:focus-visible { outline: 2px solid #5782c6; outline-offset: 2px; }
 body.scene-v2 .zoom { top: auto; bottom: 12px; right: 50%; transform: translateX(50%); }
 @media (prefers-reduced-motion: reduce) { body.scene-v2 .rail, body.scene-v2 .rail:not(.open) > :not(.rail-toggle) { transition: none; } }
+.worker-room { display: grid; gap: 4px; padding: 7px 0; border-bottom: 1px solid #dce6f5; }
+.worker-session { color: #526681; font-size: 10px; }
+.worker-row { display: flex; justify-content: space-between; gap: 8px; padding: 4px 7px; border-left: 3px solid #8a97ad; border-radius: 4px; background: #f4f7fd; font-size: 11px; color: #40577d; }
+.worker-row strong { flex: none; font-size: 11px; }
+.worker-row[data-status="running"] { border-left-color: #2f6fe0; }
+.worker-row[data-status="pending"] { border-left-color: #d9971b; background: #fff7e3; color: #7a5200; }
+.worker-row[data-status="completed"] { border-left-color: #1f7a4f; }
+.worker-row[data-status="failed"] { border-left-color: #c0392b; }
+.worker-row[data-status="killed"], .worker-row[data-status="unknown"] { border-left-color: #8a97ad; border-left-style: dashed; }
+.worker-overflow { color: #526681; font-size: 11px; font-weight: 800; }

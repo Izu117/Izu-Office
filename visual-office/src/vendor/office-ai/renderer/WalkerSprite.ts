@@ -51,6 +51,9 @@ export class WalkerSprite extends Sprite {
 
   step(elapsedMs: number): void { this.texture = this.frames[frameAt(elapsedMs)]; }
 
+  /** Stand still on the current strip and mirror (frame 1), e.g. on arrival facing someone. */
+  hold(): void { this.texture = this.frames[1]; }
+
   stand(): void {
     this.frames = this.frontFrames;
     this.texture = this.frontFrames[1];

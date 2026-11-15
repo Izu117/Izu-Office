@@ -218,16 +218,16 @@ test("A5: huge files are tail-read only, and malformed/missing/unreadable inputs
   // Empty dir, missing dir and a file where a directory is expected all stay sane.
   mkdirSync(projectDir(home, "auto-project"), { recursive: true });
   const empty = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now });
-  assert.deepEqual(empty.projects.auto, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [] });
+  assert.deepEqual(empty.projects.auto, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null });
 
   const homeMissing = mkdtempSync(join(tmpdir(), "izu-watch-a5-missing-"));
   const missing = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: homeMissing, now });
-  assert.deepEqual(missing.projects.lora, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [] });
+  assert.deepEqual(missing.projects.lora, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null });
 
   const homeFile = mkdtempSync(join(tmpdir(), "izu-watch-a5-file-"));
   writeFileSync(join(homeFile, "projects"), "not a directory");
   const unreadable = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: homeFile, now });
-  assert.deepEqual(unreadable.projects.hoc, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [] });
+  assert.deepEqual(unreadable.projects.hoc, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null });
 });
 
 function middleware(options) {

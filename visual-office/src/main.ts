@@ -1,8 +1,9 @@
 import "./style.css";
 import { agents, deepSeekPool, rooms, stateNames, type DemoState } from "./demo";
 import { setupRailToggles } from "./rail-toggle";
-import { claudePresence, desiredStates, feedRows, isWatchPayload, type Desired, type WatchPayload } from "./presence";
+import { ActivityCues, agentBoard, claudePresence, desiredStates, feedRows, isWatchPayload, type Desired, type WatchPayload } from "./presence";
 import { setupRunner } from "./runner-ui";
+import { sceneWorkers, workerKey, workerStatus } from "./activity-scene";
 import { OfficeScene } from "./vendor/office-ai/renderer/OfficeScene";
 import { BackdropScene } from "./vendor/office-ai/renderer/BackdropScene";
 
@@ -14,6 +15,7 @@ const statuses = new Map<string, DemoState>(agents.map((agent) => [agent.id, age
 let selectedAgent: string = "claude";
 let live = false;
 let lastDesired: Desired = {};
+const cues = new ActivityCues();
 
 const projectRoom = (id: string) => rooms.find((room) => room.id === id);
 const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Điều phối" : id === "izu" ? "Izu Office" : "Dự án cũ · ngoài phạm vi");
@@ -103,9 +105,59 @@ const targetNames = { sol: "Codex Sol", deepseek: "DeepSeek", gemini: "Gemini" }
 const outcomeNames = { running: "Đang chạy", ended: "Đã kết thúc", failed: "Lỗi hoặc bị ngắt" } as const;
 const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" });
 
+// Spec 006a: subagent status per project room, grouped by parent session (up to 3 workers per room, +N overflow).
+function showWorkers(feed: HTMLElement, payload: WatchPayload): void {
+  const boards = agentBoard(payload, rooms).filter((board) => board.workers.length);
+  if (!boards.length) return;
+  const heading = document.createElement("h3");
+  heading.className = "feed-heading";
+  heading.textContent = "Agent con đang theo dõi";
+  feed.appendChild(heading);
+  for (const board of boards) {
+    const group = document.createElement("div");
+    group.className = "worker-room";
+    group.dataset.room = board.room;
+    const name = document.createElement("p");
+    name.className = "feed-identity";
+    name.textContent = "Claude · " + roomName(board.room);
+    group.appendChild(name);
+    let session = "";
+    for (const worker of board.workers) {
+      if (worker.sessionId !== session) {
+        session = worker.sessionId;
+        const parent = document.createElement("small");
+        parent.className = "worker-session";
+        parent.dataset.session = worker.sessionId;
+        parent.textContent = "Phiên " + worker.sessionId.slice(0, 8);
+        group.appendChild(parent);
+      }
+      const row = document.createElement("div");
+      row.className = "worker-row";
+      row.dataset.status = worker.status;
+      row.dataset.agent = worker.agentId;
+      row.dataset.session = worker.sessionId;
+      row.dataset.delivered = String(worker.delivered);
+      const who = document.createElement("span");
+      who.textContent = worker.agentType + " · " + worker.agentId.slice(0, 8);
+      const status = document.createElement("strong");
+      status.textContent = worker.text + (worker.delivered ? " · đã báo cáo" : "");
+      row.append(who, status);
+      group.appendChild(row);
+    }
+    if (board.overflow) {
+      const more = document.createElement("small");
+      more.className = "worker-overflow";
+      more.textContent = "+" + board.overflow;
+      group.appendChild(more);
+    }
+    feed.appendChild(group);
+  }
+}
+
 function showLiveFeed(payload: WatchPayload): void {
   const feed = element("feed");
   feed.replaceChildren();
+  showWorkers(feed, payload);
   const title = document.createElement("h3");
   title.className = "feed-heading";
   title.textContent = "Ủy quyền gần đây";
@@ -158,6 +210,22 @@ function applyWatch(payload: WatchPayload): void {
     for (const [id, present] of Object.entries(claudePresence(payload, rooms))) scene.setPresence(id, present);
   }
   showLiveFeed(payload);
+  // One-shot cues: nothing on first load or after a server restart; only fresh, verified events afterwards.
+  if ("setWorkers" in scene) {
+    const roomIds = rooms.map((room) => room.id);
+    // One-shot beats first (a reporting worker keeps its slot), then persistent status from the snapshot.
+    for (const cue of cues.accept(payload, roomIds)) {
+      if (cue.kind === "handoff") scene.queueVisit(cue.room, cue.sessionId ?? "", cue.promptId ?? String(cue.seq));
+      else {
+        const agent = payload.projects[cue.room]?.agents?.find((item) => item.agentId === cue.agentId && item.parentSessionId === cue.sessionId);
+        if (agent && cue.agentId && cue.sessionId) scene.reportBack(workerKey(cue.room, cue.sessionId, cue.agentId), cue.room, workerStatus(agent));
+      }
+      // Observable trace of accepted cues (count and last), used by the browser check; carries no content.
+      document.body.dataset.cueCount = String(Number(document.body.dataset.cueCount ?? 0) + 1);
+      document.body.dataset.lastCue = cue.kind + ":" + cue.room + ":" + cue.seq;
+    }
+    scene.setWorkers(sceneWorkers(payload, roomIds));
+  }
   updateState(selectedAgent, statuses.get(selectedAgent) ?? "idle");
 }
 
@@ -168,7 +236,7 @@ function startWatch(): void {
     if (busy || document.hidden) return;
     busy = true;
     try {
-      const response = await fetch("/__izu/watch", { cache: "no-store" });
+      const response = await fetch("/__izu/watch" + cues.query(), { cache: "no-store" });
       const data: unknown = await response.json();
       if (response.ok && isWatchPayload(data)) applyWatch(data);
     } catch {

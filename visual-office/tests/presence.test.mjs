@@ -84,3 +84,70 @@ test("per-project Claude is present only for the project with an active session"
   payload.projects.izu = { claude: { active: true }, delegations: [] };
   assert.deepEqual(claudePresence(payload, rooms), { "claude-lora": false, "claude-hoc": true, "claude-auto": false });
 });
+
+import { ActivityCues, agentBoard } from "../src/presence.ts";
+
+const agent = (over) => ({ agentId: "a1", parentSessionId: "s1", agentType: "Explore", mode: "background", state: "running", outcome: null,
+  label: null, startedAt: "2026-11-15T10:00:00Z", lastActivityAt: null, endedAt: null, delivery: "unknown", deliveredAt: null, ...over });
+const withAgents = (agents, activity) => {
+  const payload = empty();
+  payload.observedAt = "2026-11-15T10:00:30Z";
+  payload.projects.hoc.agents = agents;
+  if (activity) payload.activity = activity;
+  return payload;
+};
+const ids = ["lora", "hoc", "auto"];
+
+test("agent board: 3 per room with +N, active first, grouped by parent session, pending is not success", () => {
+  const agents = [
+    agent({ agentId: "a1", startedAt: "2026-11-15T10:00:01Z" }),
+    agent({ agentId: "a2", startedAt: "2026-11-15T10:00:02Z", state: "stopped", outcome: "pending" }),
+    agent({ agentId: "a3", startedAt: "2026-11-15T10:00:03Z", parentSessionId: "s0" }),
+    agent({ agentId: "a4", startedAt: "2026-11-15T10:00:04Z", state: "ended", outcome: "completed", delivery: "delivered" }),
+    agent({ agentId: "a5", startedAt: "2026-11-15T10:00:05Z", state: "ended", outcome: "killed" }),
+  ];
+  const [lora, hoc] = agentBoard(withAgents(agents), rooms);
+  assert.deepEqual(lora.workers, []);
+  assert.equal(hoc.workers.length, 3);
+  assert.equal(hoc.overflow, 2);
+  assert.deepEqual(hoc.workers.map((w) => w.agentId), ["a3", "a1", "a2"]); // active only, session s0 before s1
+  const pending = hoc.workers.find((w) => w.agentId === "a2");
+  assert.equal(pending.status, "pending");
+  assert.equal(pending.text, "Chờ kết quả");
+  assert.notEqual(pending.status, "completed");
+  assert.equal(agentBoard(withAgents([agent({ state: "ended", outcome: "killed" })]), rooms)[1].workers[0].text, "Đã dừng");
+});
+
+test("cues: nothing on first load or a new epoch; handoff once per fresh prompt; report only for a verified delivery", () => {
+  const tracker = new ActivityCues();
+  const prompt = { seq: 1, type: "prompt_received", project: "hoc", sessionId: "s1", promptId: "p1", at: "2026-11-15T10:00:29Z" };
+  const first = withAgents([agent()], { epoch: "e1", cursor: 1, events: [prompt] });
+  assert.deepEqual(tracker.accept(first, ids), [], "first load: baseline only, even if events are present");
+  assert.equal(tracker.query(), "?since=1&epoch=e1");
+  const stopped = withAgents([agent({ state: "stopped", outcome: "pending" })], { epoch: "e1", cursor: 2, events: [{ seq: 2, type: "child_stopped", project: "hoc", sessionId: "s1", agentId: "a1", at: "2026-11-15T10:00:29Z" }] });
+  assert.deepEqual(tracker.accept(stopped, ids), [], "stop is not a report-back");
+  const fresh = withAgents([agent()], { epoch: "e1", cursor: 3, events: [{ seq: 3, type: "prompt_received", project: "hoc", sessionId: "s1", promptId: "p2", at: "2026-11-15T10:00:29Z" }] });
+  assert.deepEqual(tracker.accept(fresh, ids).map((cue) => cue.kind), ["handoff"]);
+  assert.deepEqual(tracker.accept(fresh, ids), [], "the same event is never played twice");
+  const mismatch = withAgents([agent({ delivery: "unknown" })], { epoch: "e1", cursor: 4, events: [{ seq: 4, type: "child_delivered", project: "hoc", sessionId: "s1", agentId: "a1", at: "2026-11-15T10:00:29Z" }] });
+  assert.deepEqual(tracker.accept(mismatch, ids), [], "delivery not present in the snapshot: no cue");
+  const delivered = withAgents([agent({ delivery: "delivered", state: "ended", outcome: "completed" })], { epoch: "e1", cursor: 5, events: [{ seq: 5, type: "child_delivered", project: "hoc", sessionId: "s1", agentId: "a1", at: "2026-11-15T10:00:29Z" }] });
+  assert.deepEqual(tracker.accept(delivered, ids).map((cue) => [cue.kind, cue.room]), [["report", "hoc"]]);
+  const restarted = withAgents([agent()], { epoch: "e2", cursor: 0, events: [] });
+  assert.deepEqual(tracker.accept(restarted, ids), []);
+  assert.equal(tracker.query(), "?since=0&epoch=e2");
+  const old = withAgents([agent()], { epoch: "e2", cursor: 1, events: [{ seq: 1, type: "prompt_received", project: "hoc", sessionId: "s1", promptId: "p3", at: "2026-11-15T09:00:00Z" }] });
+  assert.deepEqual(tracker.accept(old, ids), [], "an event older than 20 s is stale and is not replayed as a cue");
+  assert.deepEqual(new ActivityCues().accept(empty(), ids), [], "a server without activity data is ignored");
+});
+
+test("handoff cues carry the parent session and prompt id so visits can be keyed per prompt", () => {
+  const tracker = new ActivityCues();
+  const at = "2026-11-15T10:00:29Z";
+  tracker.accept(withAgents([], { epoch: "e1", cursor: 0, events: [] }), ids);
+  const two = withAgents([], { epoch: "e1", cursor: 2, events: [
+    { seq: 1, type: "prompt_received", project: "hoc", sessionId: "s1", promptId: "p1", at },
+    { seq: 2, type: "prompt_received", project: "hoc", sessionId: "s2", promptId: "p2", at },
+  ] });
+  assert.deepEqual(tracker.accept(two, ids).map((cue) => [cue.room, cue.sessionId, cue.promptId]), [["hoc", "s1", "p1"], ["hoc", "s2", "p2"]]);
+});

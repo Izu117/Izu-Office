@@ -1071,5 +1071,110 @@
     ]
    ]
   }
- ]
+ ],
+ "activity": {
+  "note": "Spec 006a scene beats. Explicit polylines (backdrop px), checked against blockers by tests/activity-scene.test.mjs. visitor = the shared OWNER visitor; workers = Claude subagent looks by slot.",
+  "visitor": "antigravity_2",
+  "workers": [
+   "luna_1",
+   "luna_2"
+  ],
+  "entry": [
+   640,
+   655
+  ],
+  "rooms": {
+   "hoc": {
+    "approach": [
+     642,
+     456
+    ],
+    "route": [
+     [
+      760,
+      598
+     ],
+     [
+      806,
+      545
+     ],
+     [
+      800,
+      500
+     ]
+    ],
+    "report": [
+     574,
+     505
+    ],
+    "reportVia": [],
+    "slots": [
+     [
+      418,
+      538
+     ],
+     [
+      470,
+      566
+     ],
+     [
+      522,
+      545
+     ]
+    ],
+    "overflow": [
+     380,
+     470
+    ]
+   },
+   "auto": {
+    "approach": [
+     818,
+     390
+    ],
+    "route": [
+     [
+      760,
+      598
+     ],
+     [
+      806,
+      545
+     ],
+     [
+      800,
+      500
+     ]
+    ],
+    "report": [
+     800,
+     442
+    ],
+    "reportVia": [
+     [
+      900,
+      395
+     ]
+    ],
+    "slots": [
+     [
+      930,
+      405
+     ],
+     [
+      985,
+      428
+     ],
+     [
+      1040,
+      450
+     ]
+    ],
+    "overflow": [
+     1085,
+     360
+    ]
+   }
+  }
+ }
 }
