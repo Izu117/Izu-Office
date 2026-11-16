@@ -1,0 +1,371 @@
+// Read-only Codex Desktop activity source (spec 006a, Codex side). Metadata only: event names, timestamps,
+// thread ids and outcomes. Prompts, reports and tool output are never kept or sent.
+//
+// Evidence (rollout files under <codex home>/sessions/YYYY/MM/DD/rollout-*.jsonl), checked on three real child
+// threads of Codex Desktop parents:
+//   human prompt   parent event_msg task_started whose turn_attribution has turn_trigger composer|remote_ios|user and
+//                  no parent_turn_id / initiating_agent_path. A new chat (session_meta alone) proves nothing.
+//                  Kept only as `lastPrompt` metadata: no prompt_received event is emitted, so Codex never drives the
+//                  Claude visitor (handoff) choreography.
+//   child start    child rollout first record session_meta: thread_source "subagent", source.subagent.thread_spawn
+//                  { parent_thread_id, agent_path }; written within ~0.1 s of the parent's spawn_agent call.
+//   child finish   child event_msg task_complete (no `error` key = completed turn; `error` present = failed turn);
+//                  a later task_started re-opens the child. A turn_aborted is not proven for children: unknown.
+//   delivery       NOT provable. A parent response_item agent_message { author: <child agent_path>, recipient: <parent> }
+//                  recorded after the child's task_complete only shows that a message arrived: it carries no turn id,
+//                  so it cannot be tied to this child's final report (interim send_message notes look the same; the
+//                  extra encrypted_content item is a content-shape hint, not a documented marker). Codex delivery is
+//                  therefore always "unknown" and the Codex report-back cue is never produced. The observed child
+//                  state (running / finished-pending / failed / unknown) is still shown. Claude's verified cue
+//                  (agent-activity.mjs) is untouched.
+// Codex ids are prefixed "codex-" so they never collide with Claude ids. Only Codex Desktop sessions are read:
+// `codex exec` runs (originator codex_exec, the ones a Claude shell launches) stay with the Claude watcher.
+
+import { closeSync, openSync, readSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { OUTCOME_LABELS, STALE_MS } from "./agent-activity.mjs";
+
+const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const FILE_ID = /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i;
+const DESKTOP = new Set(["Codex Desktop", "codex_work_desktop"]);
+const HUMAN_TRIGGERS = new Set(["composer", "remote_ios", "user"]);
+const INITIAL_BYTES = 256 * 1024;
+const STEP_BYTES = 1024 * 1024;
+const CARRY_MAX = 4 * 1024 * 1024;
+const META_BYTES = 512 * 1024;
+const RETAIN_MS = 600000;
+const FILE_TTL_MS = 3600000;
+const SCAN_DAYS = 14;
+const SCAN_CACHE_MS = 1500;
+const FULL_RESCAN_MS = 60000; // re-list and re-stat every day folder at most this often
+const MAX_PARENTS = 5;
+const MAX_AGENTS = 20;
+const MAX_PROMPTS = 200;
+
+const ms = (value) => { const n = Date.parse(value); return Number.isFinite(n) ? n : 0; };
+const iso = (value) => (value > 0 ? new Date(value).toISOString() : null);
+const dirname = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const pad = (n) => String(n).padStart(2, "0");
+// Windows-safe folder key: one separator, no trailing slash, case-insensitive. The caller still checks the directory
+// boundary, so "Izu Office2" is not inside "Izu Office".
+const folder = (path) => String(path).replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "").toLowerCase();
+
+function readRange(path, start, length) {
+  const fd = openSync(path, "r");
+  try {
+    const buffer = Buffer.alloc(length);
+    const got = readSync(fd, buffer, 0, length, start);
+    return buffer.subarray(0, got);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// First line of a rollout: the session_meta record. Returns undefined while the line is still incomplete.
+function readMeta(path, size) {
+  const data = readRange(path, 0, Math.min(size, META_BYTES));
+  const cut = data.indexOf(0x0a);
+  if (cut < 0) return size > META_BYTES ? null : undefined;
+  let record;
+  try { record = JSON.parse(data.subarray(0, cut).toString("utf8")); } catch { return null; }
+  const meta = record?.type === "session_meta" ? record.payload : null;
+  if (!meta || typeof meta !== "object" || !THREAD_ID.test(String(meta.id ?? ""))) return null;
+  if (!DESKTOP.has(meta.originator)) return null; // codex exec and other origins are not read here
+  const base = { id: meta.id, cwd: typeof meta.cwd === "string" ? meta.cwd : "", at: ms(record.timestamp) };
+  const spawn = meta.source?.subagent?.thread_spawn;
+  if (meta.thread_source === "subagent" && spawn && THREAD_ID.test(String(spawn.parent_thread_id ?? "")) && typeof spawn.agent_path === "string" && spawn.agent_path.startsWith("/")) {
+    return { ...base, kind: "child", parentId: spawn.parent_thread_id, agentPath: spawn.agent_path.slice(0, 200) };
+  }
+  if (meta.source === "vscode" && (meta.thread_source === "user" || meta.thread_source === "agent_created_thread")) return { ...base, kind: "parent" };
+  return null;
+}
+
+function newState(file) {
+  return { ...file, offset: 0, carry: Buffer.alloc(0), baselined: false, lastSeen: 0 };
+}
+
+// Incremental line reader: bounded first read (tail), partial lines carried over, big jumps re-based silently.
+function readLines(path, state, size, wanted, initialBytes = INITIAL_BYTES) {
+  let silent = !state.baselined;
+  let start;
+  let dropFirst = false;
+  if (!state.baselined || size < state.offset) {
+    start = Math.max(0, size - initialBytes);
+    dropFirst = start > 0;
+    silent = true;
+    state.carry = Buffer.alloc(0);
+  } else if (size - state.offset > STEP_BYTES) {
+    start = size - initialBytes;
+    dropFirst = true;
+    silent = true;
+    state.carry = Buffer.alloc(0);
+  } else {
+    start = state.offset;
+  }
+  if (size <= start) { state.offset = size; return { records: [], silent }; }
+  let data = readRange(path, start, size - start);
+  state.offset = start + data.length;
+  if (dropFirst) {
+    const cut = data.indexOf(0x0a);
+    data = cut < 0 ? Buffer.alloc(0) : data.subarray(cut + 1);
+  } else if (state.carry.length) {
+    data = Buffer.concat([state.carry, data]);
+  }
+  const last = data.lastIndexOf(0x0a);
+  const complete = last < 0 ? Buffer.alloc(0) : data.subarray(0, last);
+  const rest = last < 0 ? data : data.subarray(last + 1);
+  state.carry = rest.length > CARRY_MAX ? Buffer.alloc(0) : Buffer.from(rest);
+  const records = [];
+  for (const text of complete.toString("utf8").split("\n")) {
+    if (!text || !wanted.some((token) => text.includes(token))) continue; // cheap pre-filter: skip large unrelated lines
+    try { const record = JSON.parse(text); if (record && typeof record === "object") records.push(record); } catch { /* skipped */ }
+  }
+  return { records, silent };
+}
+
+export class CodexActivity {
+  /** @param sink the AgentActivity that owns the shared event buffer (epoch, cursor, events). */
+  constructor(sink, { home = process.env.CODEX_HOME || join(homedir(), ".codex"), initialBytes = INITIAL_BYTES } = {}) {
+    this.sink = sink;
+    this.initialBytes = initialBytes; // first-read window of a thread already in progress (tests widen it)
+    this.home = home;
+    this.index = new Map(); // path -> { path, id, size, mtime, meta }
+    this.scanAt = -Infinity;
+    this.fullAt = -Infinity;
+    this.dirs = new Map(); // day folder -> mtime when last listed
+    this.stats = { listed: 0, statted: 0 }; // counters for the regression tests
+    this.parents = new Map(); // thread id -> state
+    this.children = new Map(); // thread id -> state
+    this.seenProjects = new Set();
+  }
+
+  // Day folders: today and yesterday are listed every poll (new rollouts land there); older folders are only
+  // re-listed when their mtime changes or on the periodic full pass. Tracked threads are always re-statted.
+  scan(now) {
+    if (now - this.scanAt < SCAN_CACHE_MS && now >= this.scanAt) return;
+    this.scanAt = now;
+    const full = now - this.fullAt >= FULL_RESCAN_MS || now < this.fullAt;
+    if (full) this.fullAt = now;
+    const day = new Date(now);
+    for (let back = 0; back < SCAN_DAYS; back++) {
+      const d = new Date(day.getFullYear(), day.getMonth(), day.getDate() - back);
+      const dir = join(this.home, "sessions", String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate()));
+      if (back < 2 || full) { this.listDir(dir); continue; }
+      let mtime;
+      try { mtime = statSync(dir).mtimeMs; this.stats.statted++; } catch { continue; }
+      if (this.dirs.get(dir) !== mtime) this.listDir(dir);
+      else this.restatTracked(dir);
+    }
+  }
+
+  restatTracked(dir) {
+    for (const entry of this.index.values()) {
+      if (entry.dir !== dir || !(this.parents.has(entry.id) || this.children.has(entry.id))) continue;
+      try { const st = statSync(entry.path); this.stats.statted++; entry.size = st.size; entry.mtime = st.mtimeMs; } catch { this.index.delete(entry.path); }
+    }
+  }
+
+  listDir(dir) {
+    let names;
+    try { names = readdirSync(dir); this.stats.listed++; } catch {
+      this.dirs.delete(dir);
+      for (const e of [...this.index.values()]) if (e.dir === dir) this.index.delete(e.path);
+      return;
+    }
+    try { this.dirs.set(dir, statSync(dir).mtimeMs); } catch { /* listed anyway */ }
+    const alive = new Set();
+    for (const name of names) {
+      if (!name.startsWith("rollout-") || !name.endsWith(".jsonl")) continue;
+      const id = FILE_ID.exec(name)?.[1];
+      if (!id) continue;
+      const path = join(dir, name);
+      let st;
+      try { st = statSync(path); this.stats.statted++; } catch { continue; }
+      alive.add(path);
+      let entry = this.index.get(path);
+      if (!entry) { entry = { path, dir, id, size: 0, mtime: 0, meta: undefined }; this.index.set(path, entry); }
+      entry.size = st.size;
+      entry.mtime = st.mtimeMs;
+      if (entry.meta === undefined) { try { entry.meta = readMeta(path, st.size); } catch { entry.meta = undefined; } }
+    }
+    for (const entry of [...this.index.values()]) if (entry.dir === dir && !alive.has(entry.path)) this.index.delete(entry.path);
+  }
+
+  // Observe the Codex Desktop threads whose working folder is inside `roots` and return this project's state.
+  observe(project, roots, now) {
+    this.scan(now);
+    const within = (cwd) => {
+      const normal = folder(cwd);
+      return roots.some((root) => {
+        const r = folder(root);
+        return r !== "" && (normal === r || normal.startsWith(r + "/"));
+      });
+    };
+    const entries = [...this.index.values()].filter((entry) => entry.meta);
+    const parents = entries.filter((entry) => entry.meta.kind === "parent" && within(entry.meta.cwd))
+      .sort((a, b) => b.mtime - a.mtime);
+    const chosen = new Map(parents.slice(0, MAX_PARENTS).map((entry) => [entry.id, entry]));
+    // A parent with an unfinished or undelivered child stays observed even if it drops out of the newest few.
+    for (const entry of parents) {
+      if (chosen.has(entry.id)) continue;
+      const open = [...this.children.values()].some((child) => child.parentId === entry.id && this.awaiting(child, now))
+        || entries.some((item) => item.meta.kind === "child" && item.meta.parentId === entry.id && now - item.mtime <= RETAIN_MS);
+      if (open) chosen.set(entry.id, entry);
+    }
+    const agents = [];
+    let lastPrompt = null;
+    for (const entry of chosen.values()) {
+      const state = this.parentState(entry, project, now);
+      this.readParent(state, entry);
+      if (state.lastPrompt && (!lastPrompt || state.lastPrompt.ms > lastPrompt.ms)) lastPrompt = state.lastPrompt;
+      const kids = entries.filter((item) => item.meta.kind === "child" && item.meta.parentId === entry.id);
+      for (const child of kids) {
+        const cs = this.childState(child, entry.id, project, now);
+        this.readChild(cs, child);
+        this.emitChanges(cs, project, now);
+        const snap = this.snapshot(cs, now);
+        if (snap) agents.push(snap);
+      }
+    }
+    for (const [id, state] of this.parents) if (now - state.lastSeen > FILE_TTL_MS) this.parents.delete(id);
+    for (const [id, state] of this.children) if (now - state.lastSeen > FILE_TTL_MS) this.children.delete(id);
+    this.seenProjects.add(project);
+    agents.sort((a, b) => ms(b.startedAt) - ms(a.startedAt));
+    return {
+      agents: agents.slice(0, MAX_AGENTS),
+      lastPrompt: lastPrompt ? { sessionId: "codex-" + lastPrompt.sessionId, promptId: "codex-" + lastPrompt.promptId, at: iso(lastPrompt.ms) } : null,
+    };
+  }
+
+  parentState(entry, project, now) {
+    let state = this.parents.get(entry.id);
+    if (!state) {
+      state = { ...newState(entry), threadId: entry.id, project, prompts: new Set(), lastPrompt: null };
+      this.parents.set(entry.id, state);
+    }
+    state.lastSeen = now;
+    return state;
+  }
+
+  readParent(state, entry) {
+    const first = !state.baselined || entry.size < state.offset;
+    if (first && state.baselined) { state.offset = 0; state.prompts.clear(); state.lastPrompt = null; }
+    const { records } = readLines(entry.path, state, entry.size, ['"task_started"'], this.initialBytes);
+    state.baselined = true;
+    for (const record of records) {
+      const p = record.payload ?? {};
+      const at = ms(record.timestamp);
+      if (record.type === "event_msg" && p.type === "task_started") {
+        const a = p.turn_attribution;
+        if (!a || !HUMAN_TRIGGERS.has(a.turn_trigger) || a.parent_turn_id || a.initiating_agent_path) continue; // not a human prompt
+        const turn = String(p.turn_id ?? "");
+        if (!THREAD_ID.test(turn) || state.prompts.has(turn)) continue;
+        state.prompts.add(turn);
+        if (state.prompts.size > MAX_PROMPTS) state.prompts.delete(state.prompts.values().next().value);
+        if (!state.lastPrompt || at > state.lastPrompt.ms) state.lastPrompt = { sessionId: state.threadId, promptId: turn, ms: at };
+      }
+    }
+  }
+
+  childState(entry, parentId, project, now) {
+    let state = this.children.get(entry.id);
+    if (!state) {
+      state = { ...newState(entry), threadId: entry.id, parentId, project, agentPath: entry.meta.agentPath, startMs: entry.meta.at,
+        turnMs: 0, completeMs: 0, completeError: false, abortMs: 0, activityMs: 0, emitted: { started: false, outcome: undefined } };
+      // A child file that first appears after this project's first poll is announced; one already there is a baseline.
+      state.announce = this.seenProjects.has(project);
+      if (state.announce && entry.size <= INITIAL_BYTES) state.baselined = true;
+      this.children.set(entry.id, state);
+    }
+    state.lastSeen = now;
+    return state;
+  }
+
+  readChild(state, entry) {
+    if (state.baselined && entry.size < state.offset) { state.turnMs = state.completeMs = state.abortMs = 0; state.activeTurn = undefined; state.offset = 0; state.baselined = false; }
+    const { records } = readLines(entry.path, state, entry.size, ['"task_started"', '"task_complete"', '"turn_aborted"'], this.initialBytes);
+    state.baselined = true;
+    state.activityMs = Math.max(state.activityMs, entry.mtime);
+    for (const record of records) {
+      const p = record.payload ?? {};
+      if (record.type !== "event_msg") continue;
+      const at = ms(record.timestamp);
+      if (p.type === "task_started") {
+        if (at >= state.turnMs) { state.turnMs = at; state.activeTurn = { id: typeof p.turn_id === "string" ? p.turn_id : "" }; }
+      } else if (p.type === "task_complete" || p.type === "turn_aborted") {
+        if (!this.endsActiveTurn(state, p)) continue; // an earlier or unidentified turn's end is not this turn's end
+        if (p.type === "task_complete") { if (at >= state.completeMs) { state.completeMs = at; state.completeError = Boolean(p.error); } }
+        else state.abortMs = Math.max(state.abortMs, at);
+      }
+    }
+  }
+
+  // A completion or abort counts only when this reader observed the child's active (latest started) turn with a
+  // nonempty turn_id and the end event carries that same nonempty id. If the bounded tail omitted the start, or either
+  // id is missing or different (e.g. turn A finishing after turn B started), the end is ignored: the worker stays
+  // visible and no outcome is claimed from it.
+  endsActiveTurn(child, payload) {
+    const active = child.activeTurn?.id;
+    const id = typeof payload.turn_id === "string" ? payload.turn_id : "";
+    return Boolean(active) && id === active;
+  }
+
+  // Completion of the child's CURRENT turn: a later task_started (a resumed child) supersedes the old completion.
+  doneMs(child) {
+    return child.completeMs > 0 && child.completeMs >= Math.max(child.turnMs, child.startMs) ? child.completeMs : 0;
+  }
+
+  outcome(child, now) {
+    const turn = Math.max(child.turnMs, child.startMs);
+    const quiet = Math.max(child.activityMs, turn);
+    if (child.abortMs > child.completeMs && child.abortMs >= turn) return "unknown"; // not proven for children: never success
+    const done = this.doneMs(child);
+    if (done > 0) {
+      if (child.completeError) return "failed";
+      return now - done > STALE_MS ? "unknown" : "pending"; // finished but never verified as delivered: never "completed"
+    }
+    return now - quiet > STALE_MS ? "unknown" : null;
+  }
+
+  awaiting(child, now) {
+    return now - Math.max(child.activityMs, child.completeMs, child.startMs) <= RETAIN_MS;
+  }
+
+  snapshot(child, now) {
+    const outcome = this.outcome(child, now);
+    const ended = outcome === null ? 0 : this.doneMs(child) || child.abortMs;
+    const activity = Math.max(child.activityMs, child.startMs, ended);
+    if (outcome !== null && now - activity > RETAIN_MS) return null;
+    return {
+      agentId: "codex-" + child.threadId,
+      parentSessionId: "codex-" + child.parentId,
+      agentType: "codex",
+      mode: "thread",
+      state: outcome === null ? "running" : outcome === "pending" ? "stopped" : "ended",
+      outcome,
+      label: outcome ? OUTCOME_LABELS[outcome] : null,
+      startedAt: iso(child.startMs),
+      lastActivityAt: iso(activity),
+      endedAt: iso(ended),
+      delivery: "unknown", // see the header: a parent agent_message never proves delivery for Codex
+      deliveredAt: null,
+    };
+  }
+
+  emitChanges(child, project, now) {
+    const outcome = this.outcome(child, now);
+    const common = { sessionId: "codex-" + child.parentId, agentId: "codex-" + child.threadId };
+    const silent = child.emitted.started === false && !child.announce;
+    if (silent) { child.emitted = { started: true, outcome }; return; }
+    if (!child.emitted.started) {
+      child.emitted.started = true;
+      this.sink.push("child_started", project, { ...common, agentType: "codex", mode: "thread", at: iso(child.startMs) });
+    }
+    if (outcome !== child.emitted.outcome) {
+      child.emitted.outcome = outcome;
+      if (outcome === "pending") this.sink.push("child_stopped", project, { ...common, at: iso(this.doneMs(child)) });
+      else if (outcome !== null) this.sink.push("child_finished", project, { ...common, outcome, at: iso(this.doneMs(child) || child.abortMs) });
+    }
+  }
+}
