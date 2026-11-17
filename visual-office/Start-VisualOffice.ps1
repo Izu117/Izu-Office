@@ -8,6 +8,30 @@ $app = Join-Path $repo 'runs/phase3a-lab/app'
 $items = 'package.json', 'package-lock.json', 'tsconfig.json', 'index.html', 'src', 'public', 'tests',
     'vite.config.mjs', 'cli-bridge.mjs', 'Test-ClaudeProcess.ps1',
     'runner-host.py', 'background-runner.mjs', 'session-watch.mjs', 'agent-activity.mjs', 'codex-activity.mjs'
+# Check port 4173 before staging any file, so a second launch cannot touch the running lab.
+$port = 4173
+# Vite binds 127.0.0.1, so a wildcard listener (0.0.0.0 or ::) blocks it as well.
+$listener = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
+    Where-Object { $_.LocalAddress -in '127.0.0.1', '0.0.0.0', '::' } | Select-Object -First 1
+if ($listener) {
+    $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)" -ErrorAction SilentlyContinue
+    $viteJs = ((Join-Path $app 'node_modules\vite\bin\vite.js') -replace '/', '\').ToLowerInvariant()
+    $cmd = if ($owner -and $owner.CommandLine) { ($owner.CommandLine -replace '/', '\' -replace '\\+', '\' -replace '\\\.bin\\\.\.\\', '\').ToLowerInvariant() } else { '' }
+    $isLab = $cmd.Contains($viteJs) -and $cmd.Contains("--port $port")
+    if ($isLab) {
+        try {
+            $watch = Invoke-RestMethod -Uri "http://127.0.0.1:$port/__izu/watch" -TimeoutSec 3
+            $isLab = $null -ne $watch.projects
+        } catch { $isLab = $false }
+    }
+    if ($isLab -and -not ($Install -or $RunnerFixture -or $RealRunnerSmoke)) {
+        Write-Host "Izu Office is already running (PID $($listener.OwningProcess)): http://127.0.0.1:$port/"
+        exit 0
+    }
+    if ($isLab) { throw "Izu Office already runs on port $port (PID $($listener.OwningProcess)). Stop it first, then rerun with -Install, -RunnerFixture or -RealRunnerSmoke. Nothing was copied or changed." }
+    $ownerName = if ($owner) { $owner.Name } else { 'unknown' }
+    throw "Port $port is in use by PID $($listener.OwningProcess) ($ownerName), which is not the Izu Office lab server. It was left running and nothing was copied. Stop it yourself or free the port, then rerun."
+}
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 # Files retired by spec 005 step 1. Remove them from an older staged copy so stale modules and tests cannot run.
 $retired = 'deepseek-bridge.mjs', 'Open-ProjectCli.ps1', 'src/task-queue.ts', 'src/worker-pool.ts',

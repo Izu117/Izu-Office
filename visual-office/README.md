@@ -18,6 +18,10 @@ From the Izu Office repository root, use Node.js 22.18 or newer.
 .\visual-office\Start-VisualOffice.ps1
 ```
 
+Running the launcher again while Izu Office is up prints the URL and exits with success;
+it copies nothing and leaves the server alone. A different process on port 4173, or an
+explicit `-Install` / runner switch while the viewer is up, stops with a message instead.
+
 Daily launch: `.\visual-office\Start-VisualOffice.ps1`, then open
 [Izu Office on localhost](http://127.0.0.1:4173/). That URL shows the 2D office;
 `/?scene=2d` is the same view, `/?scene=v2` opens the painted Scene V2 and
