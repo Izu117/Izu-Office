@@ -1,0 +1,10 @@
+# Research and decisions
+
+| Question | Source observations | Decision for Izu Office |
+| --- | --- | --- |
+| What to preserve? | Pixel Agents normalizes provider events before updating its state store, then delivers typed state to the view. Its standalone fork also keeps the watcher and renderer in separate modules. | Keep our watcher as the source. Project one snapshot into desk state. Do not import their watcher, provider integration, transport, or art. |
+| Why does top-down help? | Pixel Agents' tile map treats walls, void and furniture as blocked and finds paths on a four-connected grid. Four directions avoid the diagonal compensation used in our painted office. Its game loop keeps pixel edges sharp and caps elapsed time. | Begin at fixed desks with original pixel drawing and no movement loop. If walking is requested again, prototype one orthogonal route on an explicit walkability grid, with one consistent character sprite. |
+| How to show freshness? | The Page Visibility API emits a transition when a tab is shown again. Agent watchers may infer recency from incomplete logs. | Separate receipt time, recent Claude activity and observed running work. Pause polling while hidden and refresh upon return. Foreground polling is enough for this pilot. |
+| How to know it is ready? | Pixel Agents keeps its mock transcript end-to-end scenarios distinct from ordinary usage. Izu's prior stills exposed severe sprite artifacts that its passing tests did not cover. | Drive the real browser through a reproducible fixture and inspect images. Only a matched real-session transition satisfies live acceptance. |
+
+Sources: [Pixel Agents architecture](https://github.com/pixel-agents-hq/pixel-agents/blob/main/CONTRIBUTING.md), [tile map](https://github.com/pixel-agents-hq/pixel-agents/blob/main/webview-ui/src/office/layout/tileMap.ts), [game loop](https://github.com/pixel-agents-hq/pixel-agents/blob/main/webview-ui/src/office/engine/gameLoop.ts), [standalone fork](https://github.com/rolandal/pixel-agents-standalone#architecture), [Page Visibility](https://developer.mozilla.org/en-US/docs/Web/API/Page_Visibility_API).
