@@ -37,12 +37,17 @@ test("the runner card opens from prepareFixture with no composer or task in the 
   const status = calls.find((call) => call.url === "/__izu/runner/status");
   assert.ok(status, "the card polls the runner backend");
   assert.match(status.body.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  assert.notEqual(runner.show, undefined);
 });
 
-test("selecting a character restores the detail card hidden by the runner screens", () => {
-  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
-  const select = main.slice(main.indexOf("function selectAgent"), main.indexOf("function updateState"));
-  assert.match(select, /if \(showDetails\) \{\s*element\("agent-detail"\)\.hidden = false;\s*setPanel\("detail"\);/);
-  assert.match(main, /flags\.has\("phase4a-runner"\)/);
+test("the standalone runner keeps smoke before fixture when both flags are set", () => {
+  const source = stripTypeScriptTypes(readFileSync(new URL("../src/runner-page.ts", import.meta.url), "utf8"), { mode: "strip" })
+    .replace(/^import .*$/gm, "");
+  for (const [search, expected] of [["?phase4a-runner", "fixture"], ["?phase4a-smoke", "smoke"],
+    ["?phase4a-runner&phase4a-smoke", "smoke"]]) {
+    const calls = [];
+    const document = { title: "", body: { replaceChildren() {} }, querySelector: () => ({ content: { cloneNode() {} } }) };
+    const setupRunner = () => ({ prepareFixture: () => calls.push("fixture"), prepareSmoke: () => calls.push("smoke") });
+    new Function("document", "location", "setupRunner", source)(document, { search }, setupRunner);
+    assert.deepEqual(calls, [expected]);
+  }
 });

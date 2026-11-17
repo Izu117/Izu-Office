@@ -4,7 +4,7 @@
 
 ## Summary
 
-Add a browser view at `/?scene=2d`. Reuse `GET /__izu/watch`. Render one original pixel-art floor and a textual desk inspector. Keep the explicit runner entry points. T008 changes the default to `/` after the measured real-session run (T007); `?scene=v2` and `?scene=v1` keep the chibi scenes.
+Use one daily browser viewer at `/` and reuse `GET /__izu/watch`. Render one pixel-art floor, a text status for every desk and a desk inspector. T008 made 2D the default after T007. T009 sends legacy scene bookmarks to 2D and keeps the explicit runner entry points.
 
 ## Technical Context
 
@@ -16,10 +16,12 @@ Personal scope is the existing three project rooms plus the Izu watcher root. Th
 
 ## Project Structure
 
-- `visual-office/index.html` and `src/entry.ts` — routing. `/` and `?scene=2d` open the 2D office, `?scene=v2` and `?scene=v1` open the chibi scenes, and the runner flags keep precedence.
+- `visual-office/index.html` and `src/entry.ts` — route ordinary visits and old scene bookmarks to 2D. The runner flags load `src/runner-page.ts`, which mounts the existing runner controls independently of the old scene.
 - `visual-office/src/office-2d.ts` and `office-2d.css` — desk UI, polling, and original floor drawing.
 - `visual-office/src/office-snapshot.ts` — validated projection of the existing watcher response.
 - `visual-office/tests/office-2d.test.mjs` — projection and routing regressions.
 - `specs/007-office-2d/` — decisions, acceptance and handoff.
 
-Stop after the four desk states, source failure and recovery, and responsive browser checks. Any further animation is outside this pass. The default switch is T008.
+T010 disconnects the old renderer from the runner and excludes the legacy art from the build. Preserve the watcher and existing runner approval flow.
+
+T011 (desktop 2560×1440): `office-rooms.ts` exports `pixelScale`; `office-2d.ts` `fitFloor` sizes the canvas backing store to floor × integer scale (CSS size = backing / DPR) and draws through the same transform, hit-testing in floor units. Below 2× the canvas stays fluid (390 px and 1440 px behavior unchanged). `office-2d.css` widens the shell, fixes the inspector at 440 px beside the floor and raises the root font size at ≥2200 px. The workshop hides the facts list and update time. No new art, package or AGY call.

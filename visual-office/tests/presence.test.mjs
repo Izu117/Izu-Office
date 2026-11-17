@@ -59,11 +59,11 @@ test("payload guard rejects anything that is not the watch shape", () => {
   }
 });
 
-test("main.ts polls the watch endpoint with GET only and keeps the demo as fallback", () => {
-  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
-  assert.match(main, /fetch\("\/__izu\/watch"/);
-  assert.doesNotMatch(main, /method:\s*"(POST|PUT|DELETE)"/);
-  assert.match(main, /isWatchPayload/);
+test("the 2D viewer polls the watch endpoint with GET only", () => {
+  const viewer = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
+  assert.match(viewer, /fetch\("\/__izu\/watch"/);
+  assert.doesNotMatch(viewer, /method:\s*"(POST|PUT|DELETE)"/);
+  assert.match(viewer, /officeSnapshot/);
 });
 
 test("the Izu Office root (hub room) makes Claude work but never wakes a project Sol or Gemini", () => {

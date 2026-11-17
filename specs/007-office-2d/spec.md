@@ -1,7 +1,7 @@
 # Feature Specification: A small live 2D office
 
 **Created**: 2026-11-17  
-**Status**: 2D pilot
+**Status**: Daily 2D viewer
 
 ## User Scenarios & Testing
 
@@ -15,9 +15,9 @@ The owner opens one floor with desks for LoRA, Hốc List, Auto and Izu Office. 
 
 The owner can distinguish a quiet office from a missing connection. Initial failure shows no activity claims. After a successful update, failure marks the last snapshot stale and shows its time. Returning to the tab refreshes the snapshot.
 
-### User Story 3 - Try the 2D pilot (P2)
+### User Story 3 - Read the floor at a glance (P2)
 
-The owner can open the pilot directly and return to the existing office. The floor remains readable at 390 px and 1440 px. Desk selection works with a keyboard.
+The owner can read every room's current state without selecting it. The floor remains readable at 390 px and 1440 px. Desk selection works with a keyboard. Existing scene bookmarks open the 2D viewer.
 
 ### Edge Cases
 
@@ -28,13 +28,16 @@ A valid response can contain zero activity. Missing or malformed project data mu
 - **FR-001** Show one top-down floor and four fixed project desks. Each desk has an identifiable person and a visible change when activity is observed.
 - **FR-002** Distinguish recent Claude activity from an observed running child or delegation. A quiet desk means no signal in the latest snapshot.
 - **FR-003** Show connecting, connected, stale and unavailable states, with the time of the last successful update when available.
-- **FR-004** Let users select projects by keyboard or pointer. Display project name and state in text as well as on the map.
-- **FR-005** Keep the pilot read-only and directly addressable. Work dispatch, chat, automatic walking, arcade, sofa and generated art are outside this release.
+- **FR-004** Let users select projects by keyboard or pointer. Display the current state of every room in text, including when data is unavailable.
+- **FR-005** Keep the viewer read-only and directly addressable. The old scene bookmarks open the 2D viewer. The explicit runner entries keep their current behavior. Work dispatch, chat, automatic walking, arcade, sofa and generated art are outside this release.
 
 ### Key Entities
 
 - **Project desk**: project, visual identity, current or last observed activity.
 - **Watcher snapshot**: connection state, last successful update and per-project signals.
+
+- **FR-006** At desktop 2560×1440 the floor plan is the primary view with the selected-room inspector beside it. The floor scales by whole device pixels (never stretched) and room names, selection outlines and status text read at 100% browser zoom.
+- **FR-007** Selecting the unassigned workshop shows only its title and “Chưa chọn dự án”: no watcher rows and no update time. Watched rooms keep their details.
 
 ## Success Criteria
 
@@ -42,6 +45,8 @@ A valid response can contain zero activity. Missing or malformed project data mu
 - **SC-002** Browser evidence shows source loss and recovery without claiming stale activity is current.
 - **SC-003** The 390 px and 1440 px views have no horizontal page overflow. All desks are selectable by keyboard.
 - **SC-004** A live acceptance run records a real session and the matching project change with elapsed time. A simulated run proves the integration only.
+
+- **SC-005** Visual acceptance viewport for the desktop pass is 2560×1440 at 100% zoom: (a) the floor plan is sharp and readable, (b) the workshop selection shows no watcher fields. A native-resolution PNG with CSS viewport and DPR is recorded in `handoff.md`.
 
 ## Assumptions
 

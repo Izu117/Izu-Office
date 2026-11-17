@@ -18,12 +18,6 @@ export function setupRunner(onExecution?: (project: string, state: string) => vo
   let approval: Approval | undefined;
   let timer: ReturnType<typeof setTimeout>;
   let generation = 0;
-  const activity = document.createElement("p");
-  activity.className = "feed-entry muted";
-  activity.hidden = true;
-  activity.setAttribute("role", "status");
-  document.getElementById("feed-panel")!.prepend(activity);
-
   async function request<T>(action: string, data: object): Promise<T> {
     const response = await fetch("/__izu/runner/" + action, {
       method: "POST", headers: { "Content-Type": "application/json", "X-Izu-Cli": "1" },
@@ -46,10 +40,6 @@ export function setupRunner(onExecution?: (project: string, state: string) => vo
     stop.hidden = snapshot.state !== "RUNNING";
     node<HTMLButtonElement>("review").disabled = snapshot.state === "RUNNING";
     timeout.disabled = snapshot.state === "RUNNING" || draft?.project === "smoke";
-    if (snapshot.id && snapshot.state !== "DRAFT") {
-      activity.hidden = false;
-      activity.textContent = "Codex Sol · " + snapshot.id.slice(0, 8) + " · " + text;
-    }
   }
 
   async function poll(current: Draft, epoch: number) {
@@ -141,12 +131,10 @@ export function setupRunner(onExecution?: (project: string, state: string) => vo
   }
 
   return {
-    review,
     async prepareSmoke() {
       try {
         const prepared = await request<Draft>("smoke", {});
         if (!prepared.id) return;
-        document.getElementById("detail-panel")!.prepend(card);
         draft = prepared;
         card.hidden = false;
         timeout.value = String(prepared.seconds);
@@ -163,7 +151,6 @@ export function setupRunner(onExecution?: (project: string, state: string) => vo
         render({ state: "UNKNOWN", activity: "Không đọc được smoke draft." });
       }
     },
-    show,
     // Entry point that does not depend on any task UI: a fixed synthetic draft for the fixture runner
     // (or the BLOCKED approval screen when the backend is not in fixture mode).
     prepareFixture() {

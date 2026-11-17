@@ -10,22 +10,23 @@ test("the page has no composer, CLI launcher, task queue or DeepSeek run control
     "deepseek-cancel", "deepseek-files", "worker-form", "task-detail-card", "legacy-notes", "queued-count"]) {
     assert.doesNotMatch(html, new RegExp('id="' + gone + '"'), gone + " must stay removed");
   }
-  const main = read("src/main.ts");
-  assert.doesNotMatch(main, /task-queue|worker-pool|__izu\/(cli|ds)|localStorage|enqueue|recoverInterruptedRuns/);
+  assert.doesNotMatch(read("src/office-2d.ts"), /task-queue|worker-pool|__izu\/(cli|ds|runner)|localStorage|enqueue|recoverInterruptedRuns/);
 });
 
-test("every element id the page scripts look up exists in index.html", () => {
+test("every runner control exists in its HTML template", () => {
   const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map((match) => match[1]));
   const lookups = [];
-  for (const match of read("src/main.ts").matchAll(/(?:element(?:<[^>(]*>)?|getElementById)\("([^"]+)"\)/g)) lookups.push(match[1]);
-  for (const match of read("src/runner-ui.ts").matchAll(/getElementById\("([^"]+)"\)/g)) lookups.push(match[1]);
   for (const match of read("src/runner-ui.ts").matchAll(/node(?:<[^>(]*>)?\("([^"]+)"\)/g)) lookups.push("runner-" + match[1]);
-  assert.ok(lookups.length > 20);
+  assert.ok(lookups.length >= 8);
   for (const id of lookups) assert.ok(ids.has(id), "index.html is missing #" + id);
 });
 
-test("the runner (spec 001) keeps its markup and its feed anchor", () => {
-  for (const id of ["feed-panel", "detail-panel", "runner-card", "runner-review", "runner-approve", "runner-reject", "runner-stop"]) {
-    assert.match(html, new RegExp('id="' + id + '"'));
+test("the runner controls are inert on the daily page", () => {
+  const template = html.match(/<template id="runner-page">([\s\S]*?)<\/template>/);
+  assert.ok(template);
+  for (const id of ["runner-card", "runner-review", "runner-approve", "runner-reject", "runner-stop"]) {
+    assert.match(template[1], new RegExp('id="' + id + '"'));
+    assert.doesNotMatch(html.replace(template[0], ""), new RegExp('id="' + id + '"'));
   }
+  assert.doesNotMatch(html, /office-canvas|CHIBI WORKSPACE/);
 });
