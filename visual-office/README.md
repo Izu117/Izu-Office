@@ -1,10 +1,10 @@
 # Izu Office Visual Prototype
 
-Izu Office is a viewer-only isometric office for the LoRA, Hốc List and Auto
-projects. Scene V2 (the painted backdrop) is the default. The app binds to
-Windows loopback and uses local assets. Characters and tasks start from
-synthetic demo data; a read-only local watcher adds live Claude Code presence
-(see "Chỉ xem" below). It has no IMAO, model or provider connection.
+Izu Office is a viewer-only local office. The 2D office is the default view. Scene V2
+(the painted backdrop) and Scene V1 stay available by flag. The app binds to
+Windows loopback and uses local assets. The 2D view reads the watcher from
+startup. The chibi scenes start with demo activity and then read the same watcher
+(see "Chỉ xem" below). The viewer has no model or provider connection.
 
 ## Run on Windows
 
@@ -19,10 +19,19 @@ From the Izu Office repository root, use Node.js 22.18 or newer.
 ```
 
 Daily launch: `.\visual-office\Start-VisualOffice.ps1`, then open
-[Izu Office on localhost](http://127.0.0.1:4173/). That URL shows Scene V2;
-`/?scene=v2` is the same scene, and `/?scene=v1` opens the old scene. Stop Vite
+[Izu Office on localhost](http://127.0.0.1:4173/). That URL shows the 2D office;
+`/?scene=2d` is the same view, `/?scene=v2` opens the painted Scene V2 and
+`/?scene=v1` opens the old scene. `?phase4a-runner` and `?phase4a-smoke` keep
+precedence over every scene flag. Stop Vite
 with Ctrl+C in its terminal. The script stages source and dependencies under
 `runs/phase3a-lab/app`.
+
+The [2D office](http://127.0.0.1:4173/) has fixed desks for the
+three projects and Izu Office. Select a desk to inspect its last observed activity.
+Its connection badge separates a quiet office from stale or unavailable data.
+See the [2D quickstart](../specs/007-office-2d/quickstart.md) and the
+[migration handoff](../specs/007-office-2d/handoff.md) for live verification and
+the status of each renderer.
 
 Scene V2 controls: select a room tab to move the camera (each room is framed
 from a focus point in `scene.json`, falling back to the room's seat centre),
