@@ -11,81 +11,50 @@
    "id": "claude",
    "agent": "claude",
    "room": "hub",
-   "x": 668,
-   "y": 135,
-   "face": "se",
-   "via": "plat",
-   "overlay": {
-    "file": "actors/claude.png",
-    "x": 652,
-    "y": 73,
-    "w": 57,
-    "h": 86
-   }
+   "x": 700,
+   "y": 212,
+   "face": "ne",
+   "via": "plat"
   },
   {
    "id": "lora-1",
    "agent": "sol-lab",
    "room": "lora",
-   "x": 450,
-   "y": 310,
+   "x": 432,
+   "y": 336,
    "face": "ne",
-   "via": "lora",
-   "overlay": {
-    "file": "actors/sol_lora_stand.png",
-    "x": 422,
-    "y": 226,
-    "w": 57,
-    "h": 119
-   }
+   "via": "lora"
   },
   {
    "id": "hoc-1",
    "agent": "sol-web",
    "room": "hoc",
-   "x": 467,
-   "y": 425,
+   "x": 430,
+   "y": 442,
    "face": "se",
-   "via": "w1",
-   "overlay": {
-    "file": "actors/sol_hoc_seated.png",
-    "x": 448,
-    "y": 372,
-    "w": 65,
-    "h": 78
-   }
+   "via": "w1"
   },
   {
    "id": "hoc-2",
    "agent": "gemini",
    "room": "hoc",
-   "x": 946,
-   "y": 435,
+   "x": 992,
+   "y": 452,
    "face": "sw",
-   "via": "auto-in",
-   "overlay": {
-    "file": "actors/gemini_seated.png",
-    "x": 903,
-    "y": 389,
-    "w": 54,
-    "h": 76
-   }
+   "via": "auto",
+   "keepout": [
+    48,
+    76
+   ]
   },
   {
    "id": "auto-1",
    "agent": "sol-game",
    "room": "auto",
-   "x": 628,
-   "y": 345,
+   "x": 594,
+   "y": 352,
    "face": "se",
-   "via": "wn",
-   "overlay": {
-    "file": "actors/sol_center_seated.png",
-    "x": 619,
-    "y": 297,
-    "w": 47,
-    "h": 72
-   }
+   "via": "wn"
   },
   {
    "id": "pool-1",
@@ -125,15 +94,8 @@
    "room": "lora",
    "x": 372,
    "y": 352,
-   "face": "se",
-   "via": "lora",
-   "overlay": {
-    "file": "actors/claude_lora_seated.png",
-    "x": 333,
-    "y": 233,
-    "w": 74,
-    "h": 128
-   }
+   "face": "ne",
+   "via": "lora"
   },
   {
    "id": "claude-hoc",
@@ -148,119 +110,69 @@
    "id": "claude-auto",
    "agent": "claude-auto",
    "room": "auto",
-   "x": 775,
-   "y": 372,
-   "face": "se",
+   "x": 792,
+   "y": 384,
+   "face": "sw",
    "via": "mid"
   }
  ],
  "rest": [
   {
-   "id": "sofa-1",
-   "x": 841,
-   "y": 590,
-   "pose": "sit",
-   "via": "w15",
-   "overlay": {
-    "file": "actors/gemini_sofa.png",
-    "x": 817,
-    "y": 523,
-    "w": 67,
-    "h": 99
-   },
-   "agents": [
-    "gemini"
-   ]
+   "id": "coffee-1",
+   "x": 502,
+   "y": 604,
+   "pose": "stand",
+   "via": "w17",
+   "face": "sw"
   },
   {
-   "id": "sofa-2",
-   "x": 911,
-   "y": 620,
-   "pose": "sit",
-   "via": "w12",
-   "overlay": {
-    "file": "actors/sol_sofa.png",
-    "x": 884,
-    "y": 537,
-    "w": 66,
-    "h": 113
-   },
-   "agents": [
-    "sol-web",
-    "sol-lab",
-    "sol-game"
-   ]
-  },
-  {
-   "id": "stool-1",
-   "x": 427,
-   "y": 645,
-   "pose": "sit",
-   "via": "w20",
-   "overlay": {
-    "file": "actors/coffee_break.png",
-    "x": 285,
-    "y": 518,
-    "w": 173,
-    "h": 115
-   },
-   "agents": [
-    "sol-lab",
-    "sol-game",
-    "sol-web"
-   ]
-  },
-  {
-   "id": "stool-2",
-   "x": 470,
-   "y": 615,
-   "pose": "sit",
-   "via": "w20",
-   "overlay": {
-    "file": "actors/claude_stool.png",
-    "x": 436,
-    "y": 531,
-    "w": 66,
-    "h": 114
-   },
-   "agents": [
-    "claude"
-   ]
+   "id": "coffee-2",
+   "x": 538,
+   "y": 628,
+   "pose": "stand",
+   "via": "w17",
+   "face": "sw"
   },
   {
    "id": "arcade",
    "x": 1020,
    "y": 650,
    "pose": "stand",
-   "via": "w12"
+   "via": "w12",
+   "face": "ne",
+   "turnMs": 280
   },
   {
    "id": "cooler",
    "x": 1255,
    "y": 515,
    "pose": "stand",
-   "via": "w10"
+   "via": "w10",
+   "face": "ne"
   },
   {
    "id": "atm",
    "x": 1010,
    "y": 355,
    "pose": "stand",
-   "via": "auto"
+   "via": "c2",
+   "face": "ne"
   },
   {
    "id": "board",
    "x": 925,
    "y": 330,
    "pose": "stand",
-   "via": "auto-in"
+   "via": "auto-in",
+   "face": "nw"
   },
   {
    "id": "plants",
    "x": 275,
    "y": 482,
    "pose": "stand",
-   "via": "w1"
+   "via": "w1",
+   "face": "nw"
   },
   {
    "id": "chat",
@@ -268,18 +180,7 @@
    "y": 455,
    "pose": "stand",
    "via": "w14",
-   "overlay": {
-    "file": "actors/sol_chat_stand.png",
-    "x": 734,
-    "y": 345,
-    "w": 56,
-    "h": 112
-   },
-   "agents": [
-    "sol-game",
-    "sol-lab",
-    "sol-web"
-   ]
+   "face": "nw"
   }
  ],
  "nodes": {
@@ -307,16 +208,12 @@
    1000,
    400
   ],
-  "w9": [
-   1090,
-   470
-  ],
   "w10": [
    1230,
    520
   ],
   "w11": [
-   1000,
+   1022,
    525
   ],
   "w12": [
@@ -374,6 +271,42 @@
   "wc": [
    680,
    455
+  ],
+  "w14b": [
+   806,
+   545
+  ],
+  "w19b": [
+   478,
+   548
+  ],
+  "g1": [
+   1090,
+   436
+  ],
+  "g2": [
+   1198,
+   438
+  ],
+  "g3": [
+   1200,
+   486
+  ],
+  "w11a": [
+   1024,
+   440
+  ],
+  "wn2": [
+   444,
+   404
+  ],
+  "c1": [
+   940,
+   372
+  ],
+  "c2": [
+   1046,
+   372
   ]
  },
  "edges": [
@@ -398,22 +331,6 @@
    "auto"
   ],
   [
-   "auto",
-   "w9"
-  ],
-  [
-   "w9",
-   "w10"
-  ],
-  [
-   "auto",
-   "w11"
-  ],
-  [
-   "w9",
-   "w11"
-  ],
-  [
    "w11",
    "w12"
   ],
@@ -423,6 +340,10 @@
   ],
   [
    "w14",
+   "w14b"
+  ],
+  [
+   "w14b",
    "w15"
   ],
   [
@@ -436,10 +357,6 @@
   [
    "wg",
    "wn"
-  ],
-  [
-   "wn",
-   "w1"
   ],
   [
    "w15",
@@ -459,6 +376,10 @@
   ],
   [
    "w18",
+   "w19b"
+  ],
+  [
+   "w19b",
    "w19"
   ],
   [
@@ -472,6 +393,50 @@
   [
    "lora2",
    "lora"
+  ],
+  [
+   "g1",
+   "g2"
+  ],
+  [
+   "g2",
+   "g3"
+  ],
+  [
+   "g3",
+   "w10"
+  ],
+  [
+   "auto",
+   "w11a"
+  ],
+  [
+   "w11a",
+   "w11"
+  ],
+  [
+   "wn",
+   "wn2"
+  ],
+  [
+   "wn2",
+   "w1"
+  ],
+  [
+   "auto-in",
+   "c1"
+  ],
+  [
+   "c1",
+   "c2"
+  ],
+  [
+   "c2",
+   "g1"
+  ],
+  [
+   "auto",
+   "c2"
   ]
  ],
  "occluders": [
@@ -1129,8 +1094,8 @@
    },
    "auto": {
     "approach": [
-     818,
-     390
+     834,
+     398
     ],
     "route": [
      [
@@ -1253,8 +1218,8 @@
       500
      ],
      [
-      818,
-      390
+      834,
+      398
      ],
      [
       797,
@@ -1311,5 +1276,17 @@
     ]
    }
   }
+ },
+ "floor": {
+  "front": [
+   [
+    880,
+    758
+   ],
+   [
+    1375,
+    511
+   ]
+  ]
  }
 }

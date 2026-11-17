@@ -110,7 +110,7 @@ class Figure {
     this.path = path;
     this.index = 1;
     this.speed = speed;
-    this.elapsed = 0;
+    this.elapsed = this.walker.standMs(); // the stride starts on the standing cell
     this.onArrive = onArrive;
     this.place(path[0][0], path[0][1]);
   }
