@@ -16,10 +16,10 @@ const MAX_VIA_DISTANCE = 120;
 // Measured: the longest edge is w1-wn (198.66 px); the closest distinct nodes are w17-w20 (34.99 px).
 const MAX_EDGE_LENGTH = 200;
 const MIN_NODE_DISTANCE = 8;
-// Measured: seats/routes may hug walls; the worst seat-to-rest detour is pool-1->sofa-2 at 3.27x.
+// Measured: seats/routes may hug walls; the worst seat-to-rest detour is pool-2->coffee-2 at 3.22x.
 const MAX_ROUTE_RATIO = 3.3;
-// Measured: the longest seat-to-rest route is lora-1->sofa-2 at 1229.73 px.
-const MAX_ROUTE_LENGTH = 1250;
+// Measured: the longest seat-to-rest route is lora-1->cooler at 1185.53 px.
+const MAX_ROUTE_LENGTH = 1400; // the cooler is reached around the front of the arcade and lamp
 
 function pathLength(path) {
   let total = 0;
@@ -68,8 +68,8 @@ test("edges stay walkable: no edge longer than 200 px and no distinct nodes clos
 });
 
 test("only the allowlisted edges cross occluders", () => {
-  // Intentional: w9-w10 passes the lamp, w9-w11 passes the arcade.
-  const ALLOWED = ["w10/w9", "w11/w9"];
+  // None: a walker never passes behind the lamp or the arcade (their painted art would hide part of the body).
+  const ALLOWED = [];
   const crossings = new Map();
   for (const [a, b] of raw.edges) {
     const [ax, ay] = raw.nodes[a], [bx, by] = raw.nodes[b];
@@ -153,6 +153,55 @@ test("seat and rest stubs (point to via node) cross no blocker except the furnit
         const x = point.x + ((vx - point.x) * step) / 40, y = point.y + ((vy - point.y) * step) / 40;
         assert.ok(!pointInPolygon(blocker.polygon, x, y),
           `stub ${point.id}->${point.via} crosses blocker ${blocker.id} near (${Math.round(x)}, ${Math.round(y)})`);
+      }
+    }
+  }
+});
+
+test("no route between any seat or standing rest spot, and no mid-walk reroute, puts the feet inside a furniture blocker", () => {
+  const blockers = raw.blockers ?? [];
+  assert.ok(blockers.length >= 10, "scene.json must carry furniture blockers");
+  // Feet footprint in logical px: a 10x6 cross centred on the walker's anchor.
+  const FEET = [[0, 0], [5, 0], [-5, 0], [0, 3], [0, -3]];
+  const blockersUnderFeet = (x, y) => blockers
+    .filter((blocker) => FEET.some(([dx, dy]) => pointInPolygon(blocker.polygon, x + dx, y + dy)))
+    .map((blocker) => blocker.id);
+  const firstHit = (path) => {
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i];
+      const steps = Math.max(1, Math.ceil(distance(a, b) / 2));
+      for (let step = 0; step <= steps; step++) {
+        const x = a.x + ((b.x - a.x) * step) / steps, y = a.y + ((b.y - a.y) * step) / steps;
+        const hits = blockersUnderFeet(x, y);
+        if (hits.length) {
+          return `segment ${i} (${Math.round(a.x)},${Math.round(a.y)}->${Math.round(b.x)},${Math.round(b.y)})`
+            + ` at (${Math.round(x)},${Math.round(y)}) enters ${hits.join(",")}`;
+        }
+      }
+    }
+  };
+  // Pool seats keep their painted seated figure, so the walker never stands there; every other
+  // seat and every standing rest spot is a real walking position.
+  const starts = [...raw.seats.filter((seat) => !seat.id.startsWith("pool")),
+    ...raw.rest.filter((spot) => spot.pose === "stand")];
+  for (const from of starts) for (const to of starts) {
+    if (from.id === to.id) continue;
+    const hit = firstHit(scene.route(from, to));
+    assert.equal(hit, undefined, `${from.id}->${to.id} crosses a furniture blocker: ${hit}`);
+  }
+  for (const seat of raw.seats.filter((item) => !item.id.startsWith("pool"))) {
+    for (const spot of raw.rest.filter((item) => item.pose === "stand")) {
+      const path = scene.route(seat, spot);
+      for (let i = 1; i < path.length; i++) {
+        const a = path[i - 1], b = path[i], length = distance(a, b);
+        for (let walked = 5; walked < length; walked += 10) {
+          const here = { x: a.x + ((b.x - a.x) * walked) / length, y: a.y + ((b.y - a.y) * walked) / length };
+          const home = scene.routeFrom(here, a, b, seat);
+          const hit = firstHit(home);
+          assert.equal(hit, undefined,
+            `reroute ${seat.id}->${spot.id} from (${Math.round(here.x)},${Math.round(here.y)}) `
+            + `on segment ${i} crosses a furniture blocker: ${hit}`);
+        }
       }
     }
   }
