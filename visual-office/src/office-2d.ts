@@ -1,5 +1,6 @@
 import "./office-2d.css";
 import { officeSnapshot, type Connection, type DeskState, type OfficeSnapshot } from "./office-snapshot";
+import { cursorActive, cursorLit, BLINK_HALF_MS } from "./desk-cursor";
 import { CORRIDOR_HEIGHT, ROOM_HEIGHT, ROOM_WIDTH, pixelScale, planFloor, roomAt, rooms, type RoomConfig } from "./office-rooms";
 
 type RoomState = DeskState | "unknown" | "unassigned";
@@ -85,6 +86,9 @@ let selected = rooms[0].id;
 let connection: Connection = "connecting";
 let snapshot: OfficeSnapshot | null = null;
 let receivedAt = 0;
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+let blinkTimer = 0;
+let cursorOn = false;
 let pending = false;
 let painted = "";
 let scale = 1;
@@ -130,6 +134,8 @@ function drawDesk(x: number, y: number, project: RoomConfig["palette"], state: R
   box(x - 4, y + 8, 21, 10, lit ? "#7cd2a0" : "#6a7976");
   box(x - 1, y + 11, lit ? 13 : 7, 1, lit ? "#e1f6ce" : "#8b9b93");
   if (lit) box(x - 1, y + 14, 8, 1, "#336554");
+  // Only a running desk gets the cursor; recent, quiet and unassigned rooms stay still.
+  if (state === "running" && cursorOn) box(x + 9, y + 13, 2, 3, "#e1f6ce");
   box(x + 4, y + 22, 5, 3, "#53554e");
   box(x + 1, y + 25, 11, 1, "#373b36");
 }
@@ -322,12 +328,26 @@ function render(): void {
   delegationsSignal.textContent = desk?.delegations.toString() ?? "—";
   facts.hidden = lastUpdate.hidden = !room.watchKey;
   lastUpdate.textContent = snapshot ? `Cập nhật lúc ${formatTime.format(snapshot.at)} (GMT+7)` : "Chưa nhận dữ liệu.";
-  const drawing = scale + selected + rooms.map((item) => projectButtons.get(item.id)!.dataset.state).join(",");
+  const running = rooms.some((item) => cursorActive(cursorInput(item)));
+  cursorOn = running && cursorLit(Date.now());
+  const drawing = scale + selected + rooms.map((item) => projectButtons.get(item.id)!.dataset.state).join(",") + (running ? (cursorOn ? "+" : "-") : "");
   if (drawing !== painted) {
     drawFloor();
     painted = drawing;
   }
+  syncBlink(running);
 }
+
+function cursorInput(room: RoomConfig) {
+  return { state: roomState(room), connection, hidden: document.hidden, reducedMotion: reducedMotion.matches };
+}
+
+/** The timer exists only while some room is running on live data; it is cleared the moment that stops being true. */
+function syncBlink(running: boolean): void {
+  if (running && !blinkTimer) blinkTimer = window.setInterval(render, BLINK_HALF_MS);
+  else if (!running && blinkTimer) { window.clearInterval(blinkTimer); blinkTimer = 0; }
+}
+reducedMotion.addEventListener("change", render);
 
 /**
  * At wide viewports the canvas gets a whole-number scale in device pixels (backing store = floor x scale, CSS size = backing / DPR),
@@ -398,7 +418,7 @@ async function poll(): Promise<void> {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) return;
+  if (document.hidden) { render(); return; }
   if (snapshot && Date.now() - receivedAt >= 9000) {
     connection = "stale";
     render();

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { stripTypeScriptTypes } from "node:module";
 import { officeSnapshot } from "../src/office-snapshot.ts";
+import { BLINK_HALF_MS, cursorActive, cursorLit } from "../src/desk-cursor.ts";
 import { ROOM_HEIGHT, ROOM_WIDTH, pixelScale, planFloor, roomAt, rooms, watchKeys } from "../src/office-rooms.ts";
 
 const makePayload = () => ({
@@ -158,4 +159,27 @@ test("the workshop inspector shows only its title and the unassigned label", () 
   const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
   assert.match(page, /facts\.hidden = lastUpdate\.hidden = !room\.watchKey/);
   assert.match(page, /!room\.watchKey \? "Chưa chọn dự án"/);
+});
+
+test("the cursor runs only for a running room on live data, on a visible tab, without reduced motion", () => {
+  const live = { state: "running", connection: "connected", hidden: false, reducedMotion: false };
+  assert.equal(cursorActive(live), true);
+  for (const state of ["recent", "quiet", "unassigned", "unknown"]) assert.equal(cursorActive({ ...live, state }), false, state + " stays still");
+  assert.equal(cursorActive({ ...live, connection: "stale" }), false, "stale data stops it");
+  assert.equal(cursorActive({ ...live, connection: "unavailable" }), false);
+  assert.equal(cursorActive({ ...live, hidden: true }), false, "a hidden tab stops it");
+  assert.equal(cursorActive({ ...live, reducedMotion: true }), false, "reduced motion stops it");
+});
+
+test("the cursor blinks slowly and the page wires it only to the running desk", () => {
+  assert.ok(BLINK_HALF_MS >= 500, "slow blink");
+  assert.equal(cursorLit(0), true);
+  assert.equal(cursorLit(BLINK_HALF_MS), false);
+  assert.equal(cursorLit(2 * BLINK_HALF_MS), true);
+  const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
+  assert.match(page, /state === "running" && cursorOn/);
+  assert.match(page, /prefers-reduced-motion: reduce/);
+  assert.match(page, /clearInterval\(blinkTimer\)/);
+  assert.match(page, /if \(document\.hidden\) \{ render\(\); return; \}/);
+  assert.equal((page.match(/setInterval\(/g) ?? []).length, 2, "poll timer plus the conditional blink timer only");
 });

@@ -22,7 +22,8 @@
 - [x] T009 Retire the chibi viewer entries in `visual-office/src/entry.ts` and show every room's state as text in `visual-office/src/office-2d.ts`. Verify old bookmarks, runner precedence and the room labels.
 - [x] T010 Mount the runner controls independently in `visual-office/src/runner-page.ts` and exclude old public art in `visual-office/vite.config.mjs`. Verify the two entries, watcher access, runner approval UI and build contents.
 - [x] T011 Finish the desktop 2560×1440 pass in `visual-office/src/office-rooms.ts`, `office-2d.ts`, `office-2d.css` and `tests/office-2d.test.mjs`. Integer canvas scale, floor plan beside the inspector, workshop without watcher fields. Covers FR-006, FR-007, SC-005; record the 2K screenshot, CSS viewport and DPR in `handoff.md`.
+- [x] T012 Add a slow blinking cursor (700 ms on, 700 ms off) to the desk monitor of a room whose observed state is `running`, in `visual-office/src/desk-cursor.ts` and `office-2d.ts`, with tests in `tests/office-2d.test.mjs`. It stops when the room is `recent`, `quiet` or unassigned, when data is stale or unavailable, when the tab is hidden, and under `prefers-reduced-motion`; the blink timer exists only while a room is running. Layout, props and the watcher are unchanged. Browser checks used synthetic watch data and a simulated hidden tab; acceptance with a real running worker is pending.
 
 ## Dependencies & Execution Order
 
-T001 → T002 → T003/T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011. Use one writer; fixture acceptance and real-session promotion are distinct.
+T001 → T002 → T003/T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011 → T012. Use one writer; fixture acceptance and real-session promotion are distinct.
