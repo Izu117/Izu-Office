@@ -7,6 +7,7 @@ import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { defaultActivity } from "./agent-activity.mjs";
+import { CodexActivity } from "./codex-activity.mjs";
 import { projectRoots } from "./cli-bridge.mjs";
 
 const DEFAULT_READ_BYTES = 256 * 1024;
@@ -202,7 +203,7 @@ function readTail(file, readBytes) {
   }
 }
 
-function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity }) {
+function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex }) {
   let extra = [];
   try { extra = listWorktrees(root, now); } catch { extra = []; }
   if (!Array.isArray(extra)) extra = [];
@@ -245,6 +246,17 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
   } catch {
     // Unreadable activity state never breaks the watch payload.
   }
+  try {
+    // Codex Desktop threads (read-only, distinct "codex-" ids): merged into the same additive fields.
+    const seen = codex?.observe(id, [root, ...extra.filter((value) => typeof value === "string" && value)], now);
+    if (seen) {
+      project.agents = [...project.agents, ...seen.agents].sort((a, b) => Date.parse(b.startedAt ?? "") - Date.parse(a.startedAt ?? "")).slice(0, 20);
+      const later = (value) => Date.parse(value?.at ?? "") || 0;
+      if (later(seen.lastPrompt) > later(project.lastPrompt)) project.lastPrompt = seen.lastPrompt;
+    }
+  } catch {
+    // An unreadable Codex home never breaks the watch payload.
+  }
 
   project.claude.sessions = files.length;
   if (files.length) {
@@ -283,6 +295,7 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
 
 // Watch-only roots: the three project rooms plus Izu Office itself (shown in the hub room).
 // Kept apart from cli-bridge's projectRoots so the Codex runner allowlist is never widened.
+const defaultCodex = new CodexActivity(defaultActivity);
 export const watchRoots = new Map([...projectRoots, ["izu", "G:\\AI-Workstation\\Izu Office"]]);
 
 export function watchProjects({
@@ -294,12 +307,14 @@ export function watchProjects({
   listWorktrees = cachedWorktrees,
   caseInsensitive = CASE_INSENSITIVE_FS,
   activity = defaultActivity,
+  // Codex Desktop source: on for the shared default activity, off for injected test instances unless passed in.
+  codex = activity === defaultActivity ? defaultCodex : undefined,
   since,
   epoch,
 } = {}) {
   const projects = {};
   for (const [id, root] of roots) {
-    projects[id] = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity });
+    projects[id] = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex });
   }
   return {
     projects,
