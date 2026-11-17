@@ -3,95 +3,34 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#edf3fb">
+  <meta name="theme-color" content="#f4f1e8">
   <link rel="icon" href="data:,">
-  <title>Izu Office · Văn phòng Chibi</title>
+  <title>Izu Office · Văn phòng 2D</title>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark" aria-hidden="true"><svg width="27" height="27" viewBox="0 0 36 36" fill="none"><path d="M18 5 31 12.5 18 20 5 12.5Z" fill="currentColor"/><path d="M5 17.5 18 25 31 17.5M5 23 18 30.5 31 23" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/></svg></div>
-      <div><strong>Izu Office</strong><small>CHIBI WORKSPACE</small></div>
-    </div>
-    <div class="local"><i></i> Cục bộ <b>DEMO</b></div>
-  </header>
-
-  <main class="workspace">
-    <aside class="rail team" aria-label="Đội ngũ">
-      <div class="rail-heading">
-        <div class="eyebrow">NHÂN SỰ</div>
-        <h2>Đội ngũ <span id="agent-count"></span></h2>
-      </div>
-      <div id="agent-list" class="rail-scroll agent-list"></div>
-      <div class="rail-foot"><i data-state="idle"></i> Hoạt động mô phỏng</div>
-    </aside>
-
-    <section class="stage" aria-label="Sàn văn phòng">
-      <div class="stage-heading">
-        <div><div class="eyebrow">SÀN 01 <span>✦</span> STUDIO CỤC BỘ</div><h1>Văn phòng Chibi</h1></div>
-        <nav id="room-tabs" class="room-tabs" aria-label="Chọn góc nhìn"></nav>
-      </div>
-      <div class="viewport">
-        <div id="office-canvas"></div>
-        <div class="scene-caption"><i></i><b id="scene-label">TOÀN CẢNH</b></div>
-        <div class="zoom" aria-label="Điều khiển camera">
-          <button id="zoom-in" type="button" aria-label="Phóng to" title="Phóng to">+</button>
-          <button id="zoom-out" type="button" aria-label="Thu nhỏ" title="Thu nhỏ">−</button>
-          <button id="reduce-motion" type="button" aria-label="Giảm chuyển động demo" aria-pressed="false" title="Giảm chuyển động demo">Ⅱ</button>
-          <button id="fit" type="button" aria-label="Xem toàn cảnh" title="Xem toàn cảnh">⌗</button>
+  <template id="runner-page">
+    <header class="office-header">
+      <a class="office-brand" href="./"><span class="office-mark" aria-hidden="true"></span>Izu Office</a>
+    </header>
+    <main class="office-shell runner-shell">
+      <div class="office-heading"><h1>Codex chạy nền</h1></div>
+      <section id="runner-card" class="runner-card" aria-label="Codex chạy nền" hidden>
+        <label for="runner-timeout">Thời hạn (giây)</label>
+        <input id="runner-timeout" type="number" min="1" max="300" value="60">
+        <button id="runner-review" type="button">Xem phê duyệt</button>
+        <p id="runner-state" role="status"></p>
+        <div id="runner-approval" hidden>
+          <p id="runner-target"></p>
+          <textarea id="runner-contract" rows="8" readonly aria-label="Nhiệm vụ cần phê duyệt"></textarea>
+          <div class="runner-actions">
+            <button id="runner-approve" type="button">Phê duyệt &amp; chạy</button>
+            <button id="runner-reject" type="button">Từ chối</button>
+          </div>
         </div>
-        <p id="scene-message" role="status">Đang nạp sàn văn phòng…</p>
-        <div class="canvas-tip">Kéo để di chuyển · Cuộn để thu phóng</div>
-      </div>
-    </section>
-
-    <aside class="rail dispatch" aria-label="Điều phối công việc">
-      <div class="rail-heading">
-        <div class="eyebrow">THEO DÕI</div>
-        <h2>Hoạt động</h2>
-        <div class="panel-tabs" aria-label="Nội dung điều phối">
-          <button id="tab-feed" type="button" aria-controls="feed-panel" aria-pressed="true">Nhật ký</button>
-          <button id="tab-detail" type="button" aria-controls="detail-panel" aria-pressed="false">Chi tiết</button>
-        </div>
-      </div>
-      <div class="rail-scroll">
-        <section id="feed-panel" aria-labelledby="tab-feed">
-          <p class="feed-help">Chỉ xem. Văn phòng không giao việc và không gọi AI. Dữ liệu lấy từ phiên Claude Code cục bộ khi có; nếu không thì là mô phỏng.</p>
-          <div id="feed" class="feed" aria-live="polite"></div>
-        </section>
-        <section id="detail-panel" aria-labelledby="tab-detail" hidden>
-          <section id="runner-card" class="progress-form" hidden>
-            <h4>Codex Sol · Chạy nền</h4>
-            <label for="runner-timeout">Timeout (giây)</label>
-            <input id="runner-timeout" type="number" min="1" max="300" value="60">
-            <button id="runner-review" type="button" class="secondary">Xem phê duyệt</button>
-            <p id="runner-state" class="muted" role="status"></p>
-            <div id="runner-approval" hidden>
-              <p id="runner-target" class="task-body"></p>
-              <textarea id="runner-contract" class="contract-text" rows="8" readonly aria-label="Task contract cần phê duyệt"></textarea>
-              <div class="detail-meta">
-                <button id="runner-approve" class="secondary" type="button">Phê duyệt &amp; Chạy</button>
-                <button id="runner-reject" class="secondary" type="button">Từ chối</button>
-              </div>
-            </div>
-            <button id="runner-stop" class="secondary" type="button" hidden>Dừng nhiệm vụ</button>
-          </section>
-          <section id="agent-detail" class="detail-card" aria-labelledby="agent-name">
-            <div class="agent-identity">
-              <span id="agent-portrait" class="portrait" aria-hidden="true"></span>
-              <div><h3 id="agent-name"></h3><p id="agent-role" class="muted"></p></div>
-            </div>
-            <div class="detail-meta"><span id="agent-status" class="source-badge"></span><span id="agent-room" class="muted"></span></div>
-            <div id="agent-task-label" class="eyebrow">NHIỆM VỤ MÔ PHỎNG</div>
-            <h4 id="task-title"></h4>
-            <p id="task-detail" class="muted"></p>
-            <div id="state-actions" class="state-actions" aria-label="Đổi trạng thái mô phỏng"></div>
-          </section>
-        </section>
-      </div>
-      <div class="rail-foot"><i data-state="idle"></i> Chỉ xem</div>
-    </aside>
-  </main>
+        <button id="runner-stop" type="button" hidden>Dừng nhiệm vụ</button>
+      </section>
+    </main>
+  </template>
   <script type="module" src="/src/entry.ts"></script>
 </body>
 </html>

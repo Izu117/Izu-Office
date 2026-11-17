@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { stripTypeScriptTypes } from "node:module";
-import { officeSnapshot, projectIds } from "../src/office-snapshot.ts";
+import { officeSnapshot } from "../src/office-snapshot.ts";
+import { ROOM_HEIGHT, ROOM_WIDTH, pixelScale, planFloor, roomAt, rooms, watchKeys } from "../src/office-rooms.ts";
 
 const makePayload = () => ({
   observedAt: "2026-11-17T06:30:00Z",
-  projects: Object.fromEntries(projectIds.map((id) => [id, { claude: { active: false }, agents: [], delegations: [] }])),
+  projects: Object.fromEntries([...watchKeys, "izu"].map((id) => [id, { claude: { active: false }, agents: [], delegations: [] }])),
 });
 
 test("the office projects genuine per-project signals into distinct states", () => {
@@ -19,12 +20,28 @@ test("the office projects genuine per-project signals into distinct states", () 
   assert.deepEqual(detail.desks.lora, { state: "recent", recent: true, workers: 0, delegations: 0 });
   assert.deepEqual(detail.desks.hoc, { state: "running", recent: false, workers: 1, delegations: 0 });
   assert.deepEqual(detail.desks.auto, { state: "running", recent: false, workers: 0, delegations: 1 });
-  assert.equal(detail.desks.izu.state, "quiet");
+  assert.deepEqual(Object.keys(detail.desks), ["lora", "hoc", "auto"]);
+});
+
+test("the empty room has no watch key and never inherits the old izu activity", () => {
+  const payload = makePayload();
+  payload.projects.izu = { claude: { active: true }, agents: [{ state: "running" }], delegations: [{ state: "running" }] };
+  const detail = officeSnapshot(payload, 0);
+  assert.equal(detail.desks.izu, undefined);
+  assert.deepEqual(detail.desks.lora, { state: "quiet", recent: false, workers: 0, delegations: 0 });
+  const empty = rooms.find((room) => room.id === "unassigned");
+  assert.equal(empty.watchKey, null);
+  assert.equal(empty.name, "Xưởng thử nghiệm");
+  assert.equal(empty.props, "workshop");
+  assert.equal(officeSnapshot(makePayload(), 0).desks[empty.id], undefined);
+  const withoutIzu = makePayload();
+  delete withoutIzu.projects.izu;
+  assert.ok(officeSnapshot(withoutIzu, 0), "a watcher without an izu key still gives a snapshot");
 });
 
 test("missing projects and malformed signals produce no snapshot", () => {
   const payload = makePayload();
-  delete payload.projects.izu;
+  delete payload.projects.auto;
   assert.equal(officeSnapshot(payload, 0), null);
   const malformed = makePayload();
   malformed.projects.lora.agents = [null];
@@ -44,7 +61,7 @@ test("the older watch shape marks missing worker counts unknown", () => {
 // Run the real entry.ts for a URL search string. Dynamic imports are replaced by a recorder.
 function route(search) {
   const source = stripTypeScriptTypes(readFileSync(new URL("../src/entry.ts", import.meta.url), "utf8"), { mode: "strip" })
-    .replace(/void import\("\.\/(office-2d|main)"\)/g, 'load("$1")');
+    .replace(/void import\("\.\/(office-2d|runner-page)"\)/g, 'load("$1")');
   let loaded;
   new Function("location", "load", source)({ search }, (name) => { loaded = name; });
   return loaded;
@@ -53,21 +70,92 @@ function route(search) {
 test("the normal HTML loads the entry that routes / to the 2D office", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /src="\/src\/entry\.ts"/);
-  for (const search of ["", "?scene=2d", "?scene=unknown", "?scene="]) assert.equal(route(search), "office-2d", search);
-});
-
-test("?scene=v2 and ?scene=v1 open the chibi scenes", () => {
-  assert.equal(route("?scene=v2"), "main");
-  assert.equal(route("?scene=v1"), "main");
+  for (const search of ["", "?scene=2d", "?scene=v2", "?scene=v1", "?scene=unknown", "?scene="]) {
+    assert.equal(route(search), "office-2d", search);
+  }
 });
 
 test("both runner flags keep precedence over every scene flag", () => {
   for (const search of ["?phase4a-runner", "?phase4a-smoke", "?scene=2d&phase4a-runner", "?scene=2d&phase4a-smoke", "?phase4a-runner&scene=v1", "?phase4a-smoke&scene=v2"]) {
-    assert.equal(route(search), "main", search);
+    assert.equal(route(search), "runner-page", search);
   }
 });
 
-test("the 2D page links back to the chibi scene by its explicit flag", () => {
+test("the 2D page does not link to a retired scene", () => {
   const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
-  assert.match(page, /class="office-back" href="\?scene=v2"/);
+  assert.doesNotMatch(page, /href="[^"]*[?&]scene=v[12]\b/);
+});
+
+test("the daily floor keeps four rooms in a 2x2 layout with stable ids and the old geometry", () => {
+  assert.deepEqual(rooms.map((room) => room.id), ["lora", "hoc", "auto", "unassigned"]);
+  assert.deepEqual(rooms.filter((room) => room.watchKey).map((room) => [room.id, room.watchKey]),
+    [["lora", "lora"], ["hoc", "hoc"], ["auto", "auto"]]);
+  const plan = planFloor(rooms);
+  assert.equal(plan.width, 512);
+  assert.equal(plan.height, 312);
+  assert.deepEqual(plan.rooms, [
+    { id: "lora", x: 18, y: 20 }, { id: "hoc", x: 270, y: 20 },
+    { id: "auto", x: 18, y: 171 }, { id: "unassigned", x: 270, y: 171 },
+  ]);
+  assert.deepEqual(plan.hallways, [148]);
+  assert.equal(plan.aisleX, 245);
+});
+
+test("a six-room fixture adds a third row, fits the canvas, and every room is selectable", () => {
+  const fixture = Array.from({ length: 6 }, (_, index) => ({ id: "fixture-" + index }));
+  const plan = planFloor(fixture);
+  assert.equal(plan.width, 512);
+  assert.ok(plan.height > planFloor(rooms).height, "the canvas grows with the rows");
+  assert.equal(plan.height, 20 + 3 * ROOM_HEIGHT + 2 * 31 + 21);
+  assert.equal(plan.hallways.length, 2);
+  assert.deepEqual([...new Set(plan.rooms.map((slot) => slot.y))].length, 3);
+  for (const slot of plan.rooms) {
+    assert.ok(slot.x >= 0 && slot.x + ROOM_WIDTH <= plan.width, slot.id + " fits the width");
+    assert.ok(slot.y >= 0 && slot.y + ROOM_HEIGHT <= plan.height, slot.id + " fits the height");
+    for (const [dx, dy] of [[0, 0], [ROOM_WIDTH - 1, 0], [0, ROOM_HEIGHT - 1], [ROOM_WIDTH - 1, ROOM_HEIGHT - 1], [ROOM_WIDTH / 2, ROOM_HEIGHT / 2]]) {
+      assert.equal(roomAt(plan, slot.x + dx, slot.y + dy), slot.id, slot.id + " is hit at " + dx + "," + dy);
+    }
+  }
+  for (const hall of plan.hallways) assert.equal(roomAt(plan, 100, hall + 7), undefined, "walkways select nothing");
+  assert.equal(roomAt(plan, plan.aisleX + 5, 60), undefined);
+  assert.ok(rooms.every((room) => !room.id.startsWith("fixture-")), "the fixture is not in the daily list");
+});
+
+test("the 2D page draws, hit-tests and sizes the canvas from the same floor plan", () => {
+  const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
+  assert.match(page, /const floor = planFloor\(rooms\)/);
+  assert.match(page, /width="\$\{floor\.width\}" height="\$\{floor\.height\}"/);
+  assert.match(page, /slotById\.get\(id\)/);
+  assert.match(page, /roomAt\(floor, x, y\)/);
+  assert.doesNotMatch(page, /"izu"|izu:|desks\.izu/, "no hard-coded izu room remains in the page");
+  assert.match(page, /!room\.watchKey \? "Chưa chọn dự án"/);
+});
+
+test("each live room has one signature prop and the workshop has no live signal", () => {
+  assert.deepEqual(rooms.map((room) => [room.id, room.props]),
+    [["lora", "image-board"], ["hoc", "task-board"], ["auto", "monitor-bank"], ["unassigned", "workshop"]]);
+  const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
+  for (const fn of ["drawImageBoard", "drawTaskBoard", "drawMonitorBank", "drawWorkshop"]) assert.match(page, new RegExp("function " + fn));
+  const workshop = page.slice(page.indexOf("function drawWorkshop"), page.indexOf("function drawRoom"));
+  assert.doesNotMatch(workshop, /#7cd2a0|#29764e|state/, "the workshop draws no activity light and reads no state");
+  assert.match(page, /if \(room\.props === "workshop"\) \{\s*drawWorkshop\(x, y\);/);
+});
+test("the floor scales by whole device pixels at 2560x1440 and falls back to fluid when narrow", () => {
+  const plan = planFloor(rooms);
+  assert.equal(pixelScale(plan, 1960, 1000), 3, "width-bound: 1960 / 512 -> 3");
+  assert.equal(pixelScale(plan, 2400, 1000), 3, "height-bound: 1000 / 312 -> 3");
+  assert.equal(pixelScale(plan, 2400, 1250), 4);
+  assert.equal(pixelScale(plan, 1023, 1000), 0, "below 2x the canvas fills its box");
+  assert.equal(pixelScale(plan, 883, 900), 0, "1440 px viewport keeps the fluid floor");
+  const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
+  assert.match(page, /devicePixelRatio/);
+  assert.match(page, /canvas\.width = floor\.width \* device/);
+  assert.match(page, /setTransform\(scale, 0, 0, scale, 0, 0\)/);
+  assert.match(page, /\* floor\.width \/ bounds\.width/, "hit-testing converts to floor units, not backing pixels");
+});
+
+test("the workshop inspector shows only its title and the unassigned label", () => {
+  const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
+  assert.match(page, /facts\.hidden = lastUpdate\.hidden = !room\.watchKey/);
+  assert.match(page, /!room\.watchKey \? "Chưa chọn dự án"/);
 });

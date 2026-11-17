@@ -1,7 +1,6 @@
 import { isWatchPayload } from "./presence.ts";
+import { watchKeys } from "./office-rooms.ts";
 
-export const projectIds = ["lora", "hoc", "auto", "izu"] as const;
-export type ProjectId = typeof projectIds[number];
 export type DeskState = "quiet" | "recent" | "running";
 export type Desk = {
   state: DeskState;
@@ -9,14 +8,15 @@ export type Desk = {
   workers: number | null;
   delegations: number;
 };
-export type OfficeSnapshot = { at: number; desks: Record<ProjectId, Desk> };
+export type OfficeSnapshot = { at: number; desks: Record<string, Desk> };
 export type Connection = "connecting" | "connected" | "stale" | "unavailable";
 
-export function officeSnapshot(value: unknown, receivedAt: number): OfficeSnapshot | null {
+/** One desk per watch key; rooms without a project have no key and never appear here. */
+export function officeSnapshot(value: unknown, receivedAt: number, keys: readonly string[] = watchKeys): OfficeSnapshot | null {
   if (!isWatchPayload(value)) return null;
-  const desks = {} as Record<ProjectId, Desk>;
+  const desks: Record<string, Desk> = {};
 
-  for (const id of projectIds) {
+  for (const id of keys) {
     const project = value.projects[id];
     if (!project) return null;
     const { claude, agents, delegations } = project;

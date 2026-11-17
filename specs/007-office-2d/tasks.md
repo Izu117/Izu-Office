@@ -19,7 +19,10 @@
 - [x] T006 Typecheck, run related tests and visit desktop/mobile browsers with a temporary watcher fixture. Record SC-001 through SC-003 in `specs/007-office-2d/handoff.md`.
 - [x] T007 Verify a real project sequence and report elapsed time in `specs/007-office-2d/handoff.md` before promotion. SC-004 is verified for Claude session recency.
 - [x] T008 Make `/` open the 2D office in `visual-office/src/entry.ts`. Keep `?scene=2d`, `?scene=v2`, `?scene=v1` and runner precedence, with routing tests in `visual-office/tests/office-2d.test.mjs`, and update the README and this spec.
+- [x] T009 Retire the chibi viewer entries in `visual-office/src/entry.ts` and show every room's state as text in `visual-office/src/office-2d.ts`. Verify old bookmarks, runner precedence and the room labels.
+- [x] T010 Mount the runner controls independently in `visual-office/src/runner-page.ts` and exclude old public art in `visual-office/vite.config.mjs`. Verify the two entries, watcher access, runner approval UI and build contents.
+- [x] T011 Finish the desktop 2560×1440 pass in `visual-office/src/office-rooms.ts`, `office-2d.ts`, `office-2d.css` and `tests/office-2d.test.mjs`. Integer canvas scale, floor plan beside the inspector, workshop without watcher fields. Covers FR-006, FR-007, SC-005; record the 2K screenshot, CSS viewport and DPR in `handoff.md`.
 
 ## Dependencies & Execution Order
 
-T001 → T002 → T003/T004 → T005 → T006 → T007 → T008. Use one writer; fixture acceptance and real-session promotion are distinct.
+T001 → T002 → T003/T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011. Use one writer; fixture acceptance and real-session promotion are distinct.

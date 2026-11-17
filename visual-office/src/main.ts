@@ -22,7 +22,7 @@ const projectRoom = (id: string) => rooms.find((room) => room.id === id);
 const activityRooms = [...rooms.map((room) => ({ id: room.id as string })), { id: "izu" }];
 const roomName = (id: string) => projectRoom(id)?.name ?? (id === "hub" ? "Điều phối" : id === "izu" ? "Izu Office" : "Dự án cũ · ngoài phạm vi");
 const actionNames: Record<DemoState, string> = { idle: "Nghỉ", walking: "Đi bộ", working: "Làm việc", reviewing: "Review" };
-// entry.ts opens this module for ?scene=v2, ?scene=v1 and the runner flags. Anything but v1 gets Scene V2; ?scene=v1 keeps the old scene.
+// Historical chibi entry. The current viewer and runner have independent entries.
 const Scene = new URLSearchParams(location.search).get("scene") === "v1" ? OfficeScene : BackdropScene;
 if (Scene === BackdropScene) document.body.classList.add("scene-v2");
 if (Scene === BackdropScene) setupRailToggles();
