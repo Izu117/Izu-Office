@@ -1,14 +1,26 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // Runs the launcher's own Get-LabDrift (extracted by PowerShell's parser, so the launcher itself is not started)
 // against temporary source and lab trees. No listener, port or real lab is involved.
-const launcher = fileURLToPath(new URL("../Start-VisualOffice.ps1", import.meta.url));
+// The tests run from visual-office/tests, or as staged copies from <checkout>/runs/phase3a-lab/app/tests where the
+// launcher is not copied. Use the sibling launcher when present, otherwise the nearest ancestor checkout's.
+function findLauncher() {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const sibling = join(here, "..", "Start-VisualOffice.ps1");
+  if (existsSync(sibling)) return sibling;
+  for (let dir = here, parent = dirname(dir); parent !== dir; dir = parent, parent = dirname(dir)) {
+    const candidate = join(dir, "visual-office", "Start-VisualOffice.ps1");
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error("Start-VisualOffice.ps1 not found beside or above " + here);
+}
+const launcher = findLauncher();
 const harness = `
 param([string]$Launcher, [string]$Source, [string]$Lab)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Launcher, [ref]$null, [ref]$null)
