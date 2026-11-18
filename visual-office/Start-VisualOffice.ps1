@@ -8,6 +8,35 @@ $app = Join-Path $repo 'runs/phase3a-lab/app'
 $items = 'package.json', 'package-lock.json', 'tsconfig.json', 'index.html', 'src', 'tests',
     'vite.config.mjs', 'cli-bridge.mjs', 'Test-ClaudeProcess.ps1',
     'runner-host.py', 'background-runner.mjs', 'session-watch.mjs', 'agent-activity.mjs', 'codex-activity.mjs'
+# Exit codes: 0 launched or already running with a matching lab; 1 any failure (throw); 3 already running, but the
+# lab differs from this checkout (read-only report, nothing was touched).
+$labDriftExit = 3
+# Staged files that differ from, or are missing in, the lab. Contents are compared (SHA-256), so a partial manual
+# sync shows up. Tests, dependencies, generated output and logs are not part of the runtime and are skipped.
+function Get-LabDrift {
+    param([string]$Source, [string]$Lab, [string[]]$Items)
+    $skip = 'node_modules', 'dist', 'logs', 'tests'
+    $drift = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in ($Items | Where-Object { $_ -ne 'tests' })) {
+        $from = Join-Path $Source $item
+        if (-not (Test-Path -LiteralPath $from)) { continue }
+        $files = if ((Get-Item -LiteralPath $from).PSIsContainer) {
+            Get-ChildItem -LiteralPath $from -Recurse -File | Where-Object {
+                $parts = $_.FullName.Substring($Source.TrimEnd('\', '/').Length).TrimStart('\', '/') -split '[\\/]'
+                -not ($parts | Where-Object { $_ -in $skip }) -and $_.Extension -ne '.log'
+            }
+        } else { Get-Item -LiteralPath $from }
+        foreach ($file in $files) {
+            $rel = $file.FullName.Substring($Source.TrimEnd('\', '/').Length).TrimStart('\', '/')
+            $copy = Join-Path $Lab $rel
+            if (-not (Test-Path -LiteralPath $copy -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) {
+                $drift.Add(($rel -replace '\\', '/'))
+            }
+        }
+    }
+    return , @($drift | Sort-Object)
+}
 # Check port 4173 before staging any file, so a second launch cannot touch the running lab.
 $port = 4173
 # Vite binds 127.0.0.1, so a wildcard listener (0.0.0.0 or ::) blocks it as well.
@@ -26,6 +55,14 @@ if ($listener) {
     }
     if ($isLab -and -not ($Install -or $RunnerFixture -or $RealRunnerSmoke)) {
         Write-Host "Izu Office is already running (PID $($listener.OwningProcess)): http://127.0.0.1:$port/"
+        # Launch-time check only: read-only, the running process and the lab are left as they are.
+        $drift = Get-LabDrift -Source $PSScriptRoot -Lab $app -Items $items
+        if ($drift.Count) {
+            Write-Host "The running lab differs from this checkout in $($drift.Count) file(s):"
+            $drift | ForEach-Object { Write-Host "  $_" }
+            Write-Host "To refresh it, stop the server (Ctrl+C in its terminal, or Stop-Process -Id $($listener.OwningProcess)), then run .\visual-office\Start-VisualOffice.ps1 again. Nothing was changed."
+            exit $labDriftExit
+        }
         exit 0
     }
     if ($isLab) { throw "Izu Office already runs on port $port (PID $($listener.OwningProcess)). Stop it first, then rerun with -Install, -RunnerFixture or -RealRunnerSmoke. Nothing was copied or changed." }
