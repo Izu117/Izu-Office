@@ -113,34 +113,90 @@ function plant(x: number, y: number): void {
   box(x + 3, y, 5, 5, "#799874");
 }
 
-function drawDesk(x: number, y: number, project: RoomConfig["palette"], state: RoomState): void {
+/** "hold": both hands rest on the keys (reduced motion). "left"/"right": that hand is the one pressing. */
+type Typing = "hold" | "left" | "right";
+
+/** Any watched room, only on proven running activity (so stale or unknown ends it at once). Keys alternate on the cursor phase; otherwise the pose is held. */
+function typingPose(room: RoomConfig, state: RoomState): Typing | null {
+  if (!room.watchKey || state !== "running") return null;
+  return cursorActive(cursorInput(room)) ? (cursorOn ? "left" : "right") : "hold";
+}
+
+const SKIN = "#edbc96";
+/** Fixed desk layout shared by every watched room, in floor units relative to the desk anchor. */
+const MONITOR_DX = -14;
+const PAPER_DX = -5;
+
+/** One arm: sleeve from the shoulder, then a forearm bent in toward the keyboard, ending in a hand. Only the hand moves. */
+function drawArm(x: number, y: number, project: RoomConfig["palette"], side: -1 | 1, pressed: boolean): void {
+  const part = (dx: number, top: number, w: number, h: number, color: string) => box(x + dx, y + top, w, h, color);
+  if (side < 0) {
+    part(-6, 3, 4, 7, project.accent); // upper arm
+    part(-7, 10, 4, 5, project.accent); // elbow
+    part(-6, 15, 3, 3, SKIN); // forearm, bending toward the keys
+    part(-4, 17, 4, 3, SKIN);
+    part(-1, 19, 4, 3, SKIN);
+    part(2, 21, 4, 3, SKIN);
+    part(4, 23, 4, 1, SKIN);
+    part(6, pressed ? 25 : 24, 3, 3, SKIN); // hand
+  } else {
+    part(15, 3, 4, 7, project.accent);
+    part(16, 10, 4, 5, project.accent);
+    part(17, 15, 3, 4, SKIN);
+    part(18, 19, 3, 4, SKIN);
+    part(19, 23, 3, 1, SKIN);
+    part(19, pressed ? 25 : 24, 3, 3, SKIN);
+  }
+}
+
+function drawDesk(x: number, y: number, project: RoomConfig["palette"], state: RoomState, typing: Typing | null = null): void {
+  // Working pose: head 2 px and shoulders 1 px lower, leaning toward the monitor. Chair and desk do not move.
+  const head = typing ? 2 : 0;
+  const shoulders = typing ? 1 : 0;
+  // One shared layout in every state: the monitor sits off to the left and the paper moves aside, so the arms and a separate
+  // keyboard have room. Only the actor changes with the state, never the equipment.
+  const mx = x + MONITOR_DX;
+  const paper = PAPER_DX;
   box(x - 7, y - 20, 27, 23, "#504c42");
   box(x - 4, y - 19, 21, 15, "#7e7866");
   // One pixel portrait per desk. The monitor conveys state without swapping the character.
-  box(x - 1, y - 14, 15, 16, "#45382f");
-  box(x + 1, y - 16, 11, 15, project.hair);
-  box(x, y - 9, 13, 9, "#bd8469");
-  box(x + 2, y - 9, 9, 7, "#edbc96");
-  box(x + 2, y - 6, 2, 2, "#47382e");
-  box(x + 9, y - 6, 2, 2, "#47382e");
-  box(x - 3, y, 19, 9, project.accent);
-  box(x - 1, y + 1, 15, 2, project.light);
+  box(x - 1, y - 14 + head, 15, 16, "#45382f");
+  box(x + 1, y - 16 + head, 11, 15, project.hair);
+  box(x, y - 9 + head, 13, 9, "#bd8469");
+  box(x + 2, y - 9 + head, 9, 7, "#edbc96");
+  box(x + 2, y - 6 + head, 2, 2, "#47382e");
+  box(x + 9, y - 6 + head, 2, 2, "#47382e");
+  box(x - 3, y + shoulders, 19, 9, project.accent);
+  box(x - 1, y + 1 + shoulders, 15, 2, project.light);
   box(x - 32, y + 9, 78, 25, "#6f4937");
   box(x - 32, y + 9, 78, 20, "#a77350");
   box(x - 30, y + 10, 74, 3, "#d6a77d");
-  box(x - 26, y + 15, 14, 9, "#e2d1af");
-  box(x - 24, y + 17, 10, 1, "#9d896e");
+  box(x - 26 + paper, y + 15, 14, 9, "#e2d1af");
+  box(x - 24 + paper, y + 17, 10, 1, "#9d896e");
   box(x + 28, y + 15, 7, 7, "#e6dcc7");
   box(x + 30, y + 16, 3, 3, "#805d49");
-  box(x - 6, y + 7, 25, 15, "#373b36");
+  box(mx - 6, y + 7, 25, 15, "#373b36");
   const lit = state === "running" || state === "recent";
-  box(x - 4, y + 8, 21, 10, lit ? "#7cd2a0" : "#6a7976");
-  box(x - 1, y + 11, lit ? 13 : 7, 1, lit ? "#e1f6ce" : "#8b9b93");
-  if (lit) box(x - 1, y + 14, 8, 1, "#336554");
+  box(mx - 4, y + 8, 21, 10, lit ? "#7cd2a0" : "#6a7976");
+  box(mx - 1, y + 11, lit ? 13 : 7, 1, lit ? "#e1f6ce" : "#8b9b93");
+  if (lit) box(mx - 1, y + 14, 8, 1, "#336554");
+  if (typing) {
+    // Short static work lines around the existing ones.
+    box(mx - 2, y + 9, 7, 1, "#336554");
+    box(mx - 2, y + 16, 11, 1, "#c4e8d0");
+  }
   // Only a running desk gets the cursor; recent, quiet and unassigned rooms stay still.
-  if (state === "running" && cursorOn) box(x + 9, y + 13, 2, 3, "#e1f6ce");
-  box(x + 4, y + 22, 5, 3, "#53554e");
-  box(x + 1, y + 25, 11, 1, "#373b36");
+  if (state === "running" && cursorOn) box(mx + 9, y + 13, 2, 3, "#e1f6ce");
+  box(mx + 4, y + 22, 5, 3, "#53554e");
+  box(mx + 1, y + 25, 11, 1, "#373b36");
+  // A wide keyboard of its own, clear of the monitor stand.
+  box(x + 1, y + 24, 25, 5, "#3b3d37");
+  box(x + 2, y + 25, 23, 1, "#d9d4c2");
+  box(x + 2, y + 27, 23, 1, "#d9d4c2");
+  if (typing) {
+    drawArm(x, y, project, -1, typing === "left");
+    drawArm(x, y, project, 1, typing === "right");
+  }
 }
 
 function drawImageBoard(x: number, y: number, palette: RoomConfig["palette"]): void {
@@ -280,7 +336,7 @@ function drawRoom(id: string, state: RoomState): void {
     box(x + 66, y + 43, 99, 1, project.light);
     box(x + 66, y + 101, 99, 1, project.light);
     plant(x + 190, y + 34);
-    drawDesk(x + 108, y + 60, project, state);
+    drawDesk(x + 108, y + 60, project, state, typingPose(room, state));
   }
   box(x + 85, y + roomHeight - 4, 53, 4, "#927755");
   context.fillStyle = "#e7eee5";
