@@ -193,3 +193,106 @@ test("BG9: the ledger is bounded in count and age", () => {
   poll(h, T0 + 10000 + 3600000 + 1, ledger, { readBytes: 4096 });
   assert.equal(ledger.size, 0, "entries older than the retention window are dropped");
 });
+
+// --- Freshness belongs to the task, and the newest observed delegation is retained (review round 2) ---
+const chatter = (at) => filler(at, 1)[0]; // an unrelated parent write: assistant text, no tool call
+
+test("BG10: unrelated parent writes neither extend a background task's live window nor revive it once unknown", () => {
+  const h = home("fresh"); const ledger = newLedger();
+  write(h, "hoc-project", [...bgRecords, chatter(T0 + 90000)]);
+  let hoc = poll(h, T0 + 95000, ledger).projects.hoc;
+  assert.equal(hoc.delegations[0].state, "running", "92 s after the ack: still inside the task's own window");
+  // The parent keeps writing, but nothing belongs to the task: 122 s after the ack it is unknown.
+  write(h, "hoc-project", [...bgRecords, chatter(T0 + 90000), chatter(T0 + 124000)]);
+  hoc = poll(h, T0 + 125000, ledger).projects.hoc;
+  assert.equal(hoc.claude.active, true, "the parent itself is active");
+  assert.equal(hoc.delegations[0].state, "ended");
+  assert.equal(hoc.delegations[0].outcome, "unknown");
+  assert.equal(hoc.lastDelegation.live, false);
+  assert.equal(officeSnapshot(poll(h, T0 + 125000, ledger), 0).desks.hoc.delegations, 0);
+  // More unrelated writes do not bring it back.
+  write(h, "hoc-project", [...bgRecords, chatter(T0 + 90000), chatter(T0 + 124000), chatter(T0 + 200000)]);
+  hoc = poll(h, T0 + 201000, ledger).projects.hoc;
+  assert.equal(hoc.delegations[0].state, "ended");
+  assert.equal(hoc.delegations[0].outcome, "unknown");
+  assert.equal(hoc.lastDelegation.live, false);
+  // Still eligible for its matched terminal notification.
+  write(h, "hoc-project", [...bgRecords, chatter(T0 + 90000), chatter(T0 + 124000), chatter(T0 + 200000), note(T0 + 300000)]);
+  hoc = poll(h, T0 + 301000, ledger).projects.hoc;
+  assert.equal(hoc.delegations[0].outcome, "completed");
+  assert.equal(hoc.delegations[0].notifiedAt, iso(T0 + 300000));
+  assert.equal(hoc.lastDelegation.outcome, "completed");
+  // Evidence that does belong to the task (a matched non-terminal notice) does extend the window.
+  const own = home("own"); const ownLedger = newLedger();
+  write(own, "hoc-project", [...bgRecords, note(T0 + 100000, { status: "running" })]);
+  assert.equal(poll(own, T0 + 200000, ownLedger).projects.hoc.delegations[0].state, "running");
+  assert.equal(poll(own, T0 + 220001, ownLedger).projects.hoc.delegations[0].state, "ended");
+});
+
+// A foreground call B is the newest launch; an older call A sits in a session that stays inside the newest five.
+function droppedScenario(h, bRecords) {
+  write(h, "hoc-project", [launch("tu_a", T0, { command: "agy x", background: false }), foregroundResult("tu_a", T0 + 4000)], { name: "a.jsonl", mtime: T0 + 300000 });
+  write(h, "hoc-project", bRecords, { name: "b.jsonl" });
+}
+const pushOutB = (h) => { for (let i = 1; i <= 4; i += 1) write(h, "hoc-project", [chatter(T0 + 400000 + i)], { name: `c${i}.jsonl` }); };
+
+test("BG11: the newest foreground launch survives dropping out of scan coverage and is not replaced by an older visible one", () => {
+  const h = home("drop"); const ledger = newLedger();
+  droppedScenario(h, [launch("tu_b", T0 + 50000, { command: "codex exec x", background: false }), foregroundResult("tu_b", T0 + 55000)]);
+  assert.equal(poll(h, T0 + 60000, ledger).projects.hoc.lastDelegation.cli, "Codex CLI");
+  pushOutB(h); // b.jsonl is now the sixth newest transcript and is not read
+  const hoc = poll(h, T0 + 410000, ledger).projects.hoc;
+  assert.ok(hoc.delegations.some((d) => d.id === "tu_a"), "the older call stays visible");
+  assert.equal(hoc.delegations.some((d) => d.id === "tu_b"), false);
+  assert.deepEqual(hoc.lastDelegation, { caller: "claude", cli: "Codex CLI", mode: "foreground", launchedAt: iso(T0 + 50000), returnedAt: iso(T0 + 55000), notifiedAt: null, live: false, outcome: "completed", reportDelivery: "unverified" });
+  // A running call that can no longer be observed is not claimed to be live or finished.
+  const r = home("dropr"); const rLedger = newLedger();
+  droppedScenario(r, [launch("tu_b", T0 + 50000, { command: "codex exec x", background: false })]);
+  assert.equal(poll(r, T0 + 60000, rLedger).projects.hoc.lastDelegation.live, true);
+  pushOutB(r);
+  const unseen = poll(r, T0 + 410000, rLedger).projects.hoc.lastDelegation;
+  assert.equal(unseen.cli, "Codex CLI");
+  assert.equal(unseen.live, false);
+  assert.equal(unseen.outcome, "unknown");
+  // Its launch leaving the readable tail of the only session does not erase it either.
+  const t = home("droptail"); const tLedger = newLedger();
+  const fg = [launch("tu_b", T0, { command: "codex exec x", background: false }), foregroundResult("tu_b", T0 + 5000)];
+  write(t, "hoc-project", fg);
+  poll(t, T0 + 6000, tLedger);
+  write(t, "hoc-project", [...fg, ...filler(T0 + 10000, 120)]);
+  const tail = poll(t, T0 + 20000, tLedger, { readBytes: 4096 }).projects.hoc;
+  assert.equal(tail.delegations.length, 0);
+  assert.equal(tail.lastDelegation.cli, "Codex CLI");
+  assert.equal(tail.lastDelegation.outcome, "completed");
+});
+
+test("BG12: an older task completing after a newer launch never displaces the newer summary; the latest launch's own notice updates it", () => {
+  const two = (more) => [launch("tu_a", T0), ack("tu_a", T0 + 3000, { taskId: "taska1" }), launch("tu_b", T0 + 10000), ack("tu_b", T0 + 13000, { taskId: "taskb1" }), ...more];
+  const noteA = note(T0 + 50000, { taskId: "taska1", toolUseId: "tu_a" });
+  const h = home("older"); const ledger = newLedger();
+  write(h, "hoc-project", two([]));
+  assert.equal(poll(h, T0 + 20000, ledger).projects.hoc.lastDelegation.launchedAt, iso(T0 + 10000));
+  write(h, "hoc-project", two([noteA]));
+  let hoc = poll(h, T0 + 55000, ledger).projects.hoc;
+  assert.equal(hoc.delegations.find((d) => d.id === "tu_a").outcome, "completed");
+  assert.equal(hoc.lastDelegation.launchedAt, iso(T0 + 10000));
+  assert.equal(hoc.lastDelegation.outcome, "pending");
+  assert.equal(hoc.lastDelegation.notifiedAt, null);
+  write(h, "hoc-project", two([noteA, note(T0 + 70000, { taskId: "taskb1", toolUseId: "tu_b" })]));
+  hoc = poll(h, T0 + 75000, ledger).projects.hoc;
+  assert.equal(hoc.lastDelegation.outcome, "completed");
+  assert.equal(hoc.lastDelegation.notifiedAt, iso(T0 + 70000));
+  // Across sessions: the newer launch's parent falls out of the newest five while the older task completes.
+  const x = home("older2"); const xLedger = newLedger();
+  const aLaunch = [launch("tu_a", T0), ack("tu_a", T0 + 3000, { taskId: "taska1" })];
+  write(x, "hoc-project", aLaunch, { name: "a.jsonl", mtime: T0 + 30000 });
+  write(x, "hoc-project", [launch("tu_b", T0 + 10000), ack("tu_b", T0 + 13000, { taskId: "taskb1" })], { name: "b.jsonl" });
+  assert.equal(poll(x, T0 + 20000, xLedger).projects.hoc.lastDelegation.launchedAt, iso(T0 + 10000));
+  write(x, "hoc-project", [...aLaunch, note(T0 + 40000, { taskId: "taska1", toolUseId: "tu_a" })], { name: "a.jsonl" });
+  for (let i = 1; i <= 4; i += 1) write(x, "hoc-project", [chatter(T0 + 40000 + i)], { name: `c${i}.jsonl` });
+  const after = poll(x, T0 + 60000, xLedger).projects.hoc;
+  assert.equal(after.delegations.find((d) => d.id === "tu_a").outcome, "completed");
+  assert.equal(after.lastDelegation.launchedAt, iso(T0 + 10000), "the newer launch is still the latest");
+  assert.equal(after.lastDelegation.outcome, "pending");
+  assert.equal(after.lastDelegation.live, true);
+});

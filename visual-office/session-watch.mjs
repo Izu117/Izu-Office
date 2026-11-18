@@ -124,7 +124,7 @@ export function parseTranscriptTail(text, { fromStart = false } = {}) {
           state: "running",
           startedAt: typeof record.timestamp === "string" ? record.timestamp : null,
         };
-        if (part.input.run_in_background === true) { entry.background = true; entry.outcome = "pending"; }
+        if (part.input.run_in_background === true) { entry.background = true; entry.outcome = "pending"; entry.evidenceMs = timestampMs(entry.startedAt); }
         delegations.set(part.id, entry);
       }
     } else {
@@ -134,7 +134,7 @@ export function parseTranscriptTail(text, { fromStart = false } = {}) {
       if (notice) {
         notifications.push(notice);
         const launch = byTask.get(notice.taskId);
-        if (launch) settle(launch, notice);
+        if (launch) observe(launch, notice);
       }
       for (const part of parts) {
         if (!part || part.type !== "tool_result") continue;
@@ -146,6 +146,7 @@ export function parseTranscriptTail(text, { fromStart = false } = {}) {
             // Launch acknowledged: the child may still be running. Completion stays unconfirmed until a notification.
             running.taskId = taskId;
             running.acknowledgedAt = stamp;
+            running.evidenceMs = Math.max(running.evidenceMs ?? 0, timestampMs(stamp));
             byTask.set(taskId, running);
             continue;
           }
@@ -171,20 +172,25 @@ export function parseTranscriptTail(text, { fromStart = false } = {}) {
   };
 }
 
-/** A terminal `<task-notification>` (ids and status word only; the summary and output file are never read). */
+/** A `<task-notification>` of any status (ids and status word only; the summary and output file are never read). */
 function taskNotification(record) {
   if (record.origin?.kind !== "task-notification") return null;
   const content = record.message?.content;
   const text = typeof content === "string" ? content : Array.isArray(content) ? (content.find((part) => typeof part?.text === "string")?.text ?? "") : "";
   const parsed = parseNotification(text);
-  if (!parsed || !parsed.taskId || !TERMINAL_STATUS.has(parsed.status)) return null;
+  if (!parsed || !parsed.taskId || !parsed.status) return null;
   return { taskId: parsed.taskId, toolUseId: parsed.toolUseId, status: parsed.status, at: typeof record.timestamp === "string" ? record.timestamp : null };
 }
 
-/** The first terminal notice for a still-pending launch wins; a notice that names a different tool call is rejected. */
-function settle(launch, notice) {
-  if (launch.outcome !== "pending") return false;
+/**
+ * A notice matched to a launch (same parent transcript, same task id, and the same tool call when it names one).
+ * Any matched notice is evidence about that task and extends its live window; only the first terminal notice for a
+ * still-pending launch settles it. Unrelated writes to the parent are not evidence and never reach this function.
+ */
+function observe(launch, notice) {
   if (notice.toolUseId !== null && notice.toolUseId !== launch.id) return false;
+  launch.evidenceMs = Math.max(launch.evidenceMs ?? 0, timestampMs(notice.at));
+  if (launch.outcome !== "pending" || !TERMINAL_STATUS.has(notice.status)) return false;
   launch.state = "ended";
   launch.outcome = notice.status;
   launch.ok = notice.status === "completed";
@@ -199,6 +205,7 @@ function settle(launch, notice) {
  */
 export function createDelegationLedger({ max = LEDGER_MAX, ttlMs = LEDGER_TTL_MS } = {}) {
   const entries = new Map();
+  const latestByProject = new Map();
   const keyOf = (project, file, taskId) => `${project}\0${pathIdentity(file)}\0${taskId}`;
   const prune = (now) => {
     for (const [key, entry] of entries) if (now - entry.firstSeenMs > ttlMs) entries.delete(key);
@@ -224,23 +231,67 @@ export function createDelegationLedger({ max = LEDGER_MAX, ttlMs = LEDGER_TTL_MS
         }
         entries.set(key, { project, file, id: delegation.id, target: delegation.target, label: delegation.label, startedAt: delegation.startedAt,
           acknowledgedAt: delegation.acknowledgedAt ?? null, taskId: delegation.taskId, outcome: delegation.outcome, ok: delegation.ok,
-          notifiedAt: delegation.notifiedAt ?? null, startedMs: timestampMs(delegation.startedAt), firstSeenMs: known?.firstSeenMs ?? now });
+          notifiedAt: delegation.notifiedAt ?? null, startedMs: timestampMs(delegation.startedAt), firstSeenMs: known?.firstSeenMs ?? now,
+          evidenceMs: Math.max(known?.evidenceMs ?? 0, delegation.evidenceMs ?? 0) });
       }
       for (const notice of parsed.notifications ?? []) {
         const entry = entries.get(keyOf(project, file, notice.taskId));
-        if (entry) settle(entry, notice); // entries carry the same fields settle() reads and writes
+        if (entry) observe(entry, notice); // entries carry the same fields observe() reads and writes
       }
       const extra = [];
       for (const entry of entries.values()) {
         if (entry.project !== project || pathIdentity(entry.file) !== pathIdentity(file) || inTail.has(entry.id)) continue;
         extra.push({ id: entry.id, target: entry.target, label: entry.label, state: entry.outcome === "pending" ? "running" : "ended", startedAt: entry.startedAt,
-          background: true, outcome: entry.outcome, acknowledgedAt: entry.acknowledgedAt,
+          background: true, outcome: entry.outcome, acknowledgedAt: entry.acknowledgedAt, evidenceMs: entry.evidenceMs,
           ...(entry.outcome === "pending" ? {} : { ok: entry.ok, notifiedAt: entry.notifiedAt }) });
       }
       prune(now);
       return { ...parsed, delegations: [...parsed.delegations, ...extra] };
     },
+    /**
+     * The newest observed delegation of a project, foreground included, kept in RAM so the summary survives its parent
+     * leaving the newest MAX_SESSIONS or its launch leaving the readable tail. One snapshot per project, held for at most
+     * ttlMs after its launch (after first sight when the launch has no timestamp), and lost on restart. `observed` is this
+     * poll's {file, delegation, ...} list; a later launch replaces the snapshot, an older one never does, and the snapshot's
+     * own entry (same file and tool call) refreshes it, so a matched terminal notice can still update its outcome.
+     */
+    latest(project, observed, now, activeMs) {
+      let current = latestByProject.get(project);
+      if (current && now - current.anchorMs > ttlMs) { latestByProject.delete(project); current = undefined; }
+      const identity = (file, delegation) => `${pathIdentity(file)}\0${delegation.id}`;
+      const snapshot = (item) => {
+        const startedMs = timestampMs(item.delegation.startedAt);
+        return { key: identity(item.file, item.delegation), delegation: item.delegation, startedMs, anchorMs: startedMs || now, seenMs: now };
+      };
+      if (current) {
+        const same = observed.find((item) => identity(item.file, item.delegation) === current.key);
+        if (same) current = { ...current, delegation: same.delegation, seenMs: now };
+      }
+      let newest = null;
+      for (const item of observed) if (!newest || timestampMs(item.delegation.startedAt) > timestampMs(newest.delegation.startedAt)) newest = item;
+      if (newest && (!current || timestampMs(newest.delegation.startedAt) > current.startedMs)) current = snapshot(newest);
+      if (!current) return null;
+      latestByProject.set(project, current);
+      while (latestByProject.size > max) latestByProject.delete(latestByProject.keys().next().value);
+      // Out of view, a snapshot is judged only by what it last proved: a background task by its own evidence, a foreground call by when its parent was last seen active.
+      return settleLiveness(current.delegation, now, activeMs, now - current.seenMs <= activeMs);
+    },
   };
+}
+
+/**
+ * Liveness of one delegation at `now`. A foreground call is running while its parent session is active. A background
+ * task is running only while evidence belonging to it (its launch, its acknowledgement, a matched notice) is inside the
+ * window: unrelated parent writes neither extend it nor revive a task that has become unknown.
+ */
+function settleLiveness(delegation, now, activeMs, sessionActive) {
+  if (delegation.state !== "running") return delegation;
+  const fresh = delegation.background ? now - (delegation.evidenceMs ?? 0) <= activeMs : sessionActive;
+  if (fresh) return delegation;
+  const ended = { ...delegation, state: "ended" };
+  delete ended.ok;
+  if (ended.background) ended.outcome = "unknown"; // launched, outcome unknown; a later matched terminal notice can still settle it
+  return ended;
 }
 
 /** One optional, privacy-minimal summary of a project's newest delegation: no command, prompt, output, path, id or model. */
@@ -408,25 +459,18 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
       failed.add("transcripts"); // Unreadable file never throws, but its delegations were not seen.
       continue;
     }
-    for (const { taskId: _taskId, ...delegation } of parsed) {
-      if (!sessionActive && delegation.state === "running") {
-        // A dangling tool_use whose session stopped updating is not "running" anymore. A quiet parent proves neither
-        // success nor continued execution, so a background launch is kept as "launched, outcome unknown".
-        const ended = { ...delegation, state: "ended" };
-        delete ended.ok;
-        if (ended.background) ended.outcome = "unknown";
-        collected.push(ended);
-        everySeen.push(ended);
-      } else {
-        if (sessionActive) collected.push(delegation);
-        everySeen.push(delegation);
-      }
+    for (const delegation of parsed) {
+      // A dangling foreground tool_use whose session stopped updating is not "running" anymore; a background launch
+      // is judged by its own evidence and kept as "launched, outcome unknown" (see settleLiveness).
+      const effective = settleLiveness(delegation, now, activeMs, sessionActive);
+      const { taskId: _taskId, evidenceMs: _evidenceMs, ...visible } = effective;
+      if (sessionActive || effective !== delegation) collected.push(visible);
+      everySeen.push({ file, delegation: effective });
     }
   }
-  if (everySeen.length) {
-    const newest = everySeen.reduce((best, item) => (timestampMs(item.startedAt) > timestampMs(best.startedAt) ? item : best));
-    project.lastDelegation = summarize(newest);
-  }
+  // Keyed by transcript home as well as project, so a different Claude home never inherits another home's summary.
+  const latest = ledger.latest(`${pathIdentity(claudeHome, caseInsensitive)} ${id}`, everySeen, now, activeMs);
+  if (latest) project.lastDelegation = summarize(latest);
 
   project.delegations = collected
     .sort((a, b) => timestampMs(b.startedAt) - timestampMs(a.startedAt))
