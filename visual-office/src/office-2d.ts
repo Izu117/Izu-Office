@@ -1,6 +1,7 @@
 import "./office-2d.css";
 import { officeSnapshot, type Connection, type DeskState, type OfficeSnapshot } from "./office-snapshot";
 import { cursorActive, cursorLit, BLINK_HALF_MS } from "./desk-cursor";
+import { claudeActivityText } from "./claude-activity";
 import { CORRIDOR_HEIGHT, ROOM_HEIGHT, ROOM_WIDTH, pixelScale, planFloor, roomAt, rooms, type RoomConfig } from "./office-rooms";
 
 type RoomState = DeskState | "unknown" | "unassigned";
@@ -53,7 +54,7 @@ document.body.innerHTML = `
         <h2 id="office-project-title"></h2>
         <p id="office-project-state"></p>
         <dl class="office-facts">
-          <div><dt>Claude gần đây</dt><dd id="office-claude">—</dd></div>
+          <div><dt>Hoạt động Claude gần nhất</dt><dd id="office-claude">—</dd></div>
           <div><dt>Agent con đang chạy</dt><dd id="office-workers">—</dd></div>
           <div><dt>Giao việc đang chạy</dt><dd id="office-delegations">—</dd></div>
         </dl>
@@ -325,15 +326,14 @@ function render(): void {
   projectState.textContent = !room.watchKey ? "Chưa chọn dự án"
     : desk ? (connection === "stale" ? "Lần cuối · " : "") + statusText[desk.state]
     : connection === "connecting" ? "Đang đợi dữ liệu" : "Chưa có dữ liệu";
-  // A failed source reads "Không đọc được", never a verified 0 or "Không".
-  claudeSignal.textContent = desk ? (desk.recent ? "Có" : desk.partial?.transcripts ? "Không đọc được" : "Không") : "—";
+  claudeSignal.textContent = claudeActivityText(desk, Date.now());
   // A positive count next to a failed source is only a lower bound.
   workersSignal.textContent = desk ? (desk.workers === null ? (desk.partial?.agents ? "Không đọc được" : "—")
     : (desk.atLeast?.workers ? "Ít nhất " : "") + desk.workers) : "—";
   delegationsSignal.textContent = desk ? (desk.delegations === null ? "Không đọc được"
     : (desk.atLeast?.delegations ? "Ít nhất " : "") + desk.delegations) : "—";
   facts.hidden = lastUpdate.hidden = !room.watchKey;
-  lastUpdate.textContent = snapshot ? `Cập nhật lúc ${formatTime.format(snapshot.at)} (GMT+7)` : "Chưa nhận dữ liệu.";
+  lastUpdate.textContent = snapshot ? `Đồng bộ lúc ${formatTime.format(snapshot.at)} (GMT+7)` : "Chưa nhận dữ liệu.";
   const running = rooms.some((item) => cursorActive(cursorInput(item)));
   cursorOn = running && cursorLit(Date.now());
   const drawing = scale + selected + rooms.map((item) => projectButtons.get(item.id)!.dataset.state).join(",") + (running ? (cursorOn ? "+" : "-") : "");

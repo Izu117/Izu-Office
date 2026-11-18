@@ -5,7 +5,7 @@ export type WatchDelegation = {
   state: "running" | "ended"; ok?: boolean; startedAt: string | null; endedAt?: string | null;
 };
 export type WatchPayload = {
-  projects: Record<string, { claude: { active: boolean }; delegations: WatchDelegation[]; agents?: WatchAgent[]; partial?: string[] }>;
+  projects: Record<string, { claude: { active: boolean; lastActivity?: string | null }; delegations: WatchDelegation[]; agents?: WatchAgent[]; partial?: string[] }>;
   observedAt?: string;
 };
 export type Desired = Record<string, "working" | "idle">;

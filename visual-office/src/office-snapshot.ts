@@ -9,6 +9,8 @@ export type DeskState = "quiet" | "recent" | "running" | "partial";
 export type Desk = {
   state: DeskState;
   recent: boolean;
+  /** Epoch ms of the newest observed Claude transcript write, straight from the source; absent when none or unparsable. */
+  lastActivityAt?: number;
   /** null = unknown (no agent data, or the agent source failed and saw nothing). */
   workers: number | null;
   /** null = the transcript source failed and saw nothing, so zero is not verified. */
@@ -46,7 +48,8 @@ export function officeSnapshot(value: unknown, receivedAt: number, keys: readonl
     const partialDesk = agentsFailed || transcriptsFailed;
     const atLeast = { workers: Boolean(seenWorkers) && agentsFailed, delegations: seenDelegations > 0 && transcriptsFailed };
     const state: DeskState = seenWorkers || seenDelegations ? "running" : claude.active ? "recent" : partialDesk ? "partial" : "quiet";
-    desks[id] = { state, recent: claude.active, workers, delegations: runningDelegations,
+    const lastActivity = typeof claude.lastActivity === "string" ? Date.parse(claude.lastActivity) : NaN;
+    desks[id] = { state, recent: claude.active, ...(Number.isFinite(lastActivity) ? { lastActivityAt: lastActivity } : {}), workers, delegations: runningDelegations,
       ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed } } : {}),
       ...(atLeast.workers || atLeast.delegations ? { atLeast } : {}) };
   }
