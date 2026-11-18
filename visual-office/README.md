@@ -20,6 +20,11 @@ Running the launcher again while Izu Office is up prints the URL and exits with 
 it copies nothing and leaves the server alone. A different process on port 4173, or an
 explicit `-Install` / runner switch while the viewer is up, stops with a message instead.
 
+On that second launch it also compares the staged runtime files (not tests, `node_modules`, outputs or
+logs) with the lab by content, read-only. If a file differs or is missing it still prints the URL, then
+lists the relative paths, says how to refresh the lab, and exits with code **3** (0 = match, 1 = failure).
+The running server and the lab are never changed by this check.
+
 Daily launch: `.\visual-office\Start-VisualOffice.ps1`, then open
 [Izu Office on localhost](http://127.0.0.1:4173/). Old scene bookmarks also open
 2D. The explicit `?phase4a-runner` and `?phase4a-smoke` entries open a separate
