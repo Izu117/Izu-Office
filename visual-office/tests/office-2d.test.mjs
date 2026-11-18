@@ -183,3 +183,20 @@ test("the cursor blinks slowly and the page wires it only to the running desk", 
   assert.match(page, /if \(document\.hidden\) \{ render\(\); return; \}/);
   assert.equal((page.match(/setInterval\(/g) ?? []).length, 2, "poll timer plus the conditional blink timer only");
 });
+
+test("a malformed partial marker is never read as healthy, and the viewer labels it per room", () => {
+  const payload = makePayload();
+  payload.projects.auto.partial = "oops";
+  const desks = officeSnapshot(payload, 0).desks;
+  assert.equal(desks.auto.state, "partial");
+  const unexpected = makePayload();
+  unexpected.projects.auto.partial = ["unexpected"];
+  assert.deepEqual(officeSnapshot(unexpected, 0).desks.auto.partial, { agents: true, transcripts: true }, "an unknown source name is not healthy");
+  assert.equal(officeSnapshot(unexpected, 0).desks.auto.state, "partial");
+  assert.equal(desks.lora.state, "quiet");
+  const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
+  assert.match(page, /partial: "Chưa đọc đủ dữ liệu"/);
+  assert.match(page, /"Không đọc được"/);
+  assert.match(page, /!room\.watchKey \? "Chưa chọn dự án"/, "the workshop label is unchanged");
+  assert.match(page, /"Ít nhất "/, "a count next to a failed source reads as a lower bound");
+});

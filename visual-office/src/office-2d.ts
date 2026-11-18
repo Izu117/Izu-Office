@@ -12,11 +12,13 @@ const statusText: Record<DeskState, string> = {
   quiet: "Yên tĩnh",
   recent: "Có hoạt động gần đây",
   running: "Có tác vụ đang chạy",
+  partial: "Chưa đọc đủ dữ liệu",
 };
 const roomStatusText: Record<DeskState, string> = {
   quiet: statusText.quiet,
   recent: "Hoạt động gần đây",
   running: "Đang chạy tác vụ",
+  partial: "Chưa đọc đủ dữ liệu",
 };
 const connectionText: Record<Connection, string> = {
   connecting: "Đang kết nối",
@@ -323,9 +325,13 @@ function render(): void {
   projectState.textContent = !room.watchKey ? "Chưa chọn dự án"
     : desk ? (connection === "stale" ? "Lần cuối · " : "") + statusText[desk.state]
     : connection === "connecting" ? "Đang đợi dữ liệu" : "Chưa có dữ liệu";
-  claudeSignal.textContent = desk ? (desk.recent ? "Có" : "Không") : "—";
-  workersSignal.textContent = desk?.workers?.toString() ?? "—";
-  delegationsSignal.textContent = desk?.delegations.toString() ?? "—";
+  // A failed source reads "Không đọc được", never a verified 0 or "Không".
+  claudeSignal.textContent = desk ? (desk.recent ? "Có" : desk.partial?.transcripts ? "Không đọc được" : "Không") : "—";
+  // A positive count next to a failed source is only a lower bound.
+  workersSignal.textContent = desk ? (desk.workers === null ? (desk.partial?.agents ? "Không đọc được" : "—")
+    : (desk.atLeast?.workers ? "Ít nhất " : "") + desk.workers) : "—";
+  delegationsSignal.textContent = desk ? (desk.delegations === null ? "Không đọc được"
+    : (desk.atLeast?.delegations ? "Ít nhất " : "") + desk.delegations) : "—";
   facts.hidden = lastUpdate.hidden = !room.watchKey;
   lastUpdate.textContent = snapshot ? `Cập nhật lúc ${formatTime.format(snapshot.at)} (GMT+7)` : "Chưa nhận dữ liệu.";
   const running = rooms.some((item) => cursorActive(cursorInput(item)));
