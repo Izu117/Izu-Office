@@ -217,6 +217,8 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     directories.push(directory);
   }
   const project = { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null };
+  // Sources that could not be read. A missing transcript directory is a genuinely empty project, not a failure.
+  const failed = new Set();
 
   const seen = new Set();
   let files = [];
@@ -229,10 +231,12 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
           const key = pathIdentity(file, caseInsensitive);
           if (seen.has(key)) return [];
           seen.add(key);
-          try { return [{ file, mtime: statSync(file).mtimeMs }]; } catch { return []; }
+          try { return [{ file, mtime: statSync(file).mtimeMs }]; } catch { failed.add("transcripts"); failed.add("agents"); return []; }
         }));
-    } catch {
-      // Missing or unreadable transcript directory: skipped.
+    } catch (error) {
+      // A missing directory means no sessions yet; any other error means we could not look.
+      // Undiscovered transcripts also hide their subagents, which are read from those parents.
+      if (error?.code !== "ENOENT") { failed.add("transcripts"); failed.add("agents"); }
     }
   }
   // Newest MAX_SESSIONS transcripts across the root and its registered worktrees.
@@ -243,8 +247,10 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     const observed = activity.observe(id, files.map((entry) => entry.file), now);
     project.agents = observed.agents;
     project.lastPrompt = observed.lastPrompt;
+    if (observed.partial) failed.add("agents"); // a read error swallowed inside the adapter
   } catch {
-    // Unreadable activity state never breaks the watch payload.
+    // Unreadable activity state never breaks the watch payload, but its zero is no longer verified.
+    failed.add("agents");
   }
   try {
     // Codex Desktop threads (read-only, distinct "codex-" ids): merged into the same additive fields.
@@ -253,9 +259,11 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
       project.agents = [...project.agents, ...seen.agents].sort((a, b) => Date.parse(b.startedAt ?? "") - Date.parse(a.startedAt ?? "")).slice(0, 20);
       const later = (value) => Date.parse(value?.at ?? "") || 0;
       if (later(seen.lastPrompt) > later(project.lastPrompt)) project.lastPrompt = seen.lastPrompt;
+      if (seen.partial) failed.add("agents");
     }
   } catch {
-    // An unreadable Codex home never breaks the watch payload.
+    // An unreadable Codex home never breaks the watch payload, but the worker count is partial.
+    failed.add("agents");
   }
 
   project.claude.sessions = files.length;
@@ -273,7 +281,8 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
       const { text, fromStart } = readTail(file, readBytes);
       parsed = parseTranscriptTail(text, { fromStart }).delegations;
     } catch {
-      continue; // Unreadable, huge or malformed file never throws.
+      failed.add("transcripts"); // Unreadable file never throws, but its delegations were not seen.
+      continue;
     }
     for (const delegation of parsed) {
       if (!sessionActive && delegation.state === "running") {
@@ -290,6 +299,8 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
   project.delegations = collected
     .sort((a, b) => timestampMs(b.startedAt) - timestampMs(a.startedAt))
     .slice(0, MAX_DELEGATIONS);
+  // Additive and omitted when every source was read, so a healthy payload is unchanged.
+  if (failed.size) project.partial = [...failed].sort();
   return project;
 }
 

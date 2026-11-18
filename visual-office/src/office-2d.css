@@ -50,7 +50,7 @@
 .office-connection[data-state="connected"] i, .office-projects [data-state="running"] i { background: #29764e; }
 .office-connection[data-state="stale"] i, .office-projects [data-state="recent"] i { background: #ad651c; }
 .office-connection[data-state="unavailable"] i { background: #a24542; }
-.office-projects [data-state="unknown"] i, .office-projects [data-state="unassigned"] i { border: 1px solid #777b71; background: transparent; }
+.office-projects [data-state="unknown"] i, .office-projects [data-state="unassigned"] i, .office-projects [data-state="partial"] i { border: 1px solid #777b71; background: transparent; }
 
 .office-layout {
   display: grid;

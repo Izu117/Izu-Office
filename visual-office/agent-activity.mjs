@@ -31,6 +31,11 @@ const MAX_NEW_CHILDREN = 30; // children discovered per session directory scan
 const AGENT_TOOLS = new Set(["Agent", "Task"]);
 const OUTCOMES = new Set(["completed", "failed", "killed"]);
 
+// A read error that can hide activity. A path that is simply absent is a normal, empty state; an error that is
+// not a filesystem error (bad JSON) is a content problem, not an unread source.
+const BENIGN = new Set(["ENOENT", "ENOTDIR"]);
+const unread = (error) => Boolean(error) && typeof error.code === "string" && !BENIGN.has(error.code);
+
 const parseMs = (value) => {
   if (typeof value !== "string") return 0;
   const ms = Date.parse(value);
@@ -96,6 +101,11 @@ export class AgentActivity {
     this.dropped = 0; // highest seq already trimmed from the buffer
     this.files = new Map();
     this.seenProjects = new Set();
+    this.partial = false; // set when a swallowed read error may have hidden activity during the current observe()
+  }
+
+  miss(error) {
+    if (unread(error)) this.partial = true;
   }
 
   cursor() {
@@ -119,6 +129,7 @@ export class AgentActivity {
 
   // Observe the given parent transcripts of one project and return its current state.
   observe(project, parentFiles, now) {
+    this.partial = false;
     const paths = new Set(parentFiles);
     // A child can outlive its parent's last write: keep watching parents with open children.
     for (const [path, state] of this.files) {
@@ -128,7 +139,7 @@ export class AgentActivity {
     let lastPrompt = null;
     for (const path of paths) {
       let st;
-      try { st = statSync(path); } catch { this.files.delete(path); continue; }
+      try { st = statSync(path); } catch (error) { this.miss(error); this.files.delete(path); continue; }
       let state = this.files.get(path);
       if (!state) {
         const sessionId = basename(path, ".jsonl");
@@ -144,7 +155,7 @@ export class AgentActivity {
         this.files.set(path, state);
       }
       state.lastSeen = now;
-      try { this.refresh(path, state, st, project, now); } catch { /* a bad file never breaks the poll */ }
+      try { this.refresh(path, state, st, project, now); } catch { this.partial = true; /* a bad file never breaks the poll, but its children may be hidden */ }
       state.baselined = true;
       for (const child of state.children) {
         const snap = this.snapshot(state, child, now);
@@ -162,6 +173,7 @@ export class AgentActivity {
       lastPrompt: lastPrompt
         ? { sessionId: lastPrompt.sessionId, promptId: lastPrompt.promptId, at: isoOrNull(lastPrompt.ms) }
         : null,
+      ...(this.partial ? { partial: true } : {}),
     };
   }
 
@@ -316,11 +328,11 @@ export class AgentActivity {
   discoverChildren(path, state, now) {
     const dir = join(dirname(path), state.sessionId, "subagents");
     let st;
-    try { st = statSync(dir); } catch { return; }
+    try { st = statSync(dir); } catch (error) { this.miss(error); return; }
     if (st.mtimeMs === state.subDirMtime) return;
     state.subDirMtime = st.mtimeMs;
     let names;
-    try { names = readdirSync(dir).filter((name) => /^agent-[A-Za-z0-9]{1,64}\.meta\.json$/.test(name)); } catch { return; }
+    try { names = readdirSync(dir).filter((name) => /^agent-[A-Za-z0-9]{1,64}\.meta\.json$/.test(name)); } catch (error) { this.miss(error); return; }
     const known = new Set(state.children.map((child) => child.agentId));
     const fresh = [];
     for (const name of names) {
@@ -330,7 +342,7 @@ export class AgentActivity {
         const file = join(dir, `agent-${agentId}.jsonl`);
         const mtime = statSync(file).mtimeMs;
         if (now - mtime <= RETAIN_MS) fresh.push({ agentId, mtime });
-      } catch { /* meta without a transcript yet: next scan */ }
+      } catch (error) { this.miss(error); /* meta without a transcript yet: next scan */ }
     }
     fresh.sort((a, b) => b.mtime - a.mtime);
     for (const { agentId } of fresh.slice(0, MAX_NEW_CHILDREN)) {
@@ -354,7 +366,8 @@ export class AgentActivity {
         mode: json.requestShape === "background" || json.requestShape === "foreground" ? json.requestShape : null,
         finished: json.finished === true,
       };
-    } catch {
+    } catch (error) {
+      this.miss(error);
       return null;
     }
   }
@@ -370,7 +383,7 @@ export class AgentActivity {
     if (!child.agentId || this.settled(child)) return;
     const base = join(dirname(path), state.sessionId, "subagents", `agent-${child.agentId}`);
     let st;
-    try { st = statSync(`${base}.jsonl`); } catch { return; }
+    try { st = statSync(`${base}.jsonl`); } catch (error) { this.miss(error); return; }
     if (st.size === child.file.size && st.mtimeMs === child.file.mtime) return;
     child.file.size = st.size;
     child.file.mtime = st.mtimeMs;
@@ -392,7 +405,7 @@ export class AgentActivity {
         break;
       }
       child.file.endTurn = endTurn;
-    } catch { /* keep the previous end signal */ }
+    } catch (error) { this.miss(error); /* keep the previous end signal */ }
   }
 
   // A child whose result and delivery are both known never needs more reads.

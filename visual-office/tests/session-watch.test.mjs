@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { test } from "node:test";
 import { projectRoots } from "../cli-bridge.mjs";
 import { execFileSync } from "node:child_process";
+import { officeSnapshot } from "../src/office-snapshot.ts";
 import { parseTranscriptTail, parseWorktreeList, pathIdentity, sessionWatch, watchProjects, watchRoots } from "../session-watch.mjs";
 
 // Synthetic fixtures only; every test injects its own claudeHome under os.tmpdir().
@@ -225,9 +226,11 @@ test("A5: huge files are tail-read only, and malformed/missing/unreadable inputs
   assert.deepEqual(missing.projects.lora, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null });
 
   const homeFile = mkdtempSync(join(tmpdir(), "izu-watch-a5-file-"));
-  writeFileSync(join(homeFile, "projects"), "not a directory");
+  mkdirSync(join(homeFile, "projects"));
+  writeFileSync(projectDir(homeFile, "hoc-project"), "not a directory"); // a file where the hoc directory should be
   const unreadable = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: homeFile, now });
-  assert.deepEqual(unreadable.projects.hoc, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null });
+  // A directory we could not look at is not an empty project: the zero is marked unverified.
+  assert.deepEqual(unreadable.projects.hoc, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, partial: ["agents", "transcripts"] });
 });
 
 function middleware(options) {
@@ -477,4 +480,67 @@ test("W10b: case-sensitive mode keeps case-different directories distinct", (t) 
     listWorktrees: registered({ "case-proj": ["CASE-PROJ"] }),
   });
   assert.equal(out.projects.lora.claude.sessions, 2);
+});
+
+test("R1: a project with no prior sessions is genuinely empty and carries no partial marker", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-watch-r1-"));
+  mkdirSync(projectDir(home, "auto-project"), { recursive: true }); // exists, no transcripts
+  const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: Date.now() }); // lora and hoc: no directory at all
+  for (const id of ["lora", "hoc", "auto"]) assert.equal("partial" in out.projects[id], false, id + " is healthy");
+  const desks = officeSnapshot(out, 0).desks;
+  for (const id of ["lora", "hoc", "auto"]) {
+    assert.deepEqual(desks[id], { state: "quiet", recent: false, workers: 0, delegations: 0 }, id + " is a verified quiet zero");
+  }
+});
+
+test("R2: a read failure marks the source partial and can never produce a verified zero", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-watch-r2-"));
+  mkdirSync(join(home, "projects"));
+  writeFileSync(projectDir(home, "lora-project"), "not a directory"); // the lora transcript directory is unreadable (ENOTDIR)
+  const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: Date.now() });
+  assert.deepEqual(out.projects.lora.partial, ["agents", "transcripts"], "undiscovered transcripts also hide their subagents");
+  assert.equal("partial" in out.projects.hoc, false, "a missing directory elsewhere is just empty");
+  const lora = officeSnapshot(out, 0).desks.lora;
+  assert.equal(lora.state, "partial");
+  assert.equal(lora.delegations, null, "unknown, not 0");
+  assert.deepEqual(lora.partial, { agents: true, transcripts: true });
+  assert.equal(lora.workers, null, "unknown, not 0");
+
+  // The agent source throwing is the other way a zero used to be invented.
+  const broken = { epoch: "abcdef012345", cursor: () => 0, eventsSince: () => [], observe: () => { throw new Error("disk gone"); } };
+  const agents = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: mkdtempSync(join(tmpdir(), "izu-watch-r2b-")), now: Date.now(), activity: broken });
+  assert.deepEqual(agents.projects.hoc.partial, ["agents"]);
+  const hoc = officeSnapshot(agents, 0).desks.hoc;
+  assert.equal(hoc.state, "partial");
+  assert.equal(hoc.workers, null, "unknown, not 0");
+  assert.equal(hoc.delegations, 0, "the healthy transcript source still verifies its own zero");
+});
+
+test("R3: a running worker from a healthy source stays visible while another source or room fails", () => {
+  const now = Date.now();
+  const home = mkdtempSync(join(tmpdir(), "izu-watch-r3-"));
+  writeTranscript(home, "lora-project", [assistant('codex exec "\nTASK: build\nbody"', { id: "live", at: now })], now);
+  const hocPath = projectDir(home, "hoc-project");
+  mkdirSync(join(home, "projects"), { recursive: true });
+  writeFileSync(hocPath, "a file where the hoc directory should be"); // hoc alone is unreadable
+  const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now });
+  assert.equal("partial" in out.projects.lora, false, "lora is healthy");
+  assert.deepEqual(out.projects.hoc.partial, ["agents", "transcripts"]);
+  const desks = officeSnapshot(out, 0).desks;
+  assert.equal(desks.lora.state, "running");
+  assert.equal(desks.lora.delegations, 1);
+  assert.equal(desks.hoc.state, "partial");
+  assert.equal(desks.auto.state, "quiet", "another healthy room keeps updating");
+
+  // Same project, two sources: a running agent survives the transcript source failing.
+  const payload = { observedAt: new Date(now).toISOString(), projects: {
+    lora: { claude: { active: false }, agents: [{ state: "running" }], delegations: [], partial: ["transcripts"] },
+    hoc: { claude: { active: false }, agents: [], delegations: [] },
+    auto: { claude: { active: false }, agents: [], delegations: [] },
+  } };
+  const mixed = officeSnapshot(payload, 0).desks;
+  assert.equal(mixed.lora.state, "running");
+  assert.equal(mixed.lora.workers, 1, "the healthy source count is kept");
+  assert.equal(mixed.lora.delegations, null, "the failed source count is unknown");
+  assert.equal(mixed.hoc.state, "quiet");
 });

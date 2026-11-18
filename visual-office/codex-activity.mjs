@@ -51,6 +51,9 @@ const pad = (n) => String(n).padStart(2, "0");
 // boundary, so "Izu Office2" is not inside "Izu Office".
 const folder = (path) => String(path).replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "").toLowerCase();
 
+// An absent path is a normal, empty state; any other filesystem error means a rollout could not be looked at.
+const unread = (error) => typeof error?.code === "string" && error.code !== "ENOENT" && error.code !== "ENOTDIR";
+
 function readRange(path, start, length) {
   const fd = openSync(path, "r");
   try {
@@ -138,6 +141,17 @@ export class CodexActivity {
     this.parents = new Map(); // thread id -> state
     this.children = new Map(); // thread id -> state
     this.seenProjects = new Set();
+    this.bad = new Map(); // unreadable path -> day folder it was listed from (null for a day folder itself)
+  }
+
+  // Record the outcome of looking at one path. A rollout carries no project until read, so a failure is not attributable.
+  note(path, error, owner = null) {
+    if (unread(error)) this.bad.set(path, owner); else this.bad.delete(path);
+  }
+
+  // Forget the recorded failures of the rollouts listed from `dir`; the caller re-records what still fails.
+  forget(dir) {
+    for (const [path, owner] of [...this.bad]) if (owner === dir) this.bad.delete(path);
   }
 
   // Day folders: today and yesterday are listed every poll (new rollouts land there); older folders are only
@@ -153,7 +167,7 @@ export class CodexActivity {
       const dir = join(this.home, "sessions", String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate()));
       if (back < 2 || full) { this.listDir(dir); continue; }
       let mtime;
-      try { mtime = statSync(dir).mtimeMs; this.stats.statted++; } catch { continue; }
+      try { mtime = statSync(dir).mtimeMs; this.stats.statted++; this.bad.delete(dir); } catch (error) { this.note(dir, error); continue; }
       if (this.dirs.get(dir) !== mtime) this.listDir(dir);
       else this.restatTracked(dir);
     }
@@ -162,17 +176,23 @@ export class CodexActivity {
   restatTracked(dir) {
     for (const entry of this.index.values()) {
       if (entry.dir !== dir || !(this.parents.has(entry.id) || this.children.has(entry.id))) continue;
-      try { const st = statSync(entry.path); this.stats.statted++; entry.size = st.size; entry.mtime = st.mtimeMs; } catch { this.index.delete(entry.path); }
+      try { const st = statSync(entry.path); this.stats.statted++; entry.size = st.size; entry.mtime = st.mtimeMs; this.bad.delete(entry.path); } catch (error) { this.index.delete(entry.path); this.note(entry.path, error, dir); }
     }
   }
 
   listDir(dir) {
     let names;
-    try { names = readdirSync(dir); this.stats.listed++; } catch {
+    try { names = readdirSync(dir); this.stats.listed++; this.bad.delete(dir); } catch (error) {
+      this.note(dir, error);
+      if (unread(error)) return; // an unreadable folder is not proof its rollouts are gone: keep index and failures
       this.dirs.delete(dir);
       for (const e of [...this.index.values()]) if (e.dir === dir) this.index.delete(e.path);
+      this.forget(dir);
       return;
     }
+    // A successful listing is the full truth for this folder: failures of absent files (indexed or not) clear,
+    // and every rollout that still fails below is recorded again for this scan.
+    this.forget(dir);
     try { this.dirs.set(dir, statSync(dir).mtimeMs); } catch { /* listed anyway */ }
     const alive = new Set();
     for (const name of names) {
@@ -181,13 +201,13 @@ export class CodexActivity {
       if (!id) continue;
       const path = join(dir, name);
       let st;
-      try { st = statSync(path); this.stats.statted++; } catch { continue; }
+      try { st = statSync(path); this.stats.statted++; } catch (error) { this.note(path, error, dir); continue; }
       alive.add(path);
       let entry = this.index.get(path);
       if (!entry) { entry = { path, dir, id, size: 0, mtime: 0, meta: undefined }; this.index.set(path, entry); }
       entry.size = st.size;
       entry.mtime = st.mtimeMs;
-      if (entry.meta === undefined) { try { entry.meta = readMeta(path, st.size); } catch { entry.meta = undefined; } }
+      if (entry.meta === undefined) { try { entry.meta = readMeta(path, st.size); } catch (error) { entry.meta = undefined; this.note(path, error, dir); } }
     }
     for (const entry of [...this.index.values()]) if (entry.dir === dir && !alive.has(entry.path)) this.index.delete(entry.path);
   }
@@ -235,6 +255,7 @@ export class CodexActivity {
     return {
       agents: agents.slice(0, MAX_AGENTS),
       lastPrompt: lastPrompt ? { sessionId: "codex-" + lastPrompt.sessionId, promptId: "codex-" + lastPrompt.promptId, at: iso(lastPrompt.ms) } : null,
+      ...(this.bad.size ? { partial: true } : {}),
     };
   }
 
