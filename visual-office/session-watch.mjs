@@ -263,12 +263,14 @@ export function createDelegationLedger({ max = LEDGER_MAX, ttlMs = LEDGER_TTL_MS
         const startedMs = timestampMs(item.delegation.startedAt);
         return { key: identity(item.file, item.delegation), delegation: item.delegation, startedMs, anchorMs: startedMs || now, seenMs: now };
       };
+      // The same cutoff applies to what is observed: a launch older than ttlMs is never (re)inserted, even while its transcript stays in view.
+      const candidates = observed.filter((item) => { const started = timestampMs(item.delegation.startedAt); return !started || now - started <= ttlMs; });
       if (current) {
-        const same = observed.find((item) => identity(item.file, item.delegation) === current.key);
+        const same = candidates.find((item) => identity(item.file, item.delegation) === current.key);
         if (same) current = { ...current, delegation: same.delegation, seenMs: now };
       }
       let newest = null;
-      for (const item of observed) if (!newest || timestampMs(item.delegation.startedAt) > timestampMs(newest.delegation.startedAt)) newest = item;
+      for (const item of candidates) if (!newest || timestampMs(item.delegation.startedAt) > timestampMs(newest.delegation.startedAt)) newest = item;
       if (newest && (!current || timestampMs(newest.delegation.startedAt) > current.startedMs)) current = snapshot(newest);
       if (!current) return null;
       latestByProject.set(project, current);
@@ -469,7 +471,7 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     }
   }
   // Keyed by transcript home as well as project, so a different Claude home never inherits another home's summary.
-  const latest = ledger.latest(`${pathIdentity(claudeHome, caseInsensitive)} ${id}`, everySeen, now, activeMs);
+  const latest = ledger.latest(`${pathIdentity(claudeHome, caseInsensitive)}\0${id}`, everySeen, now, activeMs);
   if (latest) project.lastDelegation = summarize(latest);
 
   project.delegations = collected

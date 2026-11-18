@@ -266,6 +266,27 @@ test("BG11: the newest foreground launch survives dropping out of scan coverage 
   assert.equal(tail.lastDelegation.outcome, "completed");
 });
 
+test("BG13: an expired launch is not reinserted by a transcript that stays in the scan window", () => {
+  const TTL = 600000;
+  const fg = [launch("tu_old", T0, { command: "codex exec x", background: false }), foregroundResult("tu_old", T0 + 5000)];
+  const h = home("expiry"); const ledger = newLedger({ ttlMs: TTL });
+  write(h, "hoc-project", fg);
+  assert.equal(poll(h, T0 + 6000, ledger).projects.hoc.lastDelegation.launchedAt, iso(T0), "appears before expiry");
+  assert.equal(poll(h, T0 + TTL, ledger).projects.hoc.lastDelegation.launchedAt, iso(T0), "the cutoff is exclusive: still present at exactly the TTL");
+  for (const now of [T0 + TTL + 1, T0 + TTL + 2]) {
+    const hoc = poll(h, now, ledger).projects.hoc;
+    assert.equal(hoc.claude.sessions, 1, "the same transcript is still inside the scan window");
+    assert.equal("lastDelegation" in hoc, false, "age is measured from launch, so the visible launch is not reinserted");
+  }
+  // A genuinely newer launch appears.
+  write(h, "hoc-project", [...fg, launch("tu_new", T0 + TTL + 10000, { command: "agy x", background: false }), foregroundResult("tu_new", T0 + TTL + 12000)]);
+  assert.equal(poll(h, T0 + TTL + 15000, ledger).projects.hoc.lastDelegation.cli, "Antigravity CLI");
+  // A fresh ledger first seeing the already-expired launch returns no summary.
+  const fresh = home("expiry-fresh");
+  write(fresh, "hoc-project", fg);
+  assert.equal("lastDelegation" in poll(fresh, T0 + TTL + 1, newLedger({ ttlMs: TTL })).projects.hoc, false);
+});
+
 test("BG12: an older task completing after a newer launch never displaces the newer summary; the latest launch's own notice updates it", () => {
   const two = (more) => [launch("tu_a", T0), ack("tu_a", T0 + 3000, { taskId: "taska1" }), launch("tu_b", T0 + 10000), ack("tu_b", T0 + 13000, { taskId: "taskb1" }), ...more];
   const noteA = note(T0 + 50000, { taskId: "taska1", toolUseId: "tu_a" });
