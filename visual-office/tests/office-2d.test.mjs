@@ -200,3 +200,27 @@ test("a malformed partial marker is never read as healthy, and the viewer labels
   assert.match(page, /!room\.watchKey \? "Chưa chọn dự án"/, "the workshop label is unchanged");
   assert.match(page, /"Ít nhất "/, "a count next to a failed source reads as a lower bound");
 });
+test("the running label follows state === running only, including a running worker next to partial data", () => {
+  const payload = makePayload();
+  payload.projects.hoc.agents = [{ state: "running" }];
+  payload.projects.hoc.partial = ["transcripts"];
+  payload.projects.lora.claude.active = true;
+  payload.projects.auto.partial = ["agents", "transcripts"];
+  const { desks } = officeSnapshot(payload, 1);
+  assert.equal(desks.hoc.state, "running", "partial data does not hide a positively observed running worker");
+  assert.equal(desks.lora.state, "recent", "recent is not running");
+  assert.equal(desks.auto.state, "partial", "unverified is not running");
+});
+
+test("the label is drawn once, static, in the header at the right edge, from the room state alone", () => {
+  const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const room = page.slice(page.indexOf("function drawRoom"), page.indexOf("/** An unassigned room never reads"));
+  assert.equal((room.match(/Đang chạy/g) ?? []).length, 1);
+  assert.match(room, /if \(state === "running"\) \{[^}]*Đang chạy/s);
+  assert.match(room, /x \+ roomWidth - 6 - width/, "right-aligned inside the selection border");
+  assert.doesNotMatch(room, /cursorOn|Date\.now|setInterval|requestAnimationFrame/, "static: no timer or animation input");
+  // A stale or unavailable connection yields "unknown", so only live data can reach the label.
+  assert.match(page, /connection === "connected" \? snapshot!\.desks\[room\.watchKey\]\.state : "unknown"/);
+  assert.match(page, /if \(!room\.watchKey\) return "unassigned"/);
+  assert.equal((page.match(/setInterval\(/g) ?? []).length, 2, "no new timer");
+});
