@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import test from "node:test";
+import { officeSnapshot } from "../src/office-snapshot.ts";
+import { rooms, watchKeys } from "../src/office-rooms.ts";
+import { deskFacts, roomState, runningRoomIds, showsWorkingPose, stateLine } from "../src/studio-live.ts";
+import { POLL_MS, STALE_AFTER_MS, createWatchFeed } from "../src/watch-feed.ts";
+import { badgeAnchors, entrances, zoneBox } from "../src/studio-layout.ts";
+
+const room = (id) => rooms.find((item) => item.id === id);
+const payload = (patch = {}) => {
+  const projects = Object.fromEntries([...watchKeys, "izu"].map((id) => [id, { claude: { active: false }, agents: [], delegations: [] }]));
+  for (const [id, change] of Object.entries(patch)) Object.assign(projects[id], change);
+  return { observedAt: "2026-11-18T06:30:00Z", projects };
+};
+const snap = (patch) => officeSnapshot(payload(patch), 0);
+const running = { agents: [{ state: "running" }] };
+
+test("each watched room shows its own running badge, two rooms at once, and selection is not an input", () => {
+  const both = snap({ lora: running, auto: { delegations: [{ state: "running" }] } });
+  assert.deepEqual(runningRoomIds("connected", both), ["lora", "auto"]);
+  assert.equal(runningRoomIds.length <= 3, true, "signature: connection, snapshot, optional list; no selected room");
+  assert.deepEqual(runningRoomIds("connected", snap({})), []);
+  assert.equal(roomState(room("unassigned"), "connected", both), "unassigned");
+  assert.deepEqual(Object.keys(badgeAnchors).sort(), ["auto", "hoc", "lora"], "workshop has no badge anchor");
+});
+
+test("the painted working pose is Hốc List only and only while that desk is proven running", () => {
+  assert.equal(showsWorkingPose("connected", snap({ lora: running, auto: running })), false);
+  assert.equal(showsWorkingPose("connected", snap({ hoc: running })), true);
+  assert.equal(showsWorkingPose("connected", snap({ hoc: { claude: { active: true } } })), false, "recent is not running");
+});
+
+test("stale or unavailable data clears every badge and the pose", () => {
+  const live = snap({ lora: running, hoc: running, auto: running });
+  assert.equal(runningRoomIds("connected", live).length, 3);
+  for (const connection of ["stale", "unavailable", "connecting"]) {
+    assert.deepEqual(runningRoomIds(connection, live), []);
+    assert.equal(showsWorkingPose(connection, live), false);
+  }
+  assert.equal(stateLine(room("hoc"), "stale", live), "Dữ liệu đã cũ");
+  assert.equal(stateLine(room("hoc"), "unavailable", null), "Không đọc được dữ liệu");
+  assert.equal(stateLine(room("hoc"), "connecting", null), "Đang đợi dữ liệu");
+});
+
+test("a delegation-only run is never called a worker, and partial counts keep the daily wording", () => {
+  const delegationOnly = snap({ auto: { delegations: [{ state: "running" }] } });
+  assert.equal(stateLine(room("auto"), "connected", delegationOnly), "1 giao việc đang chạy");
+  assert.doesNotMatch(stateLine(room("auto"), "connected", delegationOnly), /agent/i);
+  assert.deepEqual(deskFacts(room("auto"), delegationOnly, 0).workers, "0");
+  assert.equal(deskFacts(room("auto"), delegationOnly, 0).delegations, "1");
+
+  const lowerBound = snap({ lora: { agents: [{ state: "running" }, { state: "running" }], partial: ["agents"] } });
+  assert.equal(stateLine(room("lora"), "connected", lowerBound), "Ít nhất 2 agent con đang chạy");
+  assert.equal(deskFacts(room("lora"), lowerBound, 0).workers, "Ít nhất 2");
+
+  const unreadable = snap({ hoc: { agents: [], partial: ["agents"] } });
+  assert.equal(deskFacts(room("hoc"), unreadable, 0).workers, "Không đọc được");
+  assert.equal(stateLine(room("hoc"), "connected", unreadable), "Chưa đọc đủ dữ liệu");
+
+  const both = snap({ hoc: { agents: [{ state: "running" }], delegations: [{ state: "running" }] } });
+  assert.equal(stateLine(room("hoc"), "connected", both), "1 agent con · 1 giao việc đang chạy");
+});
+
+test("the strip facts reuse the daily wording, and the workshop shows only its placeholder", () => {
+  const live = snap({ lora: { claude: { active: true, lastActivity: "2026-11-18T06:29:00Z" } } });
+  const facts = deskFacts(room("lora"), live, Date.parse("2026-11-18T06:30:00Z"));
+  assert.equal(facts.claude, "13:29");
+  assert.match(facts.sync, /^Đồng bộ lúc \d{2}:\d{2}:\d{2} \(GMT\+7\)$/);
+  assert.equal(deskFacts(room("hoc"), null, 0).sync, "Chưa nhận dữ liệu.");
+  assert.equal(deskFacts(room("unassigned"), live, 0), null);
+  assert.equal(stateLine(room("unassigned"), "stale", live), "Chưa chọn dự án");
+});
+
+function feedHarness(responses) {
+  const handlers = {}; const timers = []; const calls = [];
+  let clock = 1_000;
+  const doc = { hidden: false, addEventListener: (type, fn) => { handlers[type] = fn; } };
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    const next = responses.shift();
+    if (next instanceof Error) throw next;
+    return { ok: next.ok ?? true, status: next.status ?? 200, json: async () => next.body };
+  };
+  let changes = 0;
+  const feed = createWatchFeed(() => { changes += 1; }, { fetchImpl, now: () => clock, doc, every: (run, ms) => timers.push({ run, ms }) });
+  return { feed, doc, handlers, timers, calls, tick: (ms) => { clock += ms; }, changes: () => changes };
+}
+const flush = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test("one poller per page: 3 s cadence, hidden tabs do not poll, failures keep the last snapshot as stale", async () => {
+  const h = feedHarness([{ body: payload({ hoc: running }) }, new Error("down"), { ok: false, status: 500 }]);
+  h.feed.start(); await flush();
+  assert.equal(h.timers.length, 1);
+  assert.equal(h.timers[0].ms, POLL_MS);
+  assert.equal(POLL_MS, 3000);
+  assert.equal(h.feed.connection, "connected");
+  assert.equal(h.feed.snapshot.desks.hoc.state, "running");
+  h.timers[0].run(); await flush();
+  assert.equal(h.feed.connection, "stale");
+  assert.ok(h.feed.snapshot, "the last snapshot is kept");
+  h.doc.hidden = true; const before = h.calls.length;
+  h.timers[0].run(); await flush();
+  assert.equal(h.calls.length, before, "a hidden tab does not poll");
+  assert.deepEqual(h.calls.every((url) => url === "/__izu/watch"), true);
+});
+
+test("a first failed read is unavailable; a stale-aged snapshot is marked stale when the tab returns", async () => {
+  const none = feedHarness([new Error("down")]);
+  none.feed.start(); await flush();
+  assert.equal(none.feed.connection, "unavailable");
+
+  const h = feedHarness([{ body: payload({ hoc: running }) }, { body: payload({ hoc: running }) }]);
+  h.feed.start(); await flush();
+  h.doc.hidden = true; h.handlers.visibilitychange();
+  h.tick(STALE_AFTER_MS + 1);
+  h.doc.hidden = false; h.handlers.visibilitychange();
+  assert.equal(h.feed.connection, "stale", "marked stale immediately on return, before the next read lands");
+  await flush();
+  assert.equal(h.feed.connection, "connected");
+});
+
+test("the live route ships no fixtures, no absolute /@fs paths and one poller", () => {
+  const source = readFileSync(new URL("../src/office-studio.ts", import.meta.url), "utf8");
+  for (const bad of ["__proto", "/@fs/", "simulat", "fixture", "setInterval", "fetch("]) assert.equal(source.includes(bad), false, bad);
+  assert.equal(source.match(/createWatchFeed\(/g).length, 1);
+  assert.match(source, /import sceneUrl from "\.\/studio\/scene\.webp"/);
+  assert.match(source, /import poseUrl from "\.\/studio\/desk-working\.png"/);
+  const entry = readFileSync(new URL("../src/entry.ts", import.meta.url), "utf8");
+  assert.match(entry, /query\.get\("scene"\) === "studio"[\s\S]*import\("\.\/office-studio"\)[\s\S]*import\("\.\/office-2d"\)/);
+  assert.match(entry, /phase4a-runner/, "runner entries are still routed first");
+  const feed = readFileSync(new URL("../src/watch-feed.ts", import.meta.url), "utf8");
+  assert.equal(feed.match(/fetchImpl\("\/__izu\/watch"/g).length, 1);
+});
+
+test("the approved assets ship as a WebP background plus a small PNG overlay", () => {
+  const dir = new URL("../src/studio/", import.meta.url);
+  const webp = new URL("scene.webp", dir), png = new URL("desk-working.png", dir);
+  assert.ok(existsSync(webp) && existsSync(png));
+  const head = readFileSync(webp).subarray(0, 12).toString("latin1");
+  assert.match(head, /^RIFF....WEBP$/s);
+  assert.ok(statSync(webp).size < 900_000, "background stays under 0.9 MB");
+  assert.ok(statSync(png).size < 100_000, "overlay stays under 0.1 MB");
+  for (const id of ["lora", "hoc", "auto", "unassigned"]) assert.ok(entrances[id] && zoneBox(id).w > 0, id);
+});
