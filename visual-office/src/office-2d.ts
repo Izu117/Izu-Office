@@ -285,6 +285,15 @@ function drawRoom(id: string, state: RoomState): void {
   box(x + 85, y + roomHeight - 4, 53, 4, "#927755");
   context.fillStyle = "#e7eee5";
   context.fillText(room.name, x + 10, y + 14);
+  // Static, and only for a state proven running on live data (a stale connection reads as "unknown").
+  if (state === "running") {
+    const label = "Đang chạy";
+    const width = Math.ceil(context.measureText(label).width) + 8;
+    const left = x + roomWidth - 6 - width;
+    box(left, y + 4, width, 11, "#7cd2a0");
+    context.fillStyle = "#1f3a2e";
+    context.fillText(label, left + 4, y + 13);
+  }
 }
 
 /** An unassigned room never reads the watcher, whatever the other keys report. */
