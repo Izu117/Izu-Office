@@ -30,6 +30,8 @@
 - [x] T015 Show "Giao việc gần nhất" for the selected Studio room in `office-snapshot.ts`, `studio-live.ts`, `office-studio.ts`, `office-studio.css` (PR #53, merged `913fcfc`; head `afb76cd`). Studio tests 11/11; full suite 270 passed, 1 skipped; typecheck clean; fits at 2560×1440. Covers FR-009, SC-006 (fixture).
 - [ ] T016 Positive live acceptance of the handoff line during an already-approved real Hốc List delegation, recorded in `handoff.md`. Open. Cross-room check: LoRA must never display Hốc List's handoff. LoRA may display its own. The empty-state live check is done.
 
+- [ ] T017 Add the opt-in work board in `visual-office/src/board-model.ts`, `office-board.ts`, `office-board.css`, route `?scene=board` in `entry.ts`, and extract the shared `handoffStatus` and `syncText` in `studio-live.ts`; tests in `tests/board.test.mjs`. Covers FR-010, SC-007. Implemented and fixture-verified on branch `claude/work-board`; awaiting review before any default-route change. T016 stays open and independent.
+
 ## Dependencies & Execution Order
 
-T001 → T002 → T003/T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011 → T012 → T013 → T014 → T015 → T016. Use one writer; fixture acceptance and real-session promotion are distinct.
+T001 → T002 → T003/T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011 → T012 → T013 → T014 → T015 → T016. T017 is independent of T016. Use one writer; fixture acceptance and real-session promotion are distinct.

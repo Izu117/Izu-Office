@@ -1,4 +1,4 @@
-import type { Connection, Desk, DeskState, OfficeSnapshot } from "./office-snapshot.ts";
+import type { Connection, Desk, DeskState, Handoff, OfficeSnapshot } from "./office-snapshot.ts";
 import { rooms, type RoomConfig } from "./office-rooms.ts";
 import { activityTime, claudeActivityText } from "./claude-activity.ts";
 
@@ -54,6 +54,11 @@ const formatTime = new Intl.DateTimeFormat("vi-VN", { timeZone: "Asia/Bangkok", 
 
 export type DeskFacts = { claude: string; workers: string; delegations: string; sync: string };
 
+/** "Đồng bộ lúc HH:mm:ss (GMT+7)" for a snapshot, or the empty wording; shared by the strip and the work board. */
+export function syncText(snapshot: OfficeSnapshot | null): string {
+  return snapshot ? `Đồng bộ lúc ${formatTime.format(snapshot.at)} (GMT+7)` : "Chưa nhận dữ liệu.";
+}
+
 /** The inspector facts of the daily viewer, worded the same way; null for a room without a project. */
 export function deskFacts(room: RoomConfig, snapshot: OfficeSnapshot | null, now: number): DeskFacts | null {
   if (!room.watchKey) return null;
@@ -62,7 +67,7 @@ export function deskFacts(room: RoomConfig, snapshot: OfficeSnapshot | null, now
     claude: claudeActivityText(desk, now),
     workers: desk ? (desk.workers === null ? (desk.partial?.agents ? "Không đọc được" : "—") : count(desk.workers, desk.atLeast?.workers)) : "—",
     delegations: desk ? (desk.delegations === null ? "Không đọc được" : count(desk.delegations, desk.atLeast?.delegations)) : "—",
-    sync: snapshot ? `Đồng bộ lúc ${formatTime.format(snapshot.at)} (GMT+7)` : "Chưa nhận dữ liệu.",
+    sync: syncText(snapshot),
   };
 }
 
@@ -75,11 +80,15 @@ export function handoffLine(room: RoomConfig, connection: Connection, snapshot: 
   if (!room.watchKey || !snapshot) return null;
   const last = snapshot.desks[room.watchKey]?.lastDelegation;
   if (!last) return null;
+  return `Giao việc gần nhất · Claude → ${last.cli} · ${activityTime(last.launchedAt, now)} · ${handoffStatus(last, connection)}`;
+}
+
+/** The one wording of a handoff's status, shared by the Studio strip and the work board. */
+export function handoffStatus(last: Handoff, connection: Connection): string {
   const background = last.mode === "background";
-  const status = last.live ? (connection === "connected" ? "Đang chạy" : "Chưa rõ trạng thái hiện tại")
+  return last.live ? (connection === "connected" ? "Đang chạy" : "Chưa rõ trạng thái hiện tại")
     : last.outcome === "completed" ? (background ? "Đã báo hoàn tất" : "Đã hoàn tất")
     : last.outcome === "failed" ? (background ? "Đã báo thất bại" : "Thất bại")
     : last.outcome === "killed" ? (background ? "Đã báo bị dừng" : "Đã dừng")
     : "Chưa rõ kết quả";
-  return `Giao việc gần nhất · Claude → ${last.cli} · ${activityTime(last.launchedAt, now)} · ${status}`;
 }
