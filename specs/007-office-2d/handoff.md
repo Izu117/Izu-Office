@@ -69,6 +69,10 @@ Shipped on `main`: PR #51 (Studio, `da6b46b`), PR #52 (watcher `lastDelegation`,
 
 Daily server: PID 29360 at the time of the merge check. Watcher state is RAM only; a restart empties the summary until a new delegation appears.
 
+## Work board (opt-in, `?scene=board`)
+
+Rules: [spec.md](spec.md) FR-010; data rules stay in [contracts/watcher.md](contracts/watcher.md#lastdelegation-prs-52-and-53). Status: implemented on branch `claude/work-board`, not merged, not the default; `/` and `/?scene=studio` are unchanged. Acceptance (SC-007, fixture): 2560×1440 at DPR 1 with a stubbed feed (two active projects, a completed handoff, then stale): three columns, no overflow, selection and cross-project isolation, no live claim after stale, reduced motion yields no animation. A positive live check on a real delegation is still T016's.
+
 ## Decision: three mapped rooms and the workshop
 
 Approved layout: three mapped rooms (LoRA, Hốc List, Auto) and the unassigned workshop. `office-rooms.ts` matches it: `watchKeys` excludes `izu`, and neither view shows it, although the watcher still computes `izu`. The 2026-11-17 SC-004 observation is kept as historical evidence from the earlier layout that displayed Izu Office; it is not re-run and does not apply to the current rooms. Earlier text in this file that mentions an Izu Office desk is likewise historical.

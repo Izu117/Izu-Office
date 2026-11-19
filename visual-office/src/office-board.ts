@@ -1,0 +1,162 @@
+import "./office-board.css";
+import { createWatchFeed } from "./watch-feed.ts";
+import { boardRooms, boardView, projectDetail, type BoardView } from "./board-model.ts";
+
+// Opt-in read-only work board (/?scene=board): the same watcher snapshot as the daily 2D view and Studio, laid out as
+// projects | active projects and latest handoffs | selected project. No dispatch, no chat, no writes.
+document.title = "Izu Office · Bảng giao việc";
+document.body.className = "office-board";
+document.body.innerHTML = `
+  <header class="board-top">
+    <span class="board-brand"><span class="board-mark" aria-hidden="true"></span>Izu Office</span>
+    <aside>
+      <span class="board-connection" data-state="connecting" role="status"><i aria-hidden="true"></i><span>Đang kết nối</span></span>
+      <a href="./">Văn phòng 2D</a>
+      <a href="./?scene=studio">Mở Studio</a>
+    </aside>
+  </header>
+  <main data-connection="connecting">
+    <div class="board-heading">
+      <h1>Bảng giao việc</h1>
+      <p class="board-sync">Chưa nhận dữ liệu.</p>
+    </div>
+    <p class="board-notice" role="status" hidden></p>
+    <div class="board-layout">
+      <nav aria-labelledby="board-projects-title">
+        <h2 id="board-projects-title">Dự án</h2>
+        <div class="board-rooms"></div>
+      </nav>
+      <div class="board-center">
+        <section aria-labelledby="board-active-title">
+          <div class="board-section-heading"><h2 id="board-active-title">Đang hoạt động</h2><p class="board-secondary"></p></div>
+          <div class="board-active"></div>
+        </section>
+        <section class="board-latest" aria-labelledby="board-latest-title">
+          <div class="board-section-heading"><h2 id="board-latest-title">Giao việc gần nhất</h2><p class="board-secondary">Một lượt theo từng dự án</p></div>
+          <table>
+            <thead><tr><th scope="col">Dự án</th><th scope="col">Tuyến giao việc</th><th scope="col">Khởi chạy</th><th scope="col">Trạng thái</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <p class="board-empty" hidden></p>
+        </section>
+      </div>
+      <section class="board-detail" aria-labelledby="board-detail-title">
+        <div class="board-section-heading"><h2 id="board-detail-title">Chi tiết dự án</h2></div>
+        <div class="board-detail-body" aria-live="polite"></div>
+      </section>
+    </div>
+  </main>`;
+
+const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const connectionBox = $(".board-connection");
+const connectionLabel = connectionBox.querySelector("span")!;
+const main = $("main");
+const syncEl = $(".board-sync");
+const noticeEl = $(".board-notice");
+const roomsBox = $(".board-rooms");
+const activeBox = $(".board-active");
+const activeSummary = $(".board-center .board-secondary");
+const tbody = $<HTMLTableSectionElement>("tbody");
+const handoffEmpty = $(".board-empty");
+const detailBox = $(".board-detail-body");
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: { class?: string; text?: string; data?: Record<string, string>; attrs?: Record<string, string> } = {}, ...children: Node[]): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (props.class) node.className = props.class;
+  if (props.text !== undefined) node.textContent = props.text;
+  for (const [key, value] of Object.entries(props.data ?? {})) node.dataset[key] = value;
+  for (const [key, value] of Object.entries(props.attrs ?? {})) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+const setText = (node: HTMLElement, text: string) => { if (node.textContent !== text) node.textContent = text; };
+
+// Selection belongs to this page only. It never filters or reorders the global lists.
+const projects = boardRooms();
+let selected = projects.find((room) => room.id === "hoc")?.id ?? projects[0].id;
+const navButtons = new Map<string, HTMLButtonElement>();
+
+for (const room of projects) {
+  const indicator = el("span", { class: "board-indicator", attrs: { "aria-hidden": "true" }, data: { tone: "unknown" } });
+  const label = el("span", { class: "board-room-state" });
+  const button = el("button", { attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: room.id } }, indicator, el("span", { class: "board-room-name", text: room.name }), label);
+  roomsBox.append(button);
+  navButtons.set(room.id, button);
+}
+
+function select(id: string): void {
+  selected = id;
+  paintSelection();
+  paintDetail();
+}
+document.addEventListener("click", (event) => {
+  const target = (event.target as Element).closest<HTMLElement>("button[data-room]");
+  if (target?.dataset.room) select(target.dataset.room);
+});
+
+let lastView = "";
+let lastDetail = "";
+
+function paintSelection(): void {
+  for (const [id, button] of navButtons) button.setAttribute("aria-pressed", String(id === selected));
+  for (const row of tbody.rows) row.classList.toggle("is-selected", row.dataset.row === selected);
+}
+
+function paintView(view: BoardView): void {
+  if (connectionBox.dataset.state !== view.connection) connectionBox.dataset.state = view.connection;
+  main.dataset.connection = view.connection;
+  setText(connectionLabel, view.connectionLabel);
+  setText(syncEl, view.sync);
+  noticeEl.hidden = view.notice === null;
+  if (view.notice) setText(noticeEl, view.notice);
+  for (const project of view.projects) {
+    const button = navButtons.get(project.id)!;
+    const indicator = button.querySelector<HTMLElement>(".board-indicator")!;
+    if (indicator.dataset.tone !== project.tone) indicator.dataset.tone = project.tone;
+    setText(button.querySelector<HTMLElement>(".board-room-state")!, project.label);
+  }
+  const key = JSON.stringify([view.active, view.activeSummary, view.activeEmpty, view.handoffs, view.handoffEmpty]);
+  if (key === lastView) return;
+  lastView = key;
+  setText(activeSummary, view.activeSummary);
+  activeBox.replaceChildren(...(view.active.length
+    // Only a connected snapshot reaches this list, so the lamp (and its pulse) is always a supported live claim.
+    ? view.active.map((item) => el("article", { class: "board-live", data: { room: item.id } },
+        el("p", { class: "board-live-status" }, el("span", { class: "board-lamp", attrs: { "aria-hidden": "true" } }), document.createTextNode("Đang chạy")),
+        el("strong", { text: item.name }),
+        el("p", { text: item.label })))
+    : [el("p", { class: "board-empty", text: view.activeEmpty ?? "" })]));
+  tbody.replaceChildren(...view.handoffs.map((item) => el("tr", { data: { row: item.id } },
+    el("td", {}, el("button", { text: item.name, attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: item.id } })),
+    el("td", { text: item.route }),
+    el("td", {}, el("time", { text: item.launched })),
+    el("td", { class: "board-status", text: item.status, data: { state: item.tone } }))));
+  handoffEmpty.hidden = view.handoffs.length > 0;
+  if (view.handoffEmpty) setText(handoffEmpty, view.handoffEmpty);
+  paintSelection();
+}
+
+function paintDetail(): void {
+  const room = projects.find((item) => item.id === selected)!;
+  const detail = projectDetail(room, feed.connection, feed.snapshot, Date.now());
+  const key = JSON.stringify([detail, feed.connection]);
+  if (key === lastDetail) return;
+  lastDetail = key;
+  if (!detail) { detailBox.replaceChildren(); return; }
+  detailBox.dataset.stale = String(feed.connection === "stale" || feed.connection === "unavailable");
+  detailBox.replaceChildren(
+    el("h3", { text: detail.name }),
+    el("p", { class: "board-status", text: detail.label, data: { state: detail.tone } }),
+    el("dl", {}, ...detail.rows.map(([term, value]) => el("div", {}, el("dt", { text: term }), el("dd", { text: value })))),
+  );
+}
+
+function render(): void {
+  paintView(boardView(feed.connection, feed.snapshot, Date.now()));
+  paintDetail();
+}
+
+const feed = createWatchFeed(render);
+render();
+select(selected);
+feed.start();
