@@ -3,7 +3,7 @@ import sceneUrl from "./studio/scene.webp";
 import poseUrl from "./studio/desk-working.png";
 import { rooms } from "./office-rooms.ts";
 import { createWatchFeed } from "./watch-feed.ts";
-import { connectionText, deskFacts, roomState, runningRoomIds, showsWorkingPose, stateLine } from "./studio-live.ts";
+import { connectionText, deskFacts, handoffLine, roomState, runningRoomIds, showsWorkingPose, stateLine } from "./studio-live.ts";
 import { POSE_BOX, STAGE_HEIGHT, STAGE_WIDTH, badgeAnchors, entrances, zoneBox } from "./studio-layout.ts";
 
 // Opt-in live view (/?scene=studio): the approved print-studio artwork driven by the daily viewer's snapshot logic.
@@ -24,7 +24,10 @@ document.body.innerHTML = `
     </div>
     <footer class="studio-strip">
       <span class="studio-dot" data-state="unknown" aria-hidden="true"></span>
-      <div class="studio-selected" role="status" aria-live="polite"><strong></strong><span class="studio-sep"> · </span><span class="studio-state"></span></div>
+      <div class="studio-main">
+        <div class="studio-selected" role="status" aria-live="polite"><strong></strong><span class="studio-sep"> · </span><span class="studio-state"></span></div>
+        <div class="studio-handoff" hidden></div>
+      </div>
       <dl class="studio-facts">
         <div><dt>Hoạt động Claude gần nhất</dt><dd data-fact="claude">—</dd></div>
         <div><dt>Agent con đang chạy</dt><dd data-fact="workers">—</dd></div>
@@ -41,6 +44,7 @@ const pose = document.querySelector<HTMLImageElement>(".studio-pose")!;
 const dot = document.querySelector<HTMLElement>(".studio-dot")!;
 const nameEl = document.querySelector<HTMLElement>(".studio-selected strong")!;
 const stateEl = document.querySelector<HTMLElement>(".studio-state")!;
+const handoffEl = document.querySelector<HTMLElement>(".studio-handoff")!;
 const facts = document.querySelector<HTMLElement>(".studio-facts")!;
 const factEls = Object.fromEntries(["claude", "workers", "delegations", "sync"].map((key) => [key, facts.querySelector<HTMLElement>(`[data-fact="${key}"]`)!]));
 const labelsBox = document.querySelector<HTMLElement>(".studio-labels")!;
@@ -109,6 +113,9 @@ function render(): void {
   setText(stateEl, stateLine(room, connection, snapshot));
   const state = roomState(room, connection, snapshot);
   dot.dataset.state = state === "running" ? "running" : state === "unknown" ? "stale" : "quiet";
+  const handoff = handoffLine(room, connection, snapshot, Date.now());
+  handoffEl.hidden = !handoff;
+  if (handoff) setText(handoffEl, handoff);
   const details = deskFacts(room, snapshot, Date.now());
   facts.hidden = !details;
   facts.dataset.stale = String(connection === "stale" || connection === "unavailable");

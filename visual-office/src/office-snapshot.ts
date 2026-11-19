@@ -19,7 +19,26 @@ export type Desk = {
   partial?: { agents: boolean; transcripts: boolean };
   /** Present only when a positive count came from a healthy source while another contributing source failed: the count is a lower bound. */
   atLeast?: { workers: boolean; delegations: boolean };
+  /** The project's newest delegation, as supplied by the watcher (merged `lastDelegation` contract); absent when none or malformed. */
+  lastDelegation?: Handoff;
 };
+export type HandoffOutcome = "pending" | "completed" | "failed" | "killed" | "unknown";
+export type Handoff = { cli: string; mode: "foreground" | "background"; launchedAt: number; live: boolean; outcome: HandoffOutcome };
+const HANDOFF_OUTCOMES: readonly unknown[] = ["pending", "completed", "failed", "killed", "unknown"];
+const MAX_CLI = 40;
+
+/** Only what the strip shows. A malformed summary is dropped on its own and never invalidates the snapshot. */
+function handoff(value: unknown): Handoff | null {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v !== "object" || v.caller !== "claude") return null;
+  const cli = typeof v.cli === "string" ? v.cli.trim() : "";
+  const launchedAt = typeof v.launchedAt === "string" ? Date.parse(v.launchedAt) : NaN;
+  if (!cli || cli.length > MAX_CLI || !Number.isFinite(launchedAt)) return null;
+  if (v.mode !== "foreground" && v.mode !== "background") return null;
+  if (!HANDOFF_OUTCOMES.includes(v.outcome)) return null;
+  // Live means a pending task the watcher still has evidence for; any settled outcome is not live.
+  return { cli, mode: v.mode, launchedAt, outcome: v.outcome as HandoffOutcome, live: v.live === true && v.outcome === "pending" };
+}
 export type OfficeSnapshot = { at: number; desks: Record<string, Desk> };
 export type Connection = "connecting" | "connected" | "stale" | "unavailable";
 
@@ -49,7 +68,9 @@ export function officeSnapshot(value: unknown, receivedAt: number, keys: readonl
     const atLeast = { workers: Boolean(seenWorkers) && agentsFailed, delegations: seenDelegations > 0 && transcriptsFailed };
     const state: DeskState = seenWorkers || seenDelegations ? "running" : claude.active ? "recent" : partialDesk ? "partial" : "quiet";
     const lastActivity = typeof claude.lastActivity === "string" ? Date.parse(claude.lastActivity) : NaN;
+    const last = handoff((project as { lastDelegation?: unknown }).lastDelegation);
     desks[id] = { state, recent: claude.active, ...(Number.isFinite(lastActivity) ? { lastActivityAt: lastActivity } : {}), workers, delegations: runningDelegations,
+      ...(last ? { lastDelegation: last } : {}),
       ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed } } : {}),
       ...(atLeast.workers || atLeast.delegations ? { atLeast } : {}) };
   }

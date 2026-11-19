@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import test from "node:test";
 import { officeSnapshot } from "../src/office-snapshot.ts";
 import { rooms, watchKeys } from "../src/office-rooms.ts";
-import { deskFacts, roomState, runningRoomIds, showsWorkingPose, stateLine } from "../src/studio-live.ts";
+import { deskFacts, handoffLine, roomState, runningRoomIds, showsWorkingPose, stateLine } from "../src/studio-live.ts";
 import { POLL_MS, STALE_AFTER_MS, createWatchFeed } from "../src/watch-feed.ts";
 import { badgeAnchors, entrances, zoneBox } from "../src/studio-layout.ts";
 
@@ -142,4 +142,61 @@ test("the approved assets ship as a WebP background plus a small PNG overlay", (
   assert.ok(statSync(webp).size < 900_000, "background stays under 0.9 MB");
   assert.ok(statSync(png).size < 100_000, "overlay stays under 0.1 MB");
   for (const id of ["lora", "hoc", "auto", "unassigned"]) assert.ok(entrances[id] && zoneBox(id).w > 0, id);
+});
+
+// --- "Giao việc gần nhất": the merged lastDelegation contract (main d45bf73), fixture payloads shaped like the watcher's output ---
+const NOW = Date.parse("2026-11-18T08:30:00Z");
+const last = (patch) => ({ caller: "claude", cli: "OpenCode CLI", mode: "background", launchedAt: "2026-11-18T08:28:30Z", returnedAt: "2026-11-18T08:28:33Z", notifiedAt: null, live: true, outcome: "pending", reportDelivery: "unverified", ...patch });
+const line = (id, connection, snapshot) => handoffLine(room(id), connection, snapshot, NOW);
+
+test("Hốc List background task: ack is not completion, lost evidence is unknown, and the late notice updates Hốc List only", async () => {
+  const ack = { hoc: { claude: { active: true }, delegations: [{ state: "running" }], lastDelegation: last({}) } };
+  const quiet = { hoc: { claude: { active: false }, delegations: [{ state: "ended" }], lastDelegation: last({ live: false, outcome: "unknown" }) } };
+  const noticed = { hoc: { claude: { active: false }, delegations: [{ state: "ended" }], lastDelegation: last({ live: false, outcome: "completed", notifiedAt: "2026-11-18T08:43:05Z" }) } };
+  const h = feedHarness([{ body: payload(ack) }, new Error("down"), { body: payload(quiet) }, { body: payload(noticed) }]);
+  const seen = [];
+  const read = () => seen.push(line("hoc", h.feed.connection, h.feed.snapshot));
+  h.feed.start(); await flush(); read();                                   // 1 acknowledgement
+  h.timers[0].run(); await flush(); read();                                // 2 poll fails: stale data
+  h.timers[0].run(); await flush(); read();                                // 3 evidence lost
+  h.timers[0].run(); await flush(); read();                                // 4 matching completion notice
+  assert.deepEqual(seen, [
+    "Giao việc gần nhất · Claude → OpenCode CLI · 15:28 · Đang chạy",
+    "Giao việc gần nhất · Claude → OpenCode CLI · 15:28 · Chưa rõ trạng thái hiện tại",
+    "Giao việc gần nhất · Claude → OpenCode CLI · 15:28 · Chưa rõ kết quả",
+    "Giao việc gần nhất · Claude → OpenCode CLI · 15:28 · Đã báo hoàn tất",
+  ]);
+  assert.equal(seen[0].includes("hoàn tất"), false, "the acknowledgement never shows completion");
+  // Selecting LoRA or the workshop never shows Hốc List's handoff, and the data is still there for Hốc List.
+  for (const id of ["lora", "auto", "unassigned"]) assert.equal(line(id, "connected", h.feed.snapshot), null, id);
+  assert.ok(line("hoc", "connected", h.feed.snapshot));
+});
+
+test("the handoff line: each outcome is distinct, stale never claims live, badges and counts keep their own sources", () => {
+  const text = (patch, connection = "connected") => line("hoc", connection, snap({ hoc: { lastDelegation: last(patch) } }));
+  const tail = (patch, connection) => text(patch, connection).split(" · ").at(-1);
+  assert.equal(tail({}), "Đang chạy");
+  assert.equal(tail({}, "stale"), "Chưa rõ trạng thái hiện tại");
+  assert.equal(tail({ live: false, outcome: "completed" }), "Đã báo hoàn tất");
+  assert.equal(tail({ live: false, outcome: "completed", mode: "foreground" }), "Đã hoàn tất");
+  assert.equal(tail({ live: false, outcome: "failed" }), "Đã báo thất bại");
+  assert.equal(tail({ live: false, outcome: "killed" }), "Đã báo bị dừng");
+  assert.equal(tail({ live: false, outcome: "unknown" }), "Chưa rõ kết quả");
+  assert.equal(new Set(["completed", "failed", "killed", "unknown"].map((outcome) => tail({ live: false, outcome }))).size, 4);
+  assert.equal(tail({ live: true, outcome: "completed" }), "Đã báo hoàn tất", "live is only a pending task");
+  assert.match(text({ cli: "Codex CLI" }), /Claude → Codex CLI · 15:28/, "the CLI name comes from the backend");
+  // Absent, malformed or workshop: no line, and the snapshot stays valid.
+  assert.equal(line("hoc", "connected", snap({})), null);
+  for (const bad of [last({ cli: "" }), last({ launchedAt: "nope" }), last({ outcome: "done" }), last({ caller: "other" }), last({ mode: "x" }), "text"]) {
+    const s = snap({ hoc: { lastDelegation: bad } });
+    assert.ok(s, "a malformed summary does not invalidate the snapshot");
+    assert.equal(line("hoc", "connected", s), null);
+  }
+  assert.equal(line("unassigned", "connected", snap({ hoc: { lastDelegation: last({}) } })), null);
+  assert.equal(line("hoc", "connected", null), null);
+  // Badges, state line and counts do not read lastDelegation.
+  const withSummary = snap({ hoc: { delegations: [{ state: "ended" }], lastDelegation: last({}) } });
+  assert.deepEqual(runningRoomIds("connected", withSummary), []);
+  assert.equal(stateLine(room("hoc"), "connected", withSummary), stateLine(room("hoc"), "connected", snap({ hoc: { delegations: [{ state: "ended" }] } })));
+  assert.equal(showsWorkingPose("connected", withSummary), false);
 });

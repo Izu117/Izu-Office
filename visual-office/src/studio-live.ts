@@ -1,6 +1,6 @@
 import type { Connection, Desk, DeskState, OfficeSnapshot } from "./office-snapshot.ts";
 import { rooms, type RoomConfig } from "./office-rooms.ts";
-import { claudeActivityText } from "./claude-activity.ts";
+import { activityTime, claudeActivityText } from "./claude-activity.ts";
 
 /** Pure projection of the watcher snapshot for the print-studio view. No DOM, no selection: a room's badge depends only on its own desk. */
 export type RoomState = DeskState | "unknown" | "unassigned";
@@ -64,4 +64,22 @@ export function deskFacts(room: RoomConfig, snapshot: OfficeSnapshot | null, now
     delegations: desk ? (desk.delegations === null ? "Không đọc được" : count(desk.delegations, desk.atLeast?.delegations)) : "—",
     sync: snapshot ? `Đồng bộ lúc ${formatTime.format(snapshot.at)} (GMT+7)` : "Chưa nhận dữ liệu.",
   };
+}
+
+/**
+ * "Giao việc gần nhất" for one watched room: Claude's newest delegation from the same snapshot, launch time in the viewer's
+ * usual GMT+7 format. "Đang chạy" needs a connected snapshot with live:true; stale data never claims live. Null for the
+ * workshop, with no snapshot, or when the project has no summary. It depends only on the room's own desk.
+ */
+export function handoffLine(room: RoomConfig, connection: Connection, snapshot: OfficeSnapshot | null, now: number): string | null {
+  if (!room.watchKey || !snapshot) return null;
+  const last = snapshot.desks[room.watchKey]?.lastDelegation;
+  if (!last) return null;
+  const background = last.mode === "background";
+  const status = last.live ? (connection === "connected" ? "Đang chạy" : "Chưa rõ trạng thái hiện tại")
+    : last.outcome === "completed" ? (background ? "Đã báo hoàn tất" : "Đã hoàn tất")
+    : last.outcome === "failed" ? (background ? "Đã báo thất bại" : "Thất bại")
+    : last.outcome === "killed" ? (background ? "Đã báo bị dừng" : "Đã dừng")
+    : "Chưa rõ kết quả";
+  return `Giao việc gần nhất · Claude → ${last.cli} · ${activityTime(last.launchedAt, now)} · ${status}`;
 }
