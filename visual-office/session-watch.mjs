@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { defaultActivity } from "./agent-activity.mjs";
+import { defaultActivity, parseNotification } from "./agent-activity.mjs";
 import { CodexActivity } from "./codex-activity.mjs";
 import { projectRoots } from "./cli-bridge.mjs";
 
@@ -18,6 +18,12 @@ const MAX_LABEL = 80;
 const GIT_TIMEOUT_MS = 2000;
 const WORKTREE_CACHE_MS = 30000;
 const GENERIC_LABEL = "đang xử lý";
+// Background CLI delegations: a launch acknowledgement is not a result. Terminal task notifications settle it.
+const TERMINAL_STATUS = new Set(["completed", "failed", "killed"]);
+const TASK_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const LEDGER_MAX = 64;
+const LEDGER_TTL_MS = 24 * 60 * 60 * 1000;
+const CLI_LABELS = { sol: "Codex CLI", deepseek: "OpenCode CLI", gemini: "Antigravity CLI" };
 
 const timestampMs = (value) => {
   if (typeof value !== "string") return 0;
@@ -81,6 +87,8 @@ function delegationLabel(command) {
 export function parseTranscriptTail(text, { fromStart = false } = {}) {
   const lines = String(text).split("\n");
   const delegations = new Map();
+  const byTask = new Map(); // backgroundTaskId -> delegation, within this one parent transcript
+  const notifications = [];
   let lastTimestamp = null;
   let lastTimestampMs = -1;
 
@@ -109,23 +117,48 @@ export function parseTranscriptTail(text, { fromStart = false } = {}) {
         if (typeof part.input?.command !== "string") continue;
         const target = detectTarget(part.input.command);
         if (!target || typeof part.id !== "string") continue;
-        delegations.set(part.id, {
+        const entry = {
           id: part.id,
           target,
           label: delegationLabel(part.input.command),
           state: "running",
           startedAt: typeof record.timestamp === "string" ? record.timestamp : null,
-        });
+        };
+        if (part.input.run_in_background === true) { entry.background = true; entry.outcome = "pending"; entry.evidenceMs = timestampMs(entry.startedAt); }
+        delegations.set(part.id, entry);
       }
     } else {
       const interrupted = Boolean(record.toolUseResult?.interrupted);
+      const stamp = typeof record.timestamp === "string" ? record.timestamp : null;
+      const notice = taskNotification(record);
+      if (notice) {
+        notifications.push(notice);
+        const launch = byTask.get(notice.taskId);
+        if (launch) observe(launch, notice);
+      }
       for (const part of parts) {
         if (!part || part.type !== "tool_result") continue;
         const running = delegations.get(part.tool_use_id);
         if (!running || running.state !== "running") continue;
+        if (running.background) {
+          const taskId = record.toolUseResult?.backgroundTaskId;
+          if (!(part.is_error || interrupted) && typeof taskId === "string" && TASK_ID.test(taskId)) {
+            // Launch acknowledged: the child may still be running. Completion stays unconfirmed until a notification.
+            running.taskId = taskId;
+            running.acknowledgedAt = stamp;
+            running.evidenceMs = Math.max(running.evidenceMs ?? 0, timestampMs(stamp));
+            byTask.set(taskId, running);
+            continue;
+          }
+          running.state = "ended";
+          running.acknowledgedAt = stamp;
+          if (part.is_error || interrupted) { running.ok = false; running.outcome = "failed"; running.endedAt = stamp; }
+          else running.outcome = "unknown"; // no task id: it can never be matched, so it is never live
+          continue;
+        }
         running.state = "ended";
         running.ok = !(part.is_error || interrupted);
-        running.endedAt = typeof record.timestamp === "string" ? record.timestamp : null;
+        running.endedAt = stamp;
       }
     }
   }
@@ -135,6 +168,149 @@ export function parseTranscriptTail(text, { fromStart = false } = {}) {
       .sort((a, b) => timestampMs(b.startedAt) - timestampMs(a.startedAt))
       .slice(0, MAX_DELEGATIONS),
     lastTimestamp,
+    notifications,
+  };
+}
+
+/** A `<task-notification>` of any status (ids and status word only; the summary and output file are never read). */
+function taskNotification(record) {
+  if (record.origin?.kind !== "task-notification") return null;
+  const content = record.message?.content;
+  const text = typeof content === "string" ? content : Array.isArray(content) ? (content.find((part) => typeof part?.text === "string")?.text ?? "") : "";
+  const parsed = parseNotification(text);
+  if (!parsed || !parsed.taskId || !parsed.status) return null;
+  return { taskId: parsed.taskId, toolUseId: parsed.toolUseId, status: parsed.status, at: typeof record.timestamp === "string" ? record.timestamp : null };
+}
+
+/**
+ * A notice matched to a launch (same parent transcript, same task id, and the same tool call when it names one).
+ * Any matched notice is evidence about that task and extends its live window; only the first terminal notice for a
+ * still-pending launch settles it. Unrelated writes to the parent are not evidence and never reach this function.
+ */
+function observe(launch, notice) {
+  if (notice.toolUseId !== null && notice.toolUseId !== launch.id) return false;
+  launch.evidenceMs = Math.max(launch.evidenceMs ?? 0, timestampMs(notice.at));
+  if (launch.outcome !== "pending" || !TERMINAL_STATUS.has(notice.status)) return false;
+  launch.state = "ended";
+  launch.outcome = notice.status;
+  launch.ok = notice.status === "completed";
+  launch.notifiedAt = notice.at; // when the parent was told, not when the child exited; report delivery is not implied
+  return true;
+}
+
+/**
+ * Bounded in-memory memory of background launches, so a launch seen on an earlier poll can still be matched after it
+ * leaves the transcript tail or the parent goes quiet. Nothing is persisted: a restarted watcher starts empty and can
+ * only correlate what is still inside the tail. Entries are dropped by count and by age.
+ */
+export function createDelegationLedger({ max = LEDGER_MAX, ttlMs = LEDGER_TTL_MS } = {}) {
+  const entries = new Map();
+  const latestByProject = new Map();
+  const keyOf = (project, file, taskId) => `${project}\0${pathIdentity(file)}\0${taskId}`;
+  const prune = (now) => {
+    for (const [key, entry] of entries) if (now - entry.firstSeenMs > ttlMs) entries.delete(key);
+    while (entries.size > max) {
+      let oldest = null;
+      for (const [key, entry] of entries) if (!oldest || entry.startedMs < oldest.entry.startedMs) oldest = { key, entry };
+      entries.delete(oldest.key);
+    }
+  };
+  return {
+    get size() { return entries.size; },
+    /** Takes one session's parsed tail; returns its delegations plus background launches that have left the tail. */
+    reconcile(project, file, parsed, now) {
+      const inTail = new Set();
+      const ascending = [...parsed.delegations].sort((a, b) => timestampMs(a.startedAt) - timestampMs(b.startedAt));
+      for (const delegation of ascending) {
+        inTail.add(delegation.id);
+        if (!delegation.background || !delegation.taskId) continue;
+        const key = keyOf(project, file, delegation.taskId);
+        const known = entries.get(key);
+        if (known && known.outcome !== "pending" && delegation.outcome === "pending") {
+          Object.assign(delegation, { state: "ended", outcome: known.outcome, ok: known.ok, notifiedAt: known.notifiedAt });
+        }
+        entries.set(key, { project, file, id: delegation.id, target: delegation.target, label: delegation.label, startedAt: delegation.startedAt,
+          acknowledgedAt: delegation.acknowledgedAt ?? null, taskId: delegation.taskId, outcome: delegation.outcome, ok: delegation.ok,
+          notifiedAt: delegation.notifiedAt ?? null, startedMs: timestampMs(delegation.startedAt), firstSeenMs: known?.firstSeenMs ?? now,
+          evidenceMs: Math.max(known?.evidenceMs ?? 0, delegation.evidenceMs ?? 0) });
+      }
+      for (const notice of parsed.notifications ?? []) {
+        const entry = entries.get(keyOf(project, file, notice.taskId));
+        if (entry) observe(entry, notice); // entries carry the same fields observe() reads and writes
+      }
+      const extra = [];
+      for (const entry of entries.values()) {
+        if (entry.project !== project || pathIdentity(entry.file) !== pathIdentity(file) || inTail.has(entry.id)) continue;
+        extra.push({ id: entry.id, target: entry.target, label: entry.label, state: entry.outcome === "pending" ? "running" : "ended", startedAt: entry.startedAt,
+          background: true, outcome: entry.outcome, acknowledgedAt: entry.acknowledgedAt, evidenceMs: entry.evidenceMs,
+          ...(entry.outcome === "pending" ? {} : { ok: entry.ok, notifiedAt: entry.notifiedAt }) });
+      }
+      prune(now);
+      return { ...parsed, delegations: [...parsed.delegations, ...extra] };
+    },
+    /**
+     * The newest observed delegation of a project, foreground included, kept in RAM so the summary survives its parent
+     * leaving the newest MAX_SESSIONS or its launch leaving the readable tail. One snapshot per project, held for at most
+     * ttlMs after its launch, and lost on restart. A launch without a valid timestamp (missing or malformed) is never a candidate: its age cannot be known, so it cannot form the summary (it still appears in project.delegations). `observed` is this
+     * poll's {file, delegation, ...} list; a later launch replaces the snapshot, an older one never does, and the snapshot's
+     * own entry (same file and tool call) refreshes it, so a matched terminal notice can still update its outcome.
+     */
+    latest(project, observed, now, activeMs) {
+      let current = latestByProject.get(project);
+      if (current && now - current.anchorMs > ttlMs) { latestByProject.delete(project); current = undefined; }
+      const identity = (file, delegation) => `${pathIdentity(file)}\0${delegation.id}`;
+      const snapshot = (item) => {
+        const startedMs = timestampMs(item.delegation.startedAt);
+        return { key: identity(item.file, item.delegation), delegation: item.delegation, startedMs, anchorMs: startedMs, seenMs: now };
+      };
+      // The same cutoff applies to what is observed: a launch without a valid timestamp, or older than ttlMs, is never (re)inserted, even while its transcript stays in view.
+      const candidates = observed.filter((item) => { const started = timestampMs(item.delegation.startedAt); return started > 0 && now - started <= ttlMs; });
+      if (current) {
+        const same = candidates.find((item) => identity(item.file, item.delegation) === current.key);
+        if (same) current = { ...current, delegation: same.delegation, seenMs: now };
+      }
+      let newest = null;
+      for (const item of candidates) if (!newest || timestampMs(item.delegation.startedAt) > timestampMs(newest.delegation.startedAt)) newest = item;
+      if (newest && (!current || timestampMs(newest.delegation.startedAt) > current.startedMs)) current = snapshot(newest);
+      if (!current) return null;
+      latestByProject.set(project, current);
+      while (latestByProject.size > max) latestByProject.delete(latestByProject.keys().next().value);
+      // Out of view, a snapshot is judged only by what it last proved: a background task by its own evidence, a foreground call by when its parent was last seen active.
+      return settleLiveness(current.delegation, now, activeMs, now - current.seenMs <= activeMs);
+    },
+  };
+}
+
+/**
+ * Liveness of one delegation at `now`. A foreground call is running while its parent session is active. A background
+ * task is running only while evidence belonging to it (its launch, its acknowledgement, a matched notice) is inside the
+ * window: unrelated parent writes neither extend it nor revive a task that has become unknown.
+ */
+function settleLiveness(delegation, now, activeMs, sessionActive) {
+  if (delegation.state !== "running") return delegation;
+  const fresh = delegation.background ? now - (delegation.evidenceMs ?? 0) <= activeMs : sessionActive;
+  if (fresh) return delegation;
+  const ended = { ...delegation, state: "ended" };
+  delete ended.ok;
+  if (ended.background) ended.outcome = "unknown"; // launched, outcome unknown; a later matched terminal notice can still settle it
+  return ended;
+}
+
+/** One optional, privacy-minimal summary of a project's newest delegation: no command, prompt, output, path, id or model. */
+function summarize(delegation) {
+  const background = delegation.background === true;
+  const outcome = background ? delegation.outcome
+    : delegation.state === "running" ? "pending" : delegation.ok === true ? "completed" : delegation.ok === false ? "failed" : "unknown";
+  return {
+    caller: "claude",
+    cli: CLI_LABELS[delegation.target],
+    mode: background ? "background" : "foreground",
+    launchedAt: delegation.startedAt ?? null,
+    returnedAt: (background ? delegation.acknowledgedAt : delegation.endedAt) ?? null,
+    notifiedAt: delegation.notifiedAt ?? null,
+    live: delegation.state === "running",
+    outcome,
+    reportDelivery: "unverified",
   };
 }
 
@@ -203,7 +379,7 @@ function readTail(file, readBytes) {
   }
 }
 
-function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex }) {
+function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger }) {
   let extra = [];
   try { extra = listWorktrees(root, now); } catch { extra = []; }
   if (!Array.isArray(extra)) extra = [];
@@ -274,27 +450,29 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
   }
 
   const collected = [];
+  const everySeen = []; // every delegation read this poll, for the newest-delegation summary (no extra reads)
   for (const { file, mtime } of files) {
     const sessionActive = now - mtime <= activeMs;
     let parsed;
     try {
       const { text, fromStart } = readTail(file, readBytes);
-      parsed = parseTranscriptTail(text, { fromStart }).delegations;
+      parsed = ledger.reconcile(id, file, parseTranscriptTail(text, { fromStart }), now).delegations;
     } catch {
       failed.add("transcripts"); // Unreadable file never throws, but its delegations were not seen.
       continue;
     }
     for (const delegation of parsed) {
-      if (!sessionActive && delegation.state === "running") {
-        // A dangling tool_use whose session stopped updating is not "running" anymore.
-        const ended = { ...delegation, state: "ended" };
-        delete ended.ok;
-        collected.push(ended);
-      } else if (sessionActive) {
-        collected.push(delegation);
-      }
+      // A dangling foreground tool_use whose session stopped updating is not "running" anymore; a background launch
+      // is judged by its own evidence and kept as "launched, outcome unknown" (see settleLiveness).
+      const effective = settleLiveness(delegation, now, activeMs, sessionActive);
+      const { taskId: _taskId, evidenceMs: _evidenceMs, ...visible } = effective;
+      if (sessionActive || effective !== delegation) collected.push(visible);
+      everySeen.push({ file, delegation: effective });
     }
   }
+  // Keyed by transcript home as well as project, so a different Claude home never inherits another home's summary.
+  const latest = ledger.latest(`${pathIdentity(claudeHome, caseInsensitive)}\0${id}`, everySeen, now, activeMs);
+  if (latest) project.lastDelegation = summarize(latest);
 
   project.delegations = collected
     .sort((a, b) => timestampMs(b.startedAt) - timestampMs(a.startedAt))
@@ -307,6 +485,7 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
 // Watch-only roots: the three project rooms plus Izu Office itself (shown in the hub room).
 // Kept apart from cli-bridge's projectRoots so the Codex runner allowlist is never widened.
 const defaultCodex = new CodexActivity(defaultActivity);
+const defaultLedger = createDelegationLedger();
 export const watchRoots = new Map([...projectRoots, ["izu", "G:\\AI-Workstation\\Izu Office"]]);
 
 export function watchProjects({
@@ -320,12 +499,14 @@ export function watchProjects({
   activity = defaultActivity,
   // Codex Desktop source: on for the shared default activity, off for injected test instances unless passed in.
   codex = activity === defaultActivity ? defaultCodex : undefined,
+  // Background-launch memory: shared for the live default activity, private to the call for injected test instances.
+  ledger = activity === defaultActivity ? defaultLedger : createDelegationLedger(),
   since,
   epoch,
 } = {}) {
   const projects = {};
   for (const [id, root] of roots) {
-    projects[id] = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex });
+    projects[id] = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger });
   }
   return {
     projects,
