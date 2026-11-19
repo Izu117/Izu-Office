@@ -287,6 +287,26 @@ test("BG13: an expired launch is not reinserted by a transcript that stays in th
   assert.equal("lastDelegation" in poll(fresh, T0 + TTL + 1, newLedger({ ttlMs: TTL })).projects.hoc, false);
 });
 
+test("BG14: lastDelegation requires a valid launch timestamp; undated launches never form the summary", () => {
+  const undated = (id, command) => { const r = launch(id, T0, { command, background: false }); delete r.timestamp; return r; };
+  const malformed = (id, command) => ({ ...launch(id, T0, { command, background: false }), timestamp: "not-a-date" });
+  const dirty = [undated("tu_u", "codex exec x"), malformed("tu_m", "agy x")];
+  const h = home("undated"); const ledger = newLedger();
+  write(h, "hoc-project", dirty, { mtime: T0 });
+  for (const now of [T0 + 1000, T0 + 2000, T0 + 3000]) {
+    const hoc = poll(h, now, ledger).projects.hoc;
+    assert.equal(hoc.delegations.length, 2, "project.delegations is unchanged: undated launches are still listed");
+    assert.equal("lastDelegation" in hoc, false, "only undated launches: no summary, on every poll");
+  }
+  // A valid launch alongside them stays the summary, poll after poll.
+  write(h, "hoc-project", [...dirty, launch("tu_ok", T0 + 5000, { command: "opencode-cli.exe run x", background: false }), foregroundResult("tu_ok", T0 + 6000)]);
+  for (const now of [T0 + 7000, T0 + 8000]) {
+    const summary = poll(h, now, ledger).projects.hoc.lastDelegation;
+    assert.equal(summary.cli, "OpenCode CLI");
+    assert.equal(summary.launchedAt, iso(T0 + 5000));
+  }
+});
+
 test("BG12: an older task completing after a newer launch never displaces the newer summary; the latest launch's own notice updates it", () => {
   const two = (more) => [launch("tu_a", T0), ack("tu_a", T0 + 3000, { taskId: "taska1" }), launch("tu_b", T0 + 10000), ack("tu_b", T0 + 13000, { taskId: "taskb1" }), ...more];
   const noteA = note(T0 + 50000, { taskId: "taska1", toolUseId: "tu_a" });

@@ -251,7 +251,7 @@ export function createDelegationLedger({ max = LEDGER_MAX, ttlMs = LEDGER_TTL_MS
     /**
      * The newest observed delegation of a project, foreground included, kept in RAM so the summary survives its parent
      * leaving the newest MAX_SESSIONS or its launch leaving the readable tail. One snapshot per project, held for at most
-     * ttlMs after its launch (after first sight when the launch has no timestamp), and lost on restart. `observed` is this
+     * ttlMs after its launch, and lost on restart. A launch without a valid timestamp (missing or malformed) is never a candidate: its age cannot be known, so it cannot form the summary (it still appears in project.delegations). `observed` is this
      * poll's {file, delegation, ...} list; a later launch replaces the snapshot, an older one never does, and the snapshot's
      * own entry (same file and tool call) refreshes it, so a matched terminal notice can still update its outcome.
      */
@@ -261,10 +261,10 @@ export function createDelegationLedger({ max = LEDGER_MAX, ttlMs = LEDGER_TTL_MS
       const identity = (file, delegation) => `${pathIdentity(file)}\0${delegation.id}`;
       const snapshot = (item) => {
         const startedMs = timestampMs(item.delegation.startedAt);
-        return { key: identity(item.file, item.delegation), delegation: item.delegation, startedMs, anchorMs: startedMs || now, seenMs: now };
+        return { key: identity(item.file, item.delegation), delegation: item.delegation, startedMs, anchorMs: startedMs, seenMs: now };
       };
-      // The same cutoff applies to what is observed: a launch older than ttlMs is never (re)inserted, even while its transcript stays in view.
-      const candidates = observed.filter((item) => { const started = timestampMs(item.delegation.startedAt); return !started || now - started <= ttlMs; });
+      // The same cutoff applies to what is observed: a launch without a valid timestamp, or older than ttlMs, is never (re)inserted, even while its transcript stays in view.
+      const candidates = observed.filter((item) => { const started = timestampMs(item.delegation.startedAt); return started > 0 && now - started <= ttlMs; });
       if (current) {
         const same = candidates.find((item) => identity(item.file, item.delegation) === current.key);
         if (same) current = { ...current, delegation: same.delegation, seenMs: now };
