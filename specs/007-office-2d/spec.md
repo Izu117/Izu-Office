@@ -1,13 +1,13 @@
 # Feature Specification: A small live 2D office
 
 **Created**: 2026-11-17  
-**Status**: Daily 2D viewer
+**Status**: Daily 2D viewer, plus the opt-in Studio route. Updated 2026-11-19 for PRs #51–#53.
 
 ## User Scenarios & Testing
 
 ### User Story 1 - See the right project change (P1)
 
-The owner opens one floor with desks for LoRA, Hốc List, Auto and Izu Office. Selecting a desk reveals the observed signals for that project.
+The owner opens one floor with desks for LoRA, Hốc List, Auto and the unassigned workshop (see FR-008). Selecting a desk reveals the observed signals for that project.
 
 **Acceptance**: When the source shows recent activity or a running worker for one project, that desk changes within two normal refresh cycles. Other desks keep their own states. Removing the signals returns the desk to quiet.
 
@@ -25,7 +25,7 @@ A valid response can contain zero activity. Missing or malformed project data mu
 
 ## Requirements
 
-- **FR-001** Show one top-down floor and four fixed project desks. Each desk has an identifiable person and a visible change when activity is observed.
+- **FR-001** Show one top-down floor and four fixed rooms: three project desks and the unassigned workshop. Each desk has an identifiable person and a visible change when activity is observed.
 - **FR-002** Distinguish recent Claude activity from an observed running child or delegation. A quiet desk means no signal in the latest snapshot.
 - **FR-003** Show connecting, connected, stale and unavailable states, with the time of the last successful update when available.
 - **FR-004** Let users select projects by keyboard or pointer. Display the current state of every room in text, including when data is unavailable.
@@ -33,19 +33,23 @@ A valid response can contain zero activity. Missing or malformed project data mu
 
 ### Key Entities
 
-- **Project desk**: project, visual identity, current or last observed activity.
+- **Project desk**: project, visual identity, current or last observed activity, and optionally the latest handoff.
 - **Watcher snapshot**: connection state, last successful update and per-project signals.
 
 - **FR-006** At desktop 2560×1440 the floor plan is the primary view with the selected-room inspector beside it. The floor scales by whole device pixels (never stretched) and room names, selection outlines and status text read at 100% browser zoom.
 - **FR-007** Selecting the unassigned workshop shows only its title and “Chưa chọn dự án”: no watcher rows and no update time. Watched rooms keep their details.
+
+- **FR-008** Rooms and routes. `/` and the legacy `?scene=2d|v1|v2` open the daily Canvas 2D floor (`office-2d.ts`). `/?scene=studio` opens the opt-in print-studio view (`office-studio.ts`) over the same snapshot logic and poll; it is not the default and replaces nothing. Watcher mappings are fixed in `office-rooms.ts`: LoRA → `lora`, Hốc List → `hoc`, Auto → `auto`. The workshop (Xưởng thử nghiệm) has no `watchKey`: it never reads the watcher, always shows "Chưa chọn dự án", and shows no facts, update time or handoff. The watcher also returns `izu`, but no room maps to it and neither view shows it.
+- **FR-009** Studio "Giao việc gần nhất". Only in the Studio detail bar, only for a watched room whose project has `lastDelegation`; otherwise the line is absent. Format: `Giao việc gần nhất · Claude → <CLI> · <launch time> · <status>`, with launch time in GMT+7 (HH:mm, or dd/MM HH:mm on another day). Status: "Đang chạy" only for `live` on a connected snapshot; `live` on stale data says "Chưa rõ trạng thái hiện tại"; background outcomes read "Đã báo hoàn tất", "Đã báo thất bại", "Đã báo bị dừng"; foreground read "Đã hoàn tất", "Thất bại", "Đã dừng"; anything else "Chưa rõ kết quả". The line never changes badges, worker counts, the state line or the pose. The data rules (launch proof, acknowledgement, expiry, notification, selection, 24 h cutoff, restart) are defined once in [contracts/watcher.md](contracts/watcher.md#lastdelegation-prs-52-and-53).
 
 ## Success Criteria
 
 - **SC-001** Browser evidence shows one project changing quiet → active → quiet from a single source, while an unrelated desk stays quiet.
 - **SC-002** Browser evidence shows source loss and recovery without claiming stale activity is current.
 - **SC-003** The 390 px and 1440 px views have no horizontal page overflow. All desks are selectable by keyboard.
-- **SC-004** A live acceptance run records a real session and the matching project change with elapsed time. A simulated run proves the integration only.
+- **SC-004** (observed 2026-11-17 on the earlier layout that displayed Izu Office; historical) A live acceptance run records a real session and the matching project change with elapsed time. A simulated run proves the integration only.
 
+- **SC-006** Handoff line, fixture: the lifecycle launch → acknowledgement → expiry → matched notification, and the absent/malformed cases, pass in `background-delegation.test.mjs` and `studio-live.test.mjs`. Live, empty state: with no delegation in view, no room shows the line, including the workshop. Live, positive state: pending until a real, already-approved Hốc List delegation is observed (see [handoff.md](handoff.md)); cross-room check: LoRA must never display Hốc List's handoff. LoRA may display its own.
 - **SC-005** Visual acceptance viewport for the desktop pass is 2560×1440 at 100% zoom: (a) the floor plan is sharp and readable, (b) the workshop selection shows no watcher fields. A native-resolution PNG with CSS viewport and DPR is recorded in `handoff.md`.
 
 ## Assumptions

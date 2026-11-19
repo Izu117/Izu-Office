@@ -12,7 +12,7 @@ Existing Vite and TypeScript, Canvas 2D for the floor and native controls for ac
 
 ## Constitution Check
 
-Personal scope is the existing three project rooms plus the Izu watcher root. The app reads only the established, redacted watcher response. Model budget is zero. Existing scene and runner routes retain their behavior. Scripted browser evidence and a real user session have separate acceptance.
+Personal scope is the three watched project rooms plus the unassigned workshop (the watcher also scans the Izu Office root, which no room reads). The app reads only the established, redacted watcher response. Model budget is zero. Existing scene and runner routes retain their behavior. Scripted browser evidence and a real user session have separate acceptance.
 
 ## Project Structure
 
@@ -25,3 +25,5 @@ Personal scope is the existing three project rooms plus the Izu watcher root. Th
 T010 disconnects the old renderer from the runner and excludes the legacy art from the build. Preserve the watcher and existing runner approval flow.
 
 T011 (desktop 2560×1440): `office-rooms.ts` exports `pixelScale`; `office-2d.ts` `fitFloor` sizes the canvas backing store to floor × integer scale (CSS size = backing / DPR) and draws through the same transform, hit-testing in floor units. Below 2× the canvas stays fluid (390 px and 1440 px behavior unchanged). `office-2d.css` widens the shell, fixes the inspector at 440 px beside the floor and raises the root font size at ≥2200 px. The workshop hides the facts list and update time. No new art, package or AGY call.
+
+PRs #51–#53 add the opt-in `/?scene=studio` view (`office-studio.ts`, `studio-live.ts`, `watch-feed.ts`) and the watcher's `lastDelegation` summary. Routing and mapping rules live in `spec.md` FR-008/FR-009; the data rules live once in `contracts/watcher.md`. No new timer: Studio reuses the 3 s poll and 9 s staleness rule.

@@ -24,6 +24,12 @@
 - [x] T011 Finish the desktop 2560×1440 pass in `visual-office/src/office-rooms.ts`, `office-2d.ts`, `office-2d.css` and `tests/office-2d.test.mjs`. Integer canvas scale, floor plan beside the inspector, workshop without watcher fields. Covers FR-006, FR-007, SC-005; record the 2K screenshot, CSS viewport and DPR in `handoff.md`.
 - [x] T012 Add a slow blinking cursor (700 ms on, 700 ms off) to the desk monitor of a room whose observed state is `running`, in `visual-office/src/desk-cursor.ts` and `office-2d.ts`, with tests in `tests/office-2d.test.mjs`. It stops when the room is `recent`, `quiet` or unassigned, when data is stale or unavailable, when the tab is hidden, and under `prefers-reduced-motion`; the blink timer exists only while a room is running. Layout, props and the watcher are unchanged. Browser checks used synthetic watch data and a simulated hidden tab; acceptance with a real running worker is pending.
 
+## Phase 7: Studio and handoff summary
+- [x] T013 Add the opt-in print-studio view in `visual-office/src/office-studio.ts`, `studio-live.ts`, `watch-feed.ts` and related files (PR #51, merged `da6b46b`). Covers FR-008.
+- [x] T014 Track background CLI delegations in `visual-office/session-watch.mjs` and expose `lastDelegation` (PR #52, merged `d45bf73`; head `f8e0c51`). Tests: `tests/background-delegation.test.mjs`, 14/14. Rules in `contracts/watcher.md`.
+- [x] T015 Show "Giao việc gần nhất" for the selected Studio room in `office-snapshot.ts`, `studio-live.ts`, `office-studio.ts`, `office-studio.css` (PR #53, merged `913fcfc`; head `afb76cd`). Studio tests 11/11; full suite 270 passed, 1 skipped; typecheck clean; fits at 2560×1440. Covers FR-009, SC-006 (fixture).
+- [ ] T016 Positive live acceptance of the handoff line during an already-approved real Hốc List delegation, recorded in `handoff.md`. Open. Cross-room check: LoRA must never display Hốc List's handoff. LoRA may display its own. The empty-state live check is done.
+
 ## Dependencies & Execution Order
 
-T001 → T002 → T003/T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011 → T012. Use one writer; fixture acceptance and real-session promotion are distinct.
+T001 → T002 → T003/T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011 → T012 → T013 → T014 → T015 → T016. Use one writer; fixture acceptance and real-session promotion are distinct.

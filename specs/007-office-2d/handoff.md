@@ -1,12 +1,12 @@
 # 2D office handoff
 
-**2026-11-17 · Status: 2D is the daily viewer. Real session recency is verified. Real running-worker state has fixture coverage.**
+**2026-11-19 · Status: 2D is the daily viewer; `/?scene=studio` is opt-in. Real session recency is verified. Real running-worker state and the Studio handoff line have fixture coverage; the handoff line's positive live check is pending.**
 
 [Open the 2D office](http://127.0.0.1:4173/) · [Quickstart](quickstart.md) · [Research](research.md) · [Tasks](tasks.md)
 
 ## What shipped locally
 
-- One top-down floor with LoRA, Hốc List, Auto and Izu Office. Select a desk with a map click or a project button. The room name and signal are accessible as text.
+- One top-down floor with LoRA, Hốc List, Auto and the unassigned workshop (the 2026-11-17 text below that says Izu Office predates the room change; see Open discrepancy). Select a desk with a map click or a project button. The room name and signal are accessible as text.
 - The desk monitor lights for recent Claude activity or recorded work. The inspector distinguishes the two, and says when a worker count is unavailable. On a failed refresh the monitor goes dark and the inspector labels its values as last observed.
 - The 2D path draws on updates and uses Canvas 2D. Each room shows its state in text. The explicit runner entries open a separate page with the existing runner controls.
 - T008 made 2D the default. T009 retires both chibi viewer entries and keeps their bookmarks working through the 2D viewer.
@@ -18,7 +18,7 @@
 | SC-001 · One project changes | Chromium and production watcher in an isolated lab. Hốc List synthetic transcript caused quiet → recent in 3,076 ms, then quiet in 2,989 ms when aged past the watch window. Three other projects stayed quiet. | Pass, fixture |
 | SC-002 · Source loss and recovery | Initial HTTP 503 showed unavailable. A later 503 marked the snapshot stale and neutralized its artwork. Restoring HTTP responses recovered current status. | Pass, fixture |
 | SC-003 · Readable controls | Inspected 1440 px and 390 px captures. No page overflow. Tab and Enter selected all four rooms. A map click opened the corresponding inspector. | Pass |
-| SC-004 · Real session | On the daily server, one real Claude Code session in an Izu Office worktree went recent → quiet after the watch window, then quiet → recent after a new tool call. The corresponding Izu Office desk followed both transitions. | Pass for recency. Real running work remains unverified. |
+| SC-004 · Real session (historical: 2026-11-17, recorded on the layout that displayed Izu Office) | On the daily server, one real Claude Code session in an Izu Office worktree went recent → quiet after the watch window, then quiet → recent after a new tool call. The corresponding Izu Office desk followed both transitions. | Pass for recency. Real running work remains unverified. |
 
 The original pilot passed typecheck, Vite build and 63 focused tests in the isolated lab. Browser visibility resume has implementation coverage only, with foreground behavior exercised in Chromium.
 
@@ -52,3 +52,27 @@ T010 removes the old renderer from both entry paths. Vite excludes the old publi
 ## T011 desktop 2560×1440 pass
 
 Headless Chrome, CSS viewport 2560×1440, DPR 1, 100% zoom, real watcher on port 4173 (connected). The floor canvas backing store is 1536×936 (exactly 3× the 512×312 floor), shown at 1536×936 CSS px with no stretching. The inspector (440 px) sits beside it. All four room buttons end at y=1178, so the four rooms fit with no scroll (document 2560×1440). Workshop selected: title and “Chưa chọn dự án” only, facts list and update time hidden. LoRA selected: “Yên tĩnh”, the three fact rows and “Cập nhật lúc …” return. A canvas click on the workshop slot selects it. Other viewports: 1440×900 and 390×844 stay fluid (no overflow); 1280×720 at DPR 2 uses scale 2. Evidence (local, Git-ignored): `runs/office-2d/t011/` (`2560x1440-dpr1-workshop.png`, `…-lora.png`, `report.json`). Not run: mobile review, full suite, any AGY call.
+
+## Studio handoff line (2026-11-19)
+
+Rules: [contracts/watcher.md](contracts/watcher.md#lastdelegation-prs-52-and-53). Wording and rooms: [spec.md](spec.md) FR-008/FR-009.
+
+Shipped on `main`: PR #51 (Studio, `da6b46b`), PR #52 (watcher `lastDelegation`, `d45bf73`), PR #53 (Studio line, `913fcfc`). PR #50 (2D typing pose) is separate and still open.
+
+| Check | Evidence | Result |
+| --- | --- | --- |
+| Watcher lifecycle and edge cases | `background-delegation.test.mjs` BG1–BG14 (BG14, undated and malformed timestamps, added at `f8e0c51`; 14/14 at that head), synthetic transcripts: acknowledgement is not completion, expiry after 120 s without matched evidence, matched terminal notice, newest-launch selection, 24 h cutoff, undated/malformed timestamps, older task finishing after a newer launch. Each regression was red on the prior head and green after the fix. | Pass, fixture |
+| Studio line | `studio-live.test.mjs` 11/11 at `afb76cd`: Hốc List launch → acknowledgement → loses fresh evidence → matched completion; LoRA, Auto and the workshop show none; outcome wording; malformed summary dropped; badges, state line and pose unaffected. Full suite 270 passed, 1 skipped, also at `afb76cd`; typecheck clean. | Pass, fixture |
+| Fit | DOM measured with `fetch` stubbed on a preview: longest line about 712 px, right edge x≈784, facts start x=1613, strip stays 78 px at 2560×1440. | Pass, fixture data |
+| Live, empty state | 2026-11-19 on the daily server 4173 after the merge: launcher exit 0, `/__izu/watch` had no `lastDelegation` for lora, hoc, auto or izu; the line was hidden in all four rooms including the workshop; state lines unchanged. | Pass |
+| Live, positive state | Needs a real, already-approved Hốc List CLI delegation (see [quickstart.md](quickstart.md)). Cross-room check: LoRA must never display Hốc List's handoff. LoRA may display its own. | **Pending** (T016) |
+
+Daily server: PID 29360 at the time of the merge check. Watcher state is RAM only; a restart empties the summary until a new delegation appears.
+
+## Decision: three mapped rooms and the workshop
+
+Approved layout: three mapped rooms (LoRA, Hốc List, Auto) and the unassigned workshop. `office-rooms.ts` matches it: `watchKeys` excludes `izu`, and neither view shows it, although the watcher still computes `izu`. The 2026-11-17 SC-004 observation is kept as historical evidence from the earlier layout that displayed Izu Office; it is not re-run and does not apply to the current rooms. Earlier text in this file that mentions an Izu Office desk is likewise historical.
+
+## Deferred
+
+Further art, day/night and animation work stay out of this checkpoint. They are not part of the handoff-line acceptance.
