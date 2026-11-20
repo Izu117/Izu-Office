@@ -230,3 +230,28 @@ test("the label is drawn once, static, in the header at the right edge, from the
   assert.match(page, /if \(!room\.watchKey\) return "unassigned"/);
   assert.equal((page.match(/setInterval\(/g) ?? []).length, 2, "no new timer");
 });
+
+test("every watched desk shares one layout, and only a proven running room types, on the cursor phase", () => {
+  const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const pose = page.slice(page.indexOf("function typingPose"), page.indexOf("function drawArm"));
+  assert.match(pose, /!room\.watchKey \|\| state !== "running"\) return null/, "the workshop and every non-running state keep the resting pose");
+  assert.match(pose, /cursorActive\(cursorInput\(room\)\) \? \(cursorOn \? "left" : "right"\) : "hold"/, "alternates on the cursor phase, held otherwise (reduced motion, hidden tab)");
+  assert.match(page, /drawDesk\(x \+ 108, y \+ 60, project, state, typingPose\(room, state\)\)/);
+  assert.equal((page.match(/setInterval\(/g) ?? []).length, 2, "no new timer");
+  // Only the hand boxes depend on the pressed flag; the head, chair and desk anchors do not.
+  const arm = page.slice(page.indexOf("function drawArm"), page.indexOf("function drawDesk"));
+  assert.equal((arm.match(/pressed/g) ?? []).length, 3, "the parameter and the two hand rows; nothing else moves");
+  assert.equal((arm.match(/pressed \? 25 : 24, 3, 3, SKIN/g) ?? []).length, 2, "each hand alone is lowered one row");
+  // The keyboard is its own wide block, clear of the monitor stand, and the monitor sits to the side in every state.
+  const desk = page.slice(page.indexOf("function drawDesk"), page.indexOf("function drawImageBoard"));
+  assert.match(page, /const MONITOR_DX = -14;/);
+  assert.match(page, /const PAPER_DX = -5;/);
+  assert.match(desk, /const mx = x \+ MONITOR_DX;/);
+  assert.match(desk, /const paper = PAPER_DX;/);
+  const keyboard = desk.indexOf("box(x + 1, y + 24, 25, 5, ");
+  assert.ok(keyboard > 0 && keyboard < desk.indexOf("drawArm(x, y, project, -1"), "the keyboard is drawn in every state; only the arms wait for typing");
+  assert.doesNotMatch(desk.slice(0, desk.indexOf("const head")), /typing \?/, "no equipment coordinate depends on the pose");
+  assert.doesNotMatch(desk.slice(desk.indexOf("box(x - 32, y + 9"), desk.indexOf("// A wide keyboard")), /typing \?|typing &&/, "monitor, stand, paper and desk ignore the pose");
+  // A stale or unavailable connection is "unknown", never "running", so the pose ends with the next redraw.
+  assert.match(page, /connection === "connected" \? snapshot!\.desks\[room\.watchKey\]\.state : "unknown"/);
+});
