@@ -1,10 +1,10 @@
-# Implementation Plan: A small live 2D office
+# Implementation Plan: A small live office (work board, 2D floor, Studio)
 
-**Date**: 2026-11-17 · [Spec](spec.md)
+**Date**: 2026-11-17, updated 2026-11-20 · [Spec](spec.md)
 
 ## Summary
 
-Use one daily browser viewer at `/` and reuse `GET /__izu/watch`. Render one pixel-art floor, a text status for every desk and a desk inspector. T008 made 2D the default after T007. T009 sends legacy scene bookmarks to 2D and keeps the explicit runner entry points.
+Reuse `GET /__izu/watch` for every view. The default view at `/` is the read-only work board (T017, T018): watched projects, active projects with latest handoffs, and the selected project's details. The pixel-art 2D floor (a text status for every desk and a desk inspector, built under T002–T012) is at `?scene=2d`; the retired `?scene=v1` and `?scene=v2` bookmarks open it too (T008 made 2D the default after T007; T018 moved that role to the board). The opt-in print-studio view is at `?scene=studio` (T013). The explicit runner entry points keep precedence over every scene flag.
 
 ## Technical Context
 
@@ -16,7 +16,7 @@ Personal scope is the three watched project rooms plus the unassigned workshop (
 
 ## Project Structure
 
-- `visual-office/index.html` and `src/entry.ts` — route ordinary visits and old scene bookmarks to 2D. The runner flags load `src/runner-page.ts`, which mounts the existing runner controls independently of the old scene.
+- `visual-office/index.html` and `src/entry.ts` — the route order: the runner flags load `src/runner-page.ts` first (it mounts the existing runner controls independently of every scene); then `?scene=studio` loads `office-studio.ts`; then `?scene=2d`, `?scene=v1` and `?scene=v2` load `office-2d.ts`; everything else (`/`, `?scene=board`, unknown scenes) loads `office-board.ts`. `index.html` carries the board's static title.
 - `visual-office/src/office-2d.ts` and `office-2d.css` — desk UI, polling, and original floor drawing.
 - `visual-office/src/office-snapshot.ts` — validated projection of the existing watcher response.
 - `visual-office/tests/office-2d.test.mjs` — projection and routing regressions.

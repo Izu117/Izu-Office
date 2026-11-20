@@ -32,7 +32,7 @@
 
 - [x] T017 Add the work board in `visual-office/src/board-model.ts`, `office-board.ts`, `office-board.css`, route `?scene=board` in `entry.ts`, and extract the shared `handoffStatus` and `syncText` in `studio-live.ts`; tests in `tests/board.test.mjs`. Covers FR-010, SC-007. Merged in PR #55 (`a5eb97f`), fixture-verified and smoke-tested on 4173 in its empty state. T016 stays open and independent.
 
-- [ ] T018 Make the work board the default view in `visual-office/src/entry.ts` and `index.html`: `/` and `?scene=board` open the board, `?scene=2d` (and the retired `?scene=v1|v2`) the 2D floor, `?scene=studio` and the runner flags keep their precedence; update the board and 2D header links; keep keyboard focus on the same project when a poll rebuilds the handoff table. Tests in `tests/office-2d.test.mjs`, `studio-live.test.mjs`, `board.test.mjs`. Covers FR-008, FR-010. Open until merged and smoke-tested on 4173.
+- [x] T018 Make the work board the default view in `visual-office/src/entry.ts` and `index.html`: `/` and `?scene=board` open the board, `?scene=2d` (and the retired `?scene=v1|v2`) the 2D floor, `?scene=studio` and the runner flags keep their precedence; update the board and 2D header links; keep keyboard focus on the same project when a poll rebuilds the handoff table. Tests in `tests/office-2d.test.mjs`, `studio-live.test.mjs`, `board.test.mjs`. Covers FR-008, FR-010. Merged in PR #56 (`d87e7dd`) and smoke-tested live on 4173 in its empty state; the keyboard-focus check is fixture-based (head `0996a0b`). Evidence in `handoff.md`.
 
 ## Dependencies & Execution Order
 

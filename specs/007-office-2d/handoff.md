@@ -75,6 +75,21 @@ Daily server: PID 29360 at the time of the merge check. Watcher state is RAM onl
 
 Rules: [spec.md](spec.md) FR-010; data rules stay in [contracts/watcher.md](contracts/watcher.md#lastdelegation-prs-52-and-53). Status: merged in PR #55 (`a5eb97f`) as opt-in and smoke-tested on 4173 in its empty state; made the default by the board-default change (routes in the table above), with `?scene=2d` and `?scene=studio` unchanged. Poll-time focus: a fixture that flips a handoff status while that project's table button has focus keeps focus on the same project; if its row disappears, focus moves to that project's list button. Acceptance (SC-007, fixture): 2560×1440 at DPR 1 with a stubbed feed (two active projects, a completed handoff, then stale): three columns, no overflow, selection and cross-project isolation, no live claim after stale, reduced motion yields no animation. A positive live check on a real delegation is still T016's.
 
+### T018 live smoke on 4173 (smoke SHA: main `d87e7ddef31069f7acc6614c6ce7d784f8c54619`, merge of PR #56; 2026-11-20)
+
+PR #56 (head `0996a0b`) is merged. The daily server on 4173 was not running at the time (the earlier PID 29360 was gone, cause not established), so it was started through the canonical launcher; it is now PID 35948. Before starting, the staged lab files were compared with the previous main (`a5eb97f`): no lab-only edits (three files differed only by line endings). After the launcher staged the files, a second launcher run exited 0 and the staged `entry.ts`, `office-board.ts`, `office-2d.ts`, `office-2d.css` and `index.html` hashes matched main.
+
+| Check | Result |
+| --- | --- |
+| `/` | Opens the work board ("Izu Office · Bảng giao việc"), connected, no console errors. Compared with the page's own `/__izu/watch` payload: no delegation and no `lastDelegation` for `lora`, `hoc` or `auto`, no partial flags. The board showed LoRA and Auto "Yên tĩnh", Hốc List "Hoạt động gần đây", "Không có dự án nào đang chạy", an empty handoff table and no incomplete-data notice. Empty state only. |
+| 2D link | "Văn phòng 2D" links to `./?scene=2d`; clicking it opened the 2D office (canvas, connected). Its header link "Bảng giao việc" (`./`) returned to the board. |
+| `/?scene=studio` | Still loads ("Izu Office · Văn phòng in ấn"), connected, the handoff line hidden in all four rooms. |
+| Keyboard focus on poll | **Fixture-based, head `0996a0b`** (not repeated on 4173, where no handoff exists): a stubbed feed flipped Hốc List's handoff from "Đang chạy" to "Đã báo hoàn tất" while its table button had focus; the button was rebuilt and focus stayed on the new Hốc List button. Focus on LoRA's row was untouched by Hốc List's change; removing Hốc List's row moved focus to its list button; focus in the list was untouched. |
+| Route smoke | Fixture server at `0996a0b`: `/`, `?scene=board` and unknown scenes → board; `?scene=2d`, `v1`, `v2` → 2D; `?scene=studio` → Studio; runner flags beat every scene flag. |
+| Tests | Reused from `0996a0b`: typecheck clean; 280 tests, 279 passed, 0 failed, 1 skipped. |
+
+T016 stays open: no real handoff was observed through the required checks.
+
 ## Decision: three mapped rooms and the workshop
 
 Approved layout: three mapped rooms (LoRA, Hốc List, Auto) and the unassigned workshop. `office-rooms.ts` matches it: `watchKeys` excludes `izu`, and neither view shows it, although the watcher still computes `izu`. The 2026-11-17 SC-004 observation is kept as historical evidence from the earlier layout that displayed Izu Office; it is not re-run and does not apply to the current rooms. Earlier text in this file that mentions an Izu Office desk is likewise historical.
