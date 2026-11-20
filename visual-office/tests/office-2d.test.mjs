@@ -62,18 +62,24 @@ test("the older watch shape marks missing worker counts unknown", () => {
 // Run the real entry.ts for a URL search string. Dynamic imports are replaced by a recorder.
 function route(search) {
   const source = stripTypeScriptTypes(readFileSync(new URL("../src/entry.ts", import.meta.url), "utf8"), { mode: "strip" })
-    .replace(/void import\("\.\/(office-2d|runner-page)"\)/g, 'load("$1")');
+    .replace(/void import\("\.\/(office-2d|office-board|office-studio|runner-page)"\)/g, 'load("$1")');
   let loaded;
   new Function("location", "load", source)({ search }, (name) => { loaded = name; });
   return loaded;
 }
 
-test("the normal HTML loads the entry that routes / to the 2D office", () => {
+test("the normal HTML loads the entry that routes / to the work board and keeps the 2D office at ?scene=2d", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /src="\/src\/entry\.ts"/);
-  for (const search of ["", "?scene=2d", "?scene=v2", "?scene=v1", "?scene=unknown", "?scene="]) {
-    assert.equal(route(search), "office-2d", search);
+  for (const search of ["", "?scene=board", "?scene=unknown", "?scene=", "?scene=BOARD", "?x=1"]) {
+    assert.equal(route(search), "office-board", search);
   }
+  for (const search of ["?scene=2d", "?scene=v2", "?scene=v1"]) {
+    assert.equal(route(search), "office-2d", search + " (2D and the retired bookmarks)");
+  }
+  assert.equal(route("?scene=studio"), "office-studio");
+  assert.equal(route("?scene=studio&scene=2d"), "office-studio", "the first scene value decides");
+  for (const search of ["?scene=board&phase4a-runner", "?scene=studio&phase4a-smoke"]) assert.equal(route(search), "runner-page", search);
 });
 
 test("both runner flags keep precedence over every scene flag", () => {

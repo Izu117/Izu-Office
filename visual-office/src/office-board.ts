@@ -2,7 +2,7 @@ import "./office-board.css";
 import { createWatchFeed } from "./watch-feed.ts";
 import { boardRooms, boardView, projectDetail, type BoardView } from "./board-model.ts";
 
-// Opt-in read-only work board (/?scene=board): the same watcher snapshot as the daily 2D view and Studio, laid out as
+// Default read-only work board (/ and /?scene=board): the same watcher snapshot as the 2D view and Studio, laid out as
 // projects | active projects and latest handoffs | selected project. No dispatch, no chat, no writes.
 document.title = "Izu Office · Bảng giao việc";
 document.body.className = "office-board";
@@ -11,7 +11,7 @@ document.body.innerHTML = `
     <span class="board-brand"><span class="board-mark" aria-hidden="true"></span>Izu Office</span>
     <aside>
       <span class="board-connection" data-state="connecting" role="status"><i aria-hidden="true"></i><span>Đang kết nối</span></span>
-      <a href="./">Văn phòng 2D</a>
+      <a href="./?scene=2d">Văn phòng 2D</a>
       <a href="./?scene=studio">Mở Studio</a>
     </aside>
   </header>
@@ -118,6 +118,8 @@ function paintView(view: BoardView): void {
   const key = JSON.stringify([view.active, view.activeSummary, view.activeEmpty, view.handoffs, view.handoffEmpty]);
   if (key === lastView) return;
   lastView = key;
+  // Rebuilding the table drops the focused node; remember which project had focus and give it back afterwards.
+  const focused = document.activeElement instanceof HTMLElement && tbody.contains(document.activeElement) ? document.activeElement.dataset.room : undefined;
   setText(activeSummary, view.activeSummary);
   activeBox.replaceChildren(...(view.active.length
     // Only a connected snapshot reaches this list, so the lamp (and its pulse) is always a supported live claim.
@@ -131,6 +133,7 @@ function paintView(view: BoardView): void {
     el("td", { text: item.route }),
     el("td", {}, el("time", { text: item.launched })),
     el("td", { class: "board-status", text: item.status, data: { state: item.tone } }))));
+  if (focused) (tbody.querySelector<HTMLElement>(`button[data-room="${focused}"]`) ?? navButtons.get(focused))?.focus({ preventScroll: true });
   handoffEmpty.hidden = view.handoffs.length > 0;
   if (view.handoffEmpty) setText(handoffEmpty, view.handoffEmpty);
   paintSelection();

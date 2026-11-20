@@ -33,6 +33,7 @@ document.body.className = "office-2d";
 document.body.innerHTML = `
   <header class="office-header">
     <a class="office-brand" href="./"><span class="office-mark" aria-hidden="true"></span>Izu Office</a>
+    <a class="office-nav" href="./">Bảng giao việc</a>
   </header>
   <main class="office-shell">
     <div class="office-heading">
