@@ -30,8 +30,10 @@
 - [x] T015 Show "Giao việc gần nhất" for the selected Studio room in `office-snapshot.ts`, `studio-live.ts`, `office-studio.ts`, `office-studio.css` (PR #53, merged `913fcfc`; head `afb76cd`). Studio tests 11/11; full suite 270 passed, 1 skipped; typecheck clean; fits at 2560×1440. Covers FR-009, SC-006 (fixture).
 - [ ] T016 Positive live acceptance of the handoff line during an already-approved real Hốc List delegation, recorded in `handoff.md`. Open. Cross-room check: LoRA must never display Hốc List's handoff. LoRA may display its own. The empty-state live check is done.
 
-- [ ] T017 Add the opt-in work board in `visual-office/src/board-model.ts`, `office-board.ts`, `office-board.css`, route `?scene=board` in `entry.ts`, and extract the shared `handoffStatus` and `syncText` in `studio-live.ts`; tests in `tests/board.test.mjs`. Covers FR-010, SC-007. Implemented and fixture-verified on branch `claude/work-board`; awaiting review before any default-route change. T016 stays open and independent.
+- [x] T017 Add the work board in `visual-office/src/board-model.ts`, `office-board.ts`, `office-board.css`, route `?scene=board` in `entry.ts`, and extract the shared `handoffStatus` and `syncText` in `studio-live.ts`; tests in `tests/board.test.mjs`. Covers FR-010, SC-007. Merged in PR #55 (`a5eb97f`), fixture-verified and smoke-tested on 4173 in its empty state. T016 stays open and independent.
+
+- [ ] T018 Make the work board the default view in `visual-office/src/entry.ts` and `index.html`: `/` and `?scene=board` open the board, `?scene=2d` (and the retired `?scene=v1|v2`) the 2D floor, `?scene=studio` and the runner flags keep their precedence; update the board and 2D header links; keep keyboard focus on the same project when a poll rebuilds the handoff table. Tests in `tests/office-2d.test.mjs`, `studio-live.test.mjs`, `board.test.mjs`. Covers FR-008, FR-010. Open until merged and smoke-tested on 4173.
 
 ## Dependencies & Execution Order
 
-T001 → T002 → T003/T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011 → T012 → T013 → T014 → T015 → T016. T017 is independent of T016. Use one writer; fixture acceptance and real-session promotion are distinct.
+T001 → T002 → T003/T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011 → T012 → T013 → T014 → T015 → T016. T017 and T018 are independent of T016. Use one writer; fixture acceptance and real-session promotion are distinct.

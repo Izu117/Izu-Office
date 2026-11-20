@@ -21,6 +21,7 @@
 }
 
 .office-header a { color: inherit; text-decoration: none; }
+.office-nav { margin-left: auto; font-size: 0.9rem; text-decoration: underline !important; text-underline-offset: 4px; }
 .office-brand { display: flex; align-items: center; gap: 10px; font-size: 1rem; font-weight: 750; }
 .office-mark { width: 25px; height: 25px; border: 6px solid #395748; border-radius: 6px; }
 

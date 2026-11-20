@@ -127,7 +127,7 @@ test("the live route ships no fixtures, no absolute /@fs paths and one poller", 
   assert.match(source, /import sceneUrl from "\.\/studio\/scene\.webp"/);
   assert.match(source, /import poseUrl from "\.\/studio\/desk-working\.png"/);
   const entry = readFileSync(new URL("../src/entry.ts", import.meta.url), "utf8");
-  assert.match(entry, /query\.get\("scene"\) === "studio"[\s\S]*import\("\.\/office-studio"\)[\s\S]*import\("\.\/office-2d"\)/);
+  assert.match(entry, /query\.get\("scene"\) === "studio"[\s\S]*import\("\.\/office-studio"\)[\s\S]*import\("\.\/office-2d"\)[\s\S]*import\("\.\/office-board"\)/);
   assert.match(entry, /phase4a-runner/, "runner entries are still routed first");
   const feed = readFileSync(new URL("../src/watch-feed.ts", import.meta.url), "utf8");
   assert.equal(feed.match(/fetchImpl\("\/__izu\/watch"/g).length, 1);

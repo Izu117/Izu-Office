@@ -180,15 +180,19 @@ test("fixture sequence through the real feed: two active, a completed handoff, t
   assert.equal(stale.handoffs[0].status, "Đã báo hoàn tất", "a settled outcome stays as last observed");
 });
 
-test("the board is opt-in, read-only, one poller, and the pulse respects reduced motion", () => {
+test("the board is the default route, read-only, one poller, and the pulse respects reduced motion", () => {
   const entry = readFileSync(new URL("../src/entry.ts", import.meta.url), "utf8");
-  assert.match(entry, /query\.get\("scene"\) === "studio"[\s\S]*import\("\.\/office-studio"\)[\s\S]*query\.get\("scene"\) === "board"[\s\S]*import\("\.\/office-board"\)[\s\S]*import\("\.\/office-2d"\)/);
+  assert.match(entry, /query\.get\("scene"\) === "studio"[\s\S]*import\("\.\/office-studio"\)[\s\S]*import\("\.\/office-2d"\)[\s\S]*import\("\.\/office-board"\)/);
+  assert.doesNotMatch(entry, /scene"\) === "board"/, "board is the fallback, so ?scene=board is an alias with no special case");
   assert.match(entry, /phase4a-runner/, "runner entries are still routed first");
 
   const source = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");
   for (const bad of ["__proto", "/@fs/", "simulat", "fixture", "setInterval", "fetch(", "method:", "POST", "innerHTML +=", "localStorage"]) assert.equal(source.includes(bad), false, bad);
   assert.equal(source.match(/createWatchFeed\(/g).length, 1);
   assert.equal(source.match(/\.innerHTML\s*=/g).length, 1, "only the static shell uses innerHTML; payload text goes through textContent");
+
+  assert.match(source, /\?scene=2d/, "the board links to the 2D view");
+  assert.match(source, /focused[\s\S]*\.focus\(\{ preventScroll: true \}\)/, "a rebuilt table gives focus back to the same project");
 
   const css = readFileSync(new URL("../src/office-board.css", import.meta.url), "utf8");
   const animations = [...css.matchAll(/animation\s*:/g)];

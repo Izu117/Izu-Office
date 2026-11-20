@@ -1,6 +1,6 @@
 # 2D office handoff
 
-**2026-11-19 · Status: 2D is the daily viewer; `/?scene=studio` is opt-in. Real session recency is verified. Real running-worker state and the Studio handoff line have fixture coverage; the handoff line's positive live check is pending.**
+**2026-11-20 · Status: the work board is the default view; the 2D floor is at `?scene=2d` and Studio at `?scene=studio` (opt-in). Real session recency is verified. Real running-worker state and the Studio handoff line have fixture coverage; the handoff line's positive live check is pending.**
 
 [Open the 2D office](http://127.0.0.1:4173/) · [Quickstart](quickstart.md) · [Research](research.md) · [Tasks](tasks.md)
 
@@ -44,8 +44,10 @@ The other three desks stayed quiet during the Izu Office restart. The browser al
 
 | Entry | Current behavior |
 | --- | --- |
-| `/`, `?scene=2d`, `?scene=v1` and `?scene=v2` | Canvas 2D office, using `office-2d.ts` |
-| `?phase4a-runner` and `?phase4a-smoke` | Standalone runner page, with precedence over the 2D flag |
+| `/`, `?scene=board` and any unknown or missing scene | Work board, using `office-board.ts` (default since the board-default change) |
+| `?scene=2d`, `?scene=v1` and `?scene=v2` | Canvas 2D office, using `office-2d.ts` |
+| `?scene=studio` | Print-studio view, using `office-studio.ts` |
+| `?phase4a-runner` and `?phase4a-smoke` | Standalone runner page, with precedence over every scene flag |
 
 T010 removes the old renderer from both entry paths. Vite excludes the old public art from the build. The historical renderer and art remain in the source tree and can also be retrieved from commit `c9a1de4`. The watcher, loopback guard, activity adapters, snapshot projection and runner backend are shared or outside this change.
 
@@ -69,9 +71,9 @@ Shipped on `main`: PR #51 (Studio, `da6b46b`), PR #52 (watcher `lastDelegation`,
 
 Daily server: PID 29360 at the time of the merge check. Watcher state is RAM only; a restart empties the summary until a new delegation appears.
 
-## Work board (opt-in, `?scene=board`)
+## Work board (default view; `/` and `?scene=board`)
 
-Rules: [spec.md](spec.md) FR-010; data rules stay in [contracts/watcher.md](contracts/watcher.md#lastdelegation-prs-52-and-53). Status: implemented on branch `claude/work-board`, not merged, not the default; `/` and `/?scene=studio` are unchanged. Acceptance (SC-007, fixture): 2560×1440 at DPR 1 with a stubbed feed (two active projects, a completed handoff, then stale): three columns, no overflow, selection and cross-project isolation, no live claim after stale, reduced motion yields no animation. A positive live check on a real delegation is still T016's.
+Rules: [spec.md](spec.md) FR-010; data rules stay in [contracts/watcher.md](contracts/watcher.md#lastdelegation-prs-52-and-53). Status: merged in PR #55 (`a5eb97f`) as opt-in and smoke-tested on 4173 in its empty state; made the default by the board-default change (routes in the table above), with `?scene=2d` and `?scene=studio` unchanged. Poll-time focus: a fixture that flips a handoff status while that project's table button has focus keeps focus on the same project; if its row disappears, focus moves to that project's list button. Acceptance (SC-007, fixture): 2560×1440 at DPR 1 with a stubbed feed (two active projects, a completed handoff, then stale): three columns, no overflow, selection and cross-project isolation, no live claim after stale, reduced motion yields no animation. A positive live check on a real delegation is still T016's.
 
 ## Decision: three mapped rooms and the workshop
 
