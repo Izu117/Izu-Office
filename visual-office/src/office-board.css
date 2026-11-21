@@ -28,6 +28,8 @@ body.office-board {
 .board-sync, .board-secondary { color:var(--quiet); font-size:16px; font-variant-numeric:tabular-nums; }
 .board-notice { margin-top:24px; padding:12px 18px; border:1px solid #d9c79a; border-left-width:4px; border-radius:5px; background:#fbf3dc; color:var(--amber); font-size:17px; }
 .board-notice[hidden], .board-empty[hidden] { display:none; }
+.board-legacy { margin-top:16px; padding:8px 18px; display:flex; align-items:center; justify-content:space-between; gap:16px; border:1px solid #ccd7c5; border-radius:5px; background:var(--active); font-size:17px; }
+.board-legacy button { border:1px solid #ccd7c5; border-radius:5px; background:transparent; padding:4px 14px; }
 
 .board-layout { display:grid; grid-template-columns:270px minmax(620px, 1fr) 425px; gap:44px; margin-top:46px; padding-top:34px; border-top:2px solid var(--ink); align-items:start; }
 .board-rooms { display:grid; gap:7px; margin-top:20px; }

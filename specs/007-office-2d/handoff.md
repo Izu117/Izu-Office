@@ -1,10 +1,16 @@
 # 2D office handoff
 
-**2026-11-20 · Status: the work board is the default view; the 2D floor is at `?scene=2d` and Studio at `?scene=studio` (opt-in). Real session recency is verified. Real running-worker state and the Studio handoff line have fixture coverage; the handoff line's positive live check is pending.**
+**2026-11-21 · Status: the work board is the only view. The 2D floor and Studio are retired in the locally verified T019 branch, pending Owner approval; `?scene=2d|v1|v2|studio` open the board with a notice. Everything below about the 2D floor and Studio is historical evidence. Real session recency is verified. Real running-worker state and the handoff have fixture coverage; the handoff's positive live check (T016, now on the Board) is pending. PR #50 is obsolete if this retirement lands.**
 
-[Open the 2D office](http://127.0.0.1:4173/) · [Quickstart](quickstart.md) · [Research](research.md) · [Tasks](tasks.md)
+[Open the work board](http://127.0.0.1:4173/) · [Quickstart](quickstart.md) · [Research](research.md) · [Tasks](tasks.md)
 
-## What shipped locally
+## T019 local verification
+
+The Windows Desktop control passed Stop and Start/Open against port 4173 and returned to the original Off state. The Desktop files are separate from T019.
+
+The retirement worktree passed typecheck, the production build, and the full suite (272 tests, 271 passed, one skipped). Browser preview on 4195 passed 11 URL cases, including both runner flags with legacy scene values. The four legacy aliases kept their URLs and showed the notice. Pressing Enter on its close button removed it and focused the Hốc List project control. This was a route and keyboard smoke on the built preview. T016 still requires an approved real Hốc List delegation.
+
+## What shipped locally (historical)
 
 - One top-down floor with LoRA, Hốc List, Auto and the unassigned workshop (the 2026-11-17 text below that says Izu Office predates the room change; see Open discrepancy). Select a desk with a map click or a project button. The room name and signal are accessible as text.
 - The desk monitor lights for recent Claude activity or recorded work. The inspector distinguishes the two, and says when a worker count is unavailable. On a failed refresh the monitor goes dark and the inspector labels its values as last observed.
@@ -42,12 +48,13 @@ The other three desks stayed quiet during the Izu Office restart. The browser al
 
 ## Renderer migration
 
-| Entry | Current behavior |
+| Entry | Current behavior (T019, 2026-11-21) |
 | --- | --- |
-| `/`, `?scene=board` and any unknown or missing scene | Work board, using `office-board.ts` (default since the board-default change) |
-| `?scene=2d`, `?scene=v1` and `?scene=v2` | Canvas 2D office, using `office-2d.ts` |
-| `?scene=studio` | Print-studio view, using `office-studio.ts` |
-| `?phase4a-runner` and `?phase4a-smoke` | Standalone runner page, with precedence over every scene flag |
+| `/`, `?scene=board` and any unknown or missing scene | Work board, using `office-board.ts` |
+| `?scene=2d`, `v1`, `v2` and `studio` | The same work board, URL kept, with a dismissible notice. The 2D (`office-2d.ts`) and Studio (`office-studio.ts`) renderers are removed. |
+| `?phase4a-runner` and `?phase4a-smoke` | Standalone runner page, with precedence over every scene flag; still imports `office-2d.css` |
+
+Before T019 the table routed `?scene=2d|v1|v2` to the Canvas 2D office and `?scene=studio` to the print-studio view. The retired source and art stay retrievable from git history (for example `b5eae3e`). Not yet run for T019: full suite, typecheck and browser preview (Codex owns them); a focused test run was blocked by tool approval at write time, so even the focused tests are UNVERIFIED here.
 
 T010 removes the old renderer from both entry paths. Vite excludes the old public art from the build. The historical renderer and art remain in the source tree and can also be retrieved from commit `c9a1de4`. The watcher, loopback guard, activity adapters, snapshot projection and runner backend are shared or outside this change.
 
@@ -55,7 +62,9 @@ T010 removes the old renderer from both entry paths. Vite excludes the old publi
 
 Headless Chrome, CSS viewport 2560×1440, DPR 1, 100% zoom, real watcher on port 4173 (connected). The floor canvas backing store is 1536×936 (exactly 3× the 512×312 floor), shown at 1536×936 CSS px with no stretching. The inspector (440 px) sits beside it. All four room buttons end at y=1178, so the four rooms fit with no scroll (document 2560×1440). Workshop selected: title and “Chưa chọn dự án” only, facts list and update time hidden. LoRA selected: “Yên tĩnh”, the three fact rows and “Cập nhật lúc …” return. A canvas click on the workshop slot selects it. Other viewports: 1440×900 and 390×844 stay fluid (no overflow); 1280×720 at DPR 2 uses scale 2. Evidence (local, Git-ignored): `runs/office-2d/t011/` (`2560x1440-dpr1-workshop.png`, `…-lora.png`, `report.json`). Not run: mobile review, full suite, any AGY call.
 
-## Studio handoff line (2026-11-19)
+## Studio handoff line (2026-11-19; Studio retired 2026-11-21, the handoff now lives on the Board)
+
+The receipts in this section are historical. FR-009 and SC-006 now describe the Board's handoff row and detail; T016 (positive live check) stays open and needs an independently approved, real Hốc List delegation.
 
 Rules: [contracts/watcher.md](contracts/watcher.md#lastdelegation-prs-52-and-53). Wording and rooms: [spec.md](spec.md) FR-008/FR-009.
 
@@ -71,7 +80,7 @@ Shipped on `main`: PR #51 (Studio, `da6b46b`), PR #52 (watcher `lastDelegation`,
 
 Daily server: PID 29360 at the time of the merge check. Watcher state is RAM only; a restart empties the summary until a new delegation appears.
 
-## Work board (default view; `/` and `?scene=board`)
+## Work board (the only view; `/`, `?scene=board` and the legacy aliases)
 
 Rules: [spec.md](spec.md) FR-010; data rules stay in [contracts/watcher.md](contracts/watcher.md#lastdelegation-prs-52-and-53). Status: merged in PR #55 (`a5eb97f`) as opt-in and smoke-tested on 4173 in its empty state; made the default by the board-default change (routes in the table above), with `?scene=2d` and `?scene=studio` unchanged. Poll-time focus: a fixture that flips a handoff status while that project's table button has focus keeps focus on the same project; if its row disappears, focus moves to that project's list button. Acceptance (SC-007, fixture): 2560×1440 at DPR 1 with a stubbed feed (two active projects, a completed handoff, then stale): three columns, no overflow, selection and cross-project isolation, no live claim after stale, reduced motion yields no animation. A positive live check on a real delegation is still T016's.
 
