@@ -10,7 +10,7 @@ test("the page has no composer, CLI launcher, task queue or DeepSeek run control
     "deepseek-cancel", "deepseek-files", "worker-form", "task-detail-card", "legacy-notes", "queued-count"]) {
     assert.doesNotMatch(html, new RegExp('id="' + gone + '"'), gone + " must stay removed");
   }
-  assert.doesNotMatch(read("src/office-2d.ts"), /task-queue|worker-pool|__izu\/(cli|ds|runner)|localStorage|enqueue|recoverInterruptedRuns/);
+  assert.doesNotMatch(read("src/office-board.ts"), /task-queue|worker-pool|__izu\/(cli|ds|runner)|localStorage|enqueue|recoverInterruptedRuns/);
 });
 
 test("every runner control exists in its HTML template", () => {

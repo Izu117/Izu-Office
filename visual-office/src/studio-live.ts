@@ -1,8 +1,8 @@
 import type { Connection, Desk, DeskState, Handoff, OfficeSnapshot } from "./office-snapshot.ts";
-import { rooms, type RoomConfig } from "./office-rooms.ts";
-import { activityTime, claudeActivityText } from "./claude-activity.ts";
+import type { RoomConfig } from "./office-rooms.ts";
+import { claudeActivityText } from "./claude-activity.ts";
 
-/** Pure projection of the watcher snapshot for the print-studio view. No DOM, no selection: a room's badge depends only on its own desk. */
+/** Shared wording of the watcher snapshot for the work board (the filename is kept to avoid churn). No DOM, no selection: a room's state depends only on its own desk. */
 export type RoomState = DeskState | "unknown" | "unassigned";
 
 export const connectionText: Record<Connection, string> = {
@@ -17,20 +17,10 @@ const stateText: Record<Exclude<DeskState, "running">, string> = {
   partial: "Chưa đọc đủ dữ liệu",
 };
 
-/** Same rule as the daily viewer: an unassigned room never reads the watcher; only a connected snapshot can show activity. */
+/** An unassigned room never reads the watcher; only a connected snapshot can show activity. */
 export function roomState(room: RoomConfig, connection: Connection, snapshot: OfficeSnapshot | null): RoomState {
   if (!room.watchKey) return "unassigned";
   return connection === "connected" && snapshot ? snapshot.desks[room.watchKey].state : "unknown";
-}
-
-/** Rooms whose own, live, connected desk is running. Stale or unavailable data yields none. */
-export function runningRoomIds(connection: Connection, snapshot: OfficeSnapshot | null, list: readonly RoomConfig[] = rooms): string[] {
-  return list.filter((room) => roomState(room, connection, snapshot) === "running").map((room) => room.id);
-}
-
-/** The painted working pose exists for Hốc List only, and only while that desk is proven running on live data. */
-export function showsWorkingPose(connection: Connection, snapshot: OfficeSnapshot | null): boolean {
-  return runningRoomIds(connection, snapshot).includes("hoc");
 }
 
 const count = (value: number, atLeast: boolean | undefined) => (atLeast ? "Ít nhất " : "") + value;
@@ -54,12 +44,12 @@ const formatTime = new Intl.DateTimeFormat("vi-VN", { timeZone: "Asia/Bangkok", 
 
 export type DeskFacts = { claude: string; workers: string; delegations: string; sync: string };
 
-/** "Đồng bộ lúc HH:mm:ss (GMT+7)" for a snapshot, or the empty wording; shared by the strip and the work board. */
+/** "Đồng bộ lúc HH:mm:ss (GMT+7)" for a snapshot, or the empty wording. */
 export function syncText(snapshot: OfficeSnapshot | null): string {
   return snapshot ? `Đồng bộ lúc ${formatTime.format(snapshot.at)} (GMT+7)` : "Chưa nhận dữ liệu.";
 }
 
-/** The inspector facts of the daily viewer, worded the same way; null for a room without a project. */
+/** The selected project's facts; null for a room without a project. */
 export function deskFacts(room: RoomConfig, snapshot: OfficeSnapshot | null, now: number): DeskFacts | null {
   if (!room.watchKey) return null;
   const desk = snapshot?.desks[room.watchKey];
@@ -71,19 +61,7 @@ export function deskFacts(room: RoomConfig, snapshot: OfficeSnapshot | null, now
   };
 }
 
-/**
- * "Giao việc gần nhất" for one watched room: Claude's newest delegation from the same snapshot, launch time in the viewer's
- * usual GMT+7 format. "Đang chạy" needs a connected snapshot with live:true; stale data never claims live. Null for the
- * workshop, with no snapshot, or when the project has no summary. It depends only on the room's own desk.
- */
-export function handoffLine(room: RoomConfig, connection: Connection, snapshot: OfficeSnapshot | null, now: number): string | null {
-  if (!room.watchKey || !snapshot) return null;
-  const last = snapshot.desks[room.watchKey]?.lastDelegation;
-  if (!last) return null;
-  return `Giao việc gần nhất · Claude → ${last.cli} · ${activityTime(last.launchedAt, now)} · ${handoffStatus(last, connection)}`;
-}
-
-/** The one wording of a handoff's status, shared by the Studio strip and the work board. */
+/** The one wording of a handoff's status. "Đang chạy" needs a connected snapshot with live:true; stale data never claims live. */
 export function handoffStatus(last: Handoff, connection: Connection): string {
   const background = last.mode === "background";
   return last.live ? (connection === "connected" ? "Đang chạy" : "Chưa rõ trạng thái hiện tại")

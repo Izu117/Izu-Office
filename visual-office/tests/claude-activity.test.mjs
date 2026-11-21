@@ -52,12 +52,13 @@ test("missing, null or unparsable timestamps render safely", () => {
   assert.deepEqual(loraDesk({ claude: { active: false } }), { state: "quiet", recent: false, workers: 0, delegations: 0 }, "desk shape is unchanged without a timestamp");
 });
 
-test("the inspector uses the new labels and keeps the workshop empty state", () => {
-  const page = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
-  assert.match(page, /<dt>Hoạt động Claude gần nhất<\/dt>/);
-  assert.doesNotMatch(page, /Claude gần đây/);
-  assert.match(page, /`Đồng bộ lúc \$\{formatTime\.format\(snapshot\.at\)\} \(GMT\+7\)`/);
-  assert.match(page, /claudeSignal\.textContent = claudeActivityText\(desk, Date\.now\(\)\)/);
-  assert.match(page, /!room\.watchKey \? "Chưa chọn dự án"/);
-  assert.match(page, /facts\.hidden = lastUpdate\.hidden = !room\.watchKey/);
+test("the board detail uses the new labels and keeps the workshop empty state", () => {
+  const model = readFileSync(new URL("../src/board-model.ts", import.meta.url), "utf8");
+  const shared = readFileSync(new URL("../src/studio-live.ts", import.meta.url), "utf8");
+  assert.match(model, /\["Hoạt động Claude gần nhất", facts\.claude\]/);
+  assert.doesNotMatch(model + shared, /Claude gần đây/);
+  assert.match(shared, /`Đồng bộ lúc \$\{formatTime\.format\(snapshot\.at\)\} \(GMT\+7\)`/);
+  assert.match(shared, /claude: claudeActivityText\(desk, now\)/);
+  assert.match(shared, /"Chưa chọn dự án"/);
+  assert.match(shared, /if \(!room\.watchKey\) return null/, "the workshop has no facts");
 });

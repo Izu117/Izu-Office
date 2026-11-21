@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { officeSnapshot } from "../src/office-snapshot.ts";
 import { rooms, watchKeys } from "../src/office-rooms.ts";
-import { deskFacts, handoffLine, roomState, runningRoomIds, showsWorkingPose, stateLine } from "../src/studio-live.ts";
+import { boardView } from "../src/board-model.ts";
+import { deskFacts, roomState, stateLine } from "../src/studio-live.ts";
 import { POLL_MS, STALE_AFTER_MS, createWatchFeed } from "../src/watch-feed.ts";
-import { badgeAnchors, entrances, zoneBox } from "../src/studio-layout.ts";
+
+// studio-live.ts keeps the wording the work board shares (state lines, facts, handoff status); the Studio view itself is retired.
+const runningRoomIds = (connection, snapshot) => boardView(connection, snapshot, 0).active.map((item) => item.id);
 
 const room = (id) => rooms.find((item) => item.id === id);
 const payload = (patch = {}) => {
@@ -16,27 +19,19 @@ const payload = (patch = {}) => {
 const snap = (patch) => officeSnapshot(payload(patch), 0);
 const running = { agents: [{ state: "running" }] };
 
-test("each watched room shows its own running badge, two rooms at once, and selection is not an input", () => {
+test("each watched room reports its own running state, two rooms at once, and the workshop never does", () => {
   const both = snap({ lora: running, auto: { delegations: [{ state: "running" }] } });
   assert.deepEqual(runningRoomIds("connected", both), ["lora", "auto"]);
-  assert.equal(runningRoomIds.length <= 3, true, "signature: connection, snapshot, optional list; no selected room");
   assert.deepEqual(runningRoomIds("connected", snap({})), []);
+  assert.deepEqual(runningRoomIds("connected", snap({ hoc: { claude: { active: true } } })), [], "recent is not running");
   assert.equal(roomState(room("unassigned"), "connected", both), "unassigned");
-  assert.deepEqual(Object.keys(badgeAnchors).sort(), ["auto", "hoc", "lora"], "workshop has no badge anchor");
 });
 
-test("the painted working pose is Hốc List only and only while that desk is proven running", () => {
-  assert.equal(showsWorkingPose("connected", snap({ lora: running, auto: running })), false);
-  assert.equal(showsWorkingPose("connected", snap({ hoc: running })), true);
-  assert.equal(showsWorkingPose("connected", snap({ hoc: { claude: { active: true } } })), false, "recent is not running");
-});
-
-test("stale or unavailable data clears every badge and the pose", () => {
+test("stale or unavailable data clears every running claim", () => {
   const live = snap({ lora: running, hoc: running, auto: running });
   assert.equal(runningRoomIds("connected", live).length, 3);
   for (const connection of ["stale", "unavailable", "connecting"]) {
     assert.deepEqual(runningRoomIds(connection, live), []);
-    assert.equal(showsWorkingPose(connection, live), false);
   }
   assert.equal(stateLine(room("hoc"), "stale", live), "Dữ liệu đã cũ");
   assert.equal(stateLine(room("hoc"), "unavailable", null), "Không đọc được dữ liệu");
@@ -62,7 +57,7 @@ test("a delegation-only run is never called a worker, and partial counts keep th
   assert.equal(stateLine(room("hoc"), "connected", both), "1 agent con · 1 giao việc đang chạy");
 });
 
-test("the strip facts reuse the daily wording, and the workshop shows only its placeholder", () => {
+test("the shared facts keep the daily wording, and the workshop shows only its placeholder", () => {
   const live = snap({ lora: { claude: { active: true, lastActivity: "2026-11-18T06:29:00Z" } } });
   const facts = deskFacts(room("lora"), live, Date.parse("2026-11-18T06:30:00Z"));
   assert.equal(facts.claude, "13:29");
@@ -120,34 +115,23 @@ test("a first failed read is unavailable; a stale-aged snapshot is marked stale 
   assert.equal(h.feed.connection, "connected");
 });
 
-test("the live route ships no fixtures, no absolute /@fs paths and one poller", () => {
-  const source = readFileSync(new URL("../src/office-studio.ts", import.meta.url), "utf8");
-  for (const bad of ["__proto", "/@fs/", "simulat", "fixture", "setInterval", "fetch("]) assert.equal(source.includes(bad), false, bad);
-  assert.equal(source.match(/createWatchFeed\(/g).length, 1);
-  assert.match(source, /import sceneUrl from "\.\/studio\/scene\.webp"/);
-  assert.match(source, /import poseUrl from "\.\/studio\/desk-working\.png"/);
-  const entry = readFileSync(new URL("../src/entry.ts", import.meta.url), "utf8");
-  assert.match(entry, /query\.get\("scene"\) === "studio"[\s\S]*import\("\.\/office-studio"\)[\s\S]*import\("\.\/office-2d"\)[\s\S]*import\("\.\/office-board"\)/);
-  assert.match(entry, /phase4a-runner/, "runner entries are still routed first");
+test("the watch feed has one poller endpoint, and the retired Studio files and art are gone", () => {
   const feed = readFileSync(new URL("../src/watch-feed.ts", import.meta.url), "utf8");
   assert.equal(feed.match(/fetchImpl\("\/__izu\/watch"/g).length, 1);
-});
-
-test("the approved assets ship as a WebP background plus a small PNG overlay", () => {
-  const dir = new URL("../src/studio/", import.meta.url);
-  const webp = new URL("scene.webp", dir), png = new URL("desk-working.png", dir);
-  assert.ok(existsSync(webp) && existsSync(png));
-  const head = readFileSync(webp).subarray(0, 12).toString("latin1");
-  assert.match(head, /^RIFF....WEBP$/s);
-  assert.ok(statSync(webp).size < 900_000, "background stays under 0.9 MB");
-  assert.ok(statSync(png).size < 100_000, "overlay stays under 0.1 MB");
-  for (const id of ["lora", "hoc", "auto", "unassigned"]) assert.ok(entrances[id] && zoneBox(id).w > 0, id);
+  for (const gone of ["src/office-studio.ts", "src/office-studio.css", "src/studio-layout.ts", "src/studio/scene.webp", "src/studio/desk-working.png", "src/office-2d.ts", "src/desk-cursor.ts"]) {
+    assert.equal(existsSync(new URL("../" + gone, import.meta.url)), false, gone + " stays removed");
+  }
+  assert.equal(existsSync(new URL("../src/office-2d.css", import.meta.url)), true, "the runner page still uses office-2d.css");
 });
 
 // --- "Giao việc gần nhất": the merged lastDelegation contract (main d45bf73), fixture payloads shaped like the watcher's output ---
 const NOW = Date.parse("2026-11-18T08:30:00Z");
 const last = (patch) => ({ caller: "claude", cli: "OpenCode CLI", mode: "background", launchedAt: "2026-11-18T08:28:30Z", returnedAt: "2026-11-18T08:28:33Z", notifiedAt: null, live: true, outcome: "pending", reportDelivery: "unverified", ...patch });
-const line = (id, connection, snapshot) => handoffLine(room(id), connection, snapshot, NOW);
+// The board's handoff row, joined in the old line format so the status wording cases below stay comparable.
+const line = (id, connection, snapshot) => {
+  const row = boardView(connection, snapshot, NOW).handoffs.find((item) => item.id === id);
+  return row ? `Giao việc gần nhất · ${row.route} · ${row.launched} · ${row.status}` : null;
+};
 
 test("Hốc List background task: ack is not completion, lost evidence is unknown, and the late notice updates Hốc List only", async () => {
   const ack = { hoc: { claude: { active: true }, delegations: [{ state: "running" }], lastDelegation: last({}) } };
@@ -198,5 +182,4 @@ test("the handoff line: each outcome is distinct, stale never claims live, badge
   const withSummary = snap({ hoc: { delegations: [{ state: "ended" }], lastDelegation: last({}) } });
   assert.deepEqual(runningRoomIds("connected", withSummary), []);
   assert.equal(stateLine(room("hoc"), "connected", withSummary), stateLine(room("hoc"), "connected", snap({ hoc: { delegations: [{ state: "ended" }] } })));
-  assert.equal(showsWorkingPose("connected", withSummary), false);
 });

@@ -1,8 +1,10 @@
 import "./office-board.css";
 import { createWatchFeed } from "./watch-feed.ts";
 import { boardRooms, boardView, projectDetail, type BoardView } from "./board-model.ts";
+import { mountLegacyNotice } from "./legacy-notice.ts";
+import { routeFor } from "./route.ts";
 
-// Default read-only work board (/ and /?scene=board): the same watcher snapshot as the 2D view and Studio, laid out as
+// The only office view (/, /?scene=board and the retired 2d/v1/v2/studio aliases): read-only, laid out as
 // projects | active projects and latest handoffs | selected project. No dispatch, no chat, no writes.
 document.title = "Izu Office · Bảng giao việc";
 document.body.className = "office-board";
@@ -11,8 +13,6 @@ document.body.innerHTML = `
     <span class="board-brand"><span class="board-mark" aria-hidden="true"></span>Izu Office</span>
     <aside>
       <span class="board-connection" data-state="connecting" role="status"><i aria-hidden="true"></i><span>Đang kết nối</span></span>
-      <a href="./?scene=2d">Văn phòng 2D</a>
-      <a href="./?scene=studio">Mở Studio</a>
     </aside>
   </header>
   <main data-connection="connecting">
@@ -89,6 +89,8 @@ function select(id: string): void {
   paintSelection();
   paintDetail();
 }
+// Built once, outside render(): a poll never recreates it after it is dismissed.
+mountLegacyNotice(main, routeFor(location.search).legacy, () => navButtons.get(selected));
 document.addEventListener("click", (event) => {
   const target = (event.target as Element).closest<HTMLElement>("button[data-room]");
   if (target?.dataset.room) select(target.dataset.room);

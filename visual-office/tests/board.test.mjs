@@ -4,7 +4,7 @@ import test from "node:test";
 import { officeSnapshot } from "../src/office-snapshot.ts";
 import { rooms, watchKeys } from "../src/office-rooms.ts";
 import { boardRooms, boardView, projectDetail } from "../src/board-model.ts";
-import { handoffLine, stateLine } from "../src/studio-live.ts";
+import { handoffStatus, stateLine } from "../src/studio-live.ts";
 import { createWatchFeed } from "../src/watch-feed.ts";
 
 const room = (id) => rooms.find((item) => item.id === id);
@@ -31,7 +31,7 @@ test("two active projects: each shows its own counts through the existing state 
   const view = boardView("connected", live, NOW);
   assert.deepEqual(view.active.map((item) => item.id), ["hoc", "auto"]);
   assert.equal(view.activeSummary, "2 dự án đang chạy");
-  assert.equal(view.active[0].label, stateLine(room("hoc"), "connected", live), "same wording as the Studio strip and 2D view");
+  assert.equal(view.active[0].label, stateLine(room("hoc"), "connected", live), "same wording as the shared state line");
   assert.equal(view.active[0].label, "2 agent con · 1 giao việc đang chạy");
   assert.equal(view.active[1].label, "1 giao việc đang chạy");
   assert.doesNotMatch(view.active[1].label, /agent/i, "a delegation-only run is never called a worker");
@@ -39,7 +39,7 @@ test("two active projects: each shows its own counts through the existing state 
   assert.equal(view.activeEmpty, null);
 });
 
-test("at most one latest handoff per project, with the Studio's status wording", () => {
+test("at most one latest handoff per project, with the shared status wording", () => {
   const live = snap({
     lora: { lastDelegation: handoff({ cli: "Antigravity CLI", launchedAt: "2026-11-19T06:10:00Z" }) },
     hoc: { lastDelegation: handoff({ live: true, outcome: "pending" }) },
@@ -57,8 +57,7 @@ test("at most one latest handoff per project, with the Studio's status wording",
   assert.equal(byId.auto.tone, "failed");
   assert.match(byId.hoc.launched, /^\d{2}:\d{2}$/, "launch time in the viewer's GMT+7 format");
   for (const item of view.handoffs) {
-    const line = handoffLine(room(item.id), "connected", live, NOW);
-    assert.ok(line.endsWith(`· ${item.status}`) && line.includes(item.route) && line.includes(item.launched), "board and Studio strip agree");
+    assert.equal(item.status, handoffStatus(live.desks[item.id].lastDelegation, "connected"), "the row uses the shared status wording");
   }
   const dropped = boardView("connected", snap({ hoc: { lastDelegation: { caller: "claude", cli: "x", mode: "background", launchedAt: "never", outcome: "completed" } } }), NOW);
   assert.deepEqual(dropped.handoffs, [], "a malformed summary is dropped, never invents a row");
@@ -180,18 +179,23 @@ test("fixture sequence through the real feed: two active, a completed handoff, t
   assert.equal(stale.handoffs[0].status, "Đã báo hoàn tất", "a settled outcome stays as last observed");
 });
 
-test("the board is the default route, read-only, one poller, and the pulse respects reduced motion", () => {
+test("the board is the only view, read-only, one poller, and the pulse respects reduced motion", () => {
   const entry = readFileSync(new URL("../src/entry.ts", import.meta.url), "utf8");
-  assert.match(entry, /query\.get\("scene"\) === "studio"[\s\S]*import\("\.\/office-studio"\)[\s\S]*import\("\.\/office-2d"\)[\s\S]*import\("\.\/office-board"\)/);
-  assert.doesNotMatch(entry, /scene"\) === "board"/, "board is the fallback, so ?scene=board is an alias with no special case");
-  assert.match(entry, /phase4a-runner/, "runner entries are still routed first");
+  assert.match(entry, /routeFor\(location\.search\)\.page === "runner"[\s\S]*import\("\.\/runner-page"\)[\s\S]*import\("\.\/office-board"\)/);
+  assert.doesNotMatch(entry, /office-2d|office-studio/, "no retired view is routed");
 
   const source = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");
   for (const bad of ["__proto", "/@fs/", "simulat", "fixture", "setInterval", "fetch(", "method:", "POST", "innerHTML +=", "localStorage"]) assert.equal(source.includes(bad), false, bad);
   assert.equal(source.match(/createWatchFeed\(/g).length, 1);
   assert.equal(source.match(/\.innerHTML\s*=/g).length, 1, "only the static shell uses innerHTML; payload text goes through textContent");
 
-  assert.match(source, /\?scene=2d/, "the board links to the 2D view");
+  const header = source.match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0];
+  assert.ok(header, "the board has a header");
+  assert.doesNotMatch(header, /<a\b[^>]*href=["'][^"']*[?&]scene=(?:2d|v1|v2|studio)\b/, "the header links to no retired view");
+  assert.doesNotMatch(header, /Văn phòng 2D|Mở Studio/);
+  assert.match(source, /mountLegacyNotice\(main, routeFor\(location\.search\)\.legacy/, "the notice is mounted once at load");
+  const paint = source.slice(source.indexOf("function paintView"), source.indexOf("function paintDetail"));
+  assert.doesNotMatch(paint, /legacy|Notice\(/i, "a poll never touches the legacy notice");
   assert.match(source, /focused[\s\S]*\.focus\(\{ preventScroll: true \}\)/, "a rebuilt table gives focus back to the same project");
 
   const css = readFileSync(new URL("../src/office-board.css", import.meta.url), "utf8");

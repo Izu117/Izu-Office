@@ -59,11 +59,13 @@ test("payload guard rejects anything that is not the watch shape", () => {
   }
 });
 
-test("the 2D viewer polls the watch endpoint with GET only", () => {
-  const viewer = readFileSync(new URL("../src/office-2d.ts", import.meta.url), "utf8");
-  assert.match(viewer, /fetch\("\/__izu\/watch"/);
-  assert.doesNotMatch(viewer, /method:\s*"(POST|PUT|DELETE)"/);
-  assert.match(viewer, /officeSnapshot/);
+test("the board polls the watch endpoint through the shared feed with GET only", () => {
+  const feed = readFileSync(new URL("../src/watch-feed.ts", import.meta.url), "utf8");
+  assert.match(feed, /fetchImpl\("\/__izu\/watch"/);
+  assert.doesNotMatch(feed, /method:\s*"(POST|PUT|DELETE)"/);
+  assert.match(feed, /officeSnapshot/);
+  const board = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(board, /method:\s*"(POST|PUT|DELETE)"/);
 });
 
 test("the Izu Office root (hub room) makes Claude work but never wakes a project Sol or Gemini", () => {
