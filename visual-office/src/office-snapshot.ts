@@ -30,7 +30,7 @@ export type Desk = {
  * Times are epoch ms. `dispatch` is Neon's latest Claude/Codex launch seen in its own transcript. `partial`: the
  * Antigravity home exists but could not be fully read, so a quiet Neon is unverified.
  */
-export type NeonRole = { active: boolean; lastActivityAt?: number; focus?: string; dispatch?: { target: "claude" | "codex"; label: string; live: boolean }; partial?: true };
+export type NeonRole = { active: boolean; lastActivityAt?: number; focus?: string; dispatch?: { target: "claude" | "codex"; label: string; live: boolean; launchedAt?: number }; partial?: true };
 export type WorkerRole = { active: boolean; workers: number; lastActivityAt?: number };
 export type Roles = { neon: NeonRole; claude: WorkerRole; codex: WorkerRole };
 const MAX_ROLE_TEXT = 80;
@@ -62,8 +62,9 @@ function neonRole(value: unknown): NeonRole | null {
   if (v.dispatch !== undefined) {
     const d = v.dispatch as Record<string, unknown> | null;
     const label = roleText(d?.label);
-    if (!d || typeof d !== "object" || (d.target !== "claude" && d.target !== "codex") || typeof label !== "string" || typeof d.live !== "boolean") return null;
-    dispatch = { target: d.target, label, live: d.live };
+    const launchedAt = roleTime(d?.launchedAt);
+    if (!d || typeof d !== "object" || (d.target !== "claude" && d.target !== "codex") || typeof label !== "string" || typeof d.live !== "boolean" || launchedAt === undefined) return null;
+    dispatch = { target: d.target, label, live: d.live, ...(launchedAt !== null ? { launchedAt } : {}) };
   }
   return { active: v.active, ...(last !== null ? { lastActivityAt: last } : {}), ...(focus ? { focus } : {}), ...(dispatch ? { dispatch } : {}),
     ...(v.partial === true ? { partial: true as const } : {}) };

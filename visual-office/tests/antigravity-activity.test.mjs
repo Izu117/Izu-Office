@@ -57,7 +57,7 @@ test("a claude -p dispatch: fixed labels only, never the TASK line, toolSummary 
   ], NOW - 4000);
   const out = read(root);
   assert.deepEqual(Object.keys(out.projects), ["hoc"], "USER_INPUT paths (OCR) are never read");
-  assert.deepEqual(out, { projects: { hoc: { active: true, lastActivity: at(NOW - 5000), focus: "Đang điều phối", dispatch: { target: "claude", label: "Giao việc Claude", live: true } } } });
+  assert.deepEqual(out, { projects: { hoc: { active: true, lastActivity: at(NOW - 5000), focus: "Đang điều phối", dispatch: { target: "claude", label: "Giao việc Claude", live: true, launchedAt: at(NOW - 5000) } } } });
   const text = JSON.stringify(out);
   for (const sentinel of [PROMPT_SENTINEL, THINKING_SENTINEL, "chi tiết", "Sửa UI", "Giao Opus", "Review"]) assert.equal(text.includes(sentinel), false, sentinel + " never leaves the module");
   assertFixedStrings(out);
@@ -72,7 +72,7 @@ test("secrets in update_focus, toolSummary and TASK lines never leave: the focus
   ], NOW - 2000);
   const out = read(root);
   assert.equal(out.projects.ocr.focus, "Đang điều phối");
-  assert.deepEqual(out.projects.izu.dispatch, { target: "codex", label: "Giao việc Codex", live: true });
+  assert.deepEqual(out.projects.izu.dispatch, { target: "codex", label: "Giao việc Codex", live: true, launchedAt: at(NOW - 2000) });
   const text = JSON.stringify(out);
   for (const leak of ["alice", "example.com", "sk-abcdef", "hunter2", "notes.txt", "Gửi"]) assert.equal(text.includes(leak), false, leak);
   assertFixedStrings(out);
@@ -96,7 +96,7 @@ test("an old codex exec is not live; the dispatch label is fixed", () => {
   ], NOW - 600000);
   const out = read(root).projects;
   assert.equal(out.izu.active, false);
-  assert.deepEqual(out.izu.dispatch, { target: "codex", label: "Giao việc Codex", live: false });
+  assert.deepEqual(out.izu.dispatch, { target: "codex", label: "Giao việc Codex", live: false, launchedAt: at(NOW - 900000) });
   assert.equal(JSON.stringify(out).includes("Audit"), false);
 });
 
@@ -151,7 +151,7 @@ test("cross-project: a dispatch belongs only to its single effective directory; 
   ], NOW - 1000);
   const out = read(root).projects;
   assert.deepEqual(Object.keys(out).sort(), ["davinci", "hoc", "izu", "ocr"]);
-  assert.deepEqual(out.ocr.dispatch, { target: "codex", label: "Giao việc Codex", live: true }, "codex ran after cd into OCR");
+  assert.deepEqual(out.ocr.dispatch, { target: "codex", label: "Giao việc Codex", live: true, launchedAt: at(NOW - 2000) }, "codex ran after cd into OCR");
   assert.equal(out.ocr.focus, "Đang điều phối");
   for (const key of ["hoc", "izu", "davinci"]) assert.equal(out[key].dispatch, undefined, key + " never gets OCR's dispatch");
   assert.equal(out.hoc.focus, "Đang kiểm chứng", "git -C named Hốc List: verify, not coordinate");

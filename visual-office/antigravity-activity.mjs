@@ -361,9 +361,11 @@ function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS 
         active: last > 0 && now - last <= activeMs,
         ...(last > 0 ? { lastActivity: new Date(last).toISOString() } : {}),
         ...(focus ? { focus } : {}),
-        // Live only by the dispatch's own time, and never once a later record shows it finished.
+        // Live only by the dispatch's own time, and never once a later record shows it finished. `launchedAt` (the
+        // record's created_at) tells two consecutive dispatches to the same target apart.
         ...(dispatch ? { dispatch: { target: dispatch.target, label: DISPATCH_LABELS[dispatch.target],
-          live: !dispatch.done && dispatch.at > 0 && now - dispatch.at <= activeMs } } : {}),
+          live: !dispatch.done && dispatch.at > 0 && now - dispatch.at <= activeMs,
+          ...(dispatch.at > 0 ? { launchedAt: new Date(dispatch.at).toISOString() } : {}) } } : {}),
       };
     }
   }
@@ -375,7 +377,7 @@ function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS 
 const newState = (root, ttlMs, io) => ({ root, ttlMs, io: { ...HOST_IO, ...io }, discovery: null, discoveredAt: 0, parsed: new Map(), parses: 0 });
 
 /**
- * One uncached read: { projects: { key: { active, lastActivity?, focus?, dispatch? } }, partial? }. A key no recent
+ * One uncached read: { projects: { key: { active, lastActivity?, focus?, dispatch?: { target, label, live, launchedAt? } } }, partial? }. A key no recent
  * conversation touched is absent. A missing folder gives no projects; one that exists but cannot be read (EACCES...)
  * also sets `partial: true`. This never throws. There is no default root here: an omitted or null root reads nothing, so
  * a unit test can never reach the host home. `io` replaces the file-system calls (readdir, stat, readTail) for tests.

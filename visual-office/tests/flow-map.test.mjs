@@ -262,7 +262,8 @@ test("sources: no markup sinks in the map, motion respects reduced motion, and t
   const css = readFileSync(new URL("../src/flow-map.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const animated = css.match(/@media \(prefers-reduced-motion: no-preference\)\s*\{[\s\S]*?animation\s*:[^;]*;\s*\}\s*\}/);
   assert.ok(animated, "the dash flow is declared only where motion is allowed");
-  assert.equal([...css.matchAll(/animation\s*:/g)].length, 1, "one animation declaration, inside the guard");
+  const guard = css.match(/@media \(prefers-reduced-motion: no-preference\)\s*\{((?:[^{}]*\{[^}]*\})*)\s*\}/)[1];
+  assert.equal([...css.matchAll(/animation\s*:/g)].length, [...guard.matchAll(/animation\s*:/g)].length, "every animation declaration (dash flow, node halo) is inside the guard");
   assert.match(css, /prefers-reduced-motion: reduce\)\s*\{\s*\.flow-pulse\s*\{\s*display:none/);
   assert.doesNotMatch(css, /(?<!text-)transform|transition/, "nothing is moved or tweened");
   for (const rule of css.match(/[^}]*:hover[^{]*\{[^}]*\}/g)) assert.doesNotMatch(rule, /width|height|padding|margin|stroke-width|font-weight|border-width/, "hover never resizes: " + rule.trim());

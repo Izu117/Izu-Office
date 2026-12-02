@@ -6,6 +6,8 @@ import type { Connection, OfficeSnapshot } from "./office-snapshot.ts";
  * The signal flow map (/?view=map): one SVG built once, then updated by attribute only, so a 3-second poll never restarts
  * a running pulse. Motion is CSS (dash flow) plus SMIL <animateMotion> along the exact trace (never created under
  * prefers-reduced-motion: reduce); no per-frame script.
+ * Glow is optical only: a wide translucent halo stroke under each trace, never an SVG blur filter. A running link carries a
+ * three-bead tapered comet, and only while the data is connected (or the preview is on).
  * Every dynamic string goes through textContent; this module never assigns markup. A narrow screen gets the same data as
  * a stacked HTML list (flow-map.css switches between the two).
  */
@@ -24,6 +26,12 @@ const ENTRY: Record<AgentId, number> = { neon: -18, claude: 0, codex: 18 };
 const MAX_PILL = 24;
 const PILL_CHAR = 8.2;
 const PILL_PAD = 28;
+/** Comet beads, lead first: radius, opacity and how far (s) each trails the lead along the trace. */
+export const COMET: readonly { r: number; opacity: number; lag: string }[] = [
+  { r: 3.4, opacity: 1, lag: "0s" },
+  { r: 2.5, opacity: 0.58, lag: "0.06s" },
+  { r: 1.7, opacity: 0.26, lag: "0.12s" },
+];
 
 /** An orthogonal polyline with rounded corners (quadratic joins), as SVG path data. */
 export function orthoPath(points: [number, number][], radius = 12): string {
@@ -51,9 +59,15 @@ export function linkGeometry(from: AgentId, to: string, projectIndex: number): {
 
 const cap = (text: string, max: number) => (text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text);
 
-export type FlowMapHandle = { root: HTMLElement; render(connection: Connection, snapshot: OfficeSnapshot | null, now: number, selected: string): void };
+export type FlowMapHandle = {
+  root: HTMLElement;
+  readonly demo: boolean;
+  render(connection: Connection, snapshot: OfficeSnapshot | null, now: number, selected: string): void;
+  /** Removes every comet now and creates none until the next render (the map is hidden or its data is not current). */
+  stopMotion(): void;
+};
 
-export function createFlowMap(onSelectProject: (id: string) => void, doc: Document = document): FlowMapHandle {
+export function createFlowMap(onSelectProject: (id: string) => void, doc: Document = document, onDemoChange?: (demo: boolean) => void): FlowMapHandle {
   const svg = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, ...children: Node[]): SVGElementTagNameMap[K] => {
     const node = doc.createElementNS(SVG, tag) as SVGElementTagNameMap[K];
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
@@ -72,14 +86,17 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
 
   let demo = false;
   let focusAgent: AgentId | null = null;
+  let hoverId: string | null = null;
   let last: { connection: Connection; snapshot: OfficeSnapshot | null; now: number; selected: string } | null = null;
   // Reduced motion: no <animateMotion> pulse is created at all, and a live preference change repaints at once.
   const win = doc.defaultView ?? (typeof window !== "undefined" ? window : undefined);
   const motionQuery = win?.matchMedia?.("(prefers-reduced-motion: reduce)");
   let reducedMotion = Boolean(motionQuery?.matches);
+  // Parked: the page hid the map (or its data went stale while hidden), so no comet runs until the next render.
+  let parked = false;
   motionQuery?.addEventListener?.("change", (event) => {
     reducedMotion = Boolean((event as MediaQueryListEvent).matches);
-    if (last) paint(flowMapModel(last.connection, last.snapshot, last.now, { demo }), last.selected);
+    if (last && !parked) paint(flowMapModel(last.connection, last.snapshot, last.now, { demo }), last.selected);
   });
 
   // Toolbar: live summary and the preview toggle (off by default).
@@ -100,13 +117,15 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   const nodeLayer = svg("g", { class: "flow-nodes" });
   canvas.append(linkLayer, nodeLayer, labelLayer);
 
-  type LinkView = { id: string; from: AgentId; to: string; group: SVGGElement; path: SVGPathElement; pulse: SVGCircleElement | null; label: SVGGElement; labelText: SVGTextElement; labelBox: SVGRectElement; anchor: [number, number] };
+  type LinkView = { id: string; from: AgentId; to: string; group: SVGGElement; path: SVGPathElement; pulse: SVGGElement | null; label: SVGGElement; labelText: SVGTextElement; labelBox: SVGRectElement; anchor: [number, number] };
   const links = new Map<string, LinkView>();
   for (const { id, from, to } of linkIds()) {
     const index = projects.findIndex((room) => room.id === to);
     const { d, label: anchor } = linkGeometry(from, to, index);
     const path = svg("path", { id: "flow-path-" + id, d, class: "flow-trace" });
-    const group = svg("g", { class: "flow-link", "data-from": from, "data-to": to, "data-state": "quiet" }, svg("path", { d, class: "flow-bed" }), path);
+    // Bed, then the halo (a wide translucent copy of the trace, shown only when running or lit), then the trace itself.
+    const group = svg("g", { class: "flow-link", "data-from": from, "data-to": to, "data-state": "quiet" },
+      svg("path", { d, class: "flow-bed" }), svg("path", { d, class: "flow-halo" }), path);
     linkLayer.append(group);
     const labelBox = svg("rect", { x: anchor[0], y: anchor[1] - 11, width: 0, height: 22, rx: 11 });
     const labelText = svg("text", { x: anchor[0] + PILL_PAD / 2, y: anchor[1] + 4 });
@@ -118,8 +137,10 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   type NodeView = { group: SVGGElement; status: SVGTextElement; title?: SVGTitleElement; extra?: { badge: SVGGElement; text: SVGTextElement } };
   const nodes = new Map<string, NodeView>();
   const connected = (id: string) => [...links.values()].filter((link) => link.from === id || link.to === id);
+  // The halo ring always exists (only its opacity changes), so a running node never changes its bounding box.
   const nodeGroup = (kind: "agent" | "project", id: string, box: Box, label: string) =>
     svg("g", { class: "flow-node", "data-kind": kind, "data-id": id, "data-tone": "unknown", tabindex: 0, role: "button", "aria-pressed": "false", "aria-label": label },
+      svg("rect", { class: "flow-node-halo", x: box.x - 4, y: box.y - 4, width: box.w + 8, height: box.h + 8, rx: 9, "aria-hidden": "true" }),
       svg("rect", { class: "flow-node-box", x: box.x, y: box.y, width: box.w, height: box.h, rx: 6 }));
   for (const agent of AGENTS) {
     const box = AGENT_BOX[agent.id];
@@ -149,7 +170,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
     nodes.set(room.id, { group, status, extra: { badge, text: badgeText } });
   });
 
-  // Hover and agent focus only flip attributes: no node moves or resizes.
+  // Hover, keyboard focus and agent focus only flip attributes: no node moves or resizes.
   const activate = (kind: string | null, id: string | null) => {
     if (!id) return;
     if (kind === "project") onSelectProject(id);
@@ -158,18 +179,24 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   for (const [id, view] of nodes) {
     const kind = view.group.getAttribute("data-kind");
     const touching = connected(id);
-    view.group.addEventListener("pointerenter", () => { for (const link of touching) link.group.setAttribute("data-hot", "true"); });
-    view.group.addEventListener("pointerleave", () => { for (const link of touching) link.group.removeAttribute("data-hot"); });
+    const enter = () => { for (const link of touching) link.group.setAttribute("data-hot", "true"); hoverId = id; paintFocus(); };
+    const leave = () => { for (const link of touching) link.group.removeAttribute("data-hot"); if (hoverId === id) hoverId = null; paintFocus(); };
+    view.group.addEventListener("pointerenter", enter);
+    view.group.addEventListener("pointerleave", leave);
+    view.group.addEventListener("focus", enter);
+    view.group.addEventListener("blur", leave);
     view.group.addEventListener("click", () => activate(kind, id));
     view.group.addEventListener("keydown", (event) => {
       const key = (event as KeyboardEvent).key;
       if (key === "Enter" || key === " ") { event.preventDefault(); activate(kind, id); }
     });
   }
+  // Spotlight: the hovered (or keyboard-focused) node wins over the clicked agent; unrelated traces dim.
   function paintFocus(): void {
-    if (focusAgent) canvas.setAttribute("data-focus", focusAgent); else canvas.removeAttribute("data-focus");
+    const focus = hoverId ?? focusAgent;
+    if (focus) setAttr(canvas, "data-focus", focus); else canvas.removeAttribute("data-focus");
     for (const link of links.values()) {
-      if (focusAgent && (link.from === focusAgent || link.to === focusAgent)) link.group.setAttribute("data-lit", "true");
+      if (focus && (link.from === focus || link.to === focus)) link.group.setAttribute("data-lit", "true");
       else link.group.removeAttribute("data-lit");
     }
     for (const agent of AGENTS) setAttr(nodes.get(agent.id)!.group, "aria-pressed", String(agent.id === focusAgent));
@@ -206,7 +233,8 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
     demo = !demo;
     demoButton.setAttribute("aria-pressed", String(demo));
     if (demo) banner.removeAttribute("hidden"); else banner.setAttribute("hidden", "");
-    if (last) paint(flowMapModel(last.connection, last.snapshot, last.now, { demo }), last.selected);
+    onDemoChange?.(demo);
+    if (last && !parked) paint(flowMapModel(last.connection, last.snapshot, last.now, { demo }), last.selected);
   });
 
   function paint(map: FlowMap, selected: string): void {
@@ -218,12 +246,15 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       const view = links.get(link.id);
       if (!view) continue;
       setAttr(view.group, "data-state", link.state);
-      // A pulse exists only while its link runs and motion is allowed; stale, quiet or reduced motion removes it at once.
-      const pulse = link.state === "running" && !reducedMotion;
+      // A comet exists only while its link runs on connected (or preview) data and motion is allowed; stale, quiet or
+      // reduced motion removes every bead at once.
+      const pulse = link.state === "running" && (motion === "connected" || motion === "demo") && !reducedMotion;
       if (pulse && !view.pulse) {
-        view.pulse = svg("circle", { class: "flow-pulse", r: 4.5 },
-          svg("animateMotion", { dur: view.to === "claude" || view.to === "codex" ? "1.6s" : "2.4s", repeatCount: "indefinite", calcMode: "linear" },
-            svg("mpath", { href: "#flow-path-" + view.id })));
+        const dur = view.to === "claude" || view.to === "codex" ? "1.6s" : "2.4s";
+        view.pulse = svg("g", { class: "flow-pulse" }, ...COMET.map((bead) =>
+          svg("circle", { class: "flow-bead", r: bead.r, opacity: bead.opacity },
+            svg("animateMotion", { dur, begin: bead.lag, repeatCount: "indefinite", calcMode: "linear" },
+              svg("mpath", { href: "#flow-path-" + view.id })))));
         view.group.append(view.pulse);
       } else if (!pulse && view.pulse) {
         view.pulse.remove();
@@ -272,9 +303,15 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
 
   return {
     root,
+    get demo() { return demo; },
     render(connection, snapshot, now, selected) {
       last = { connection, snapshot, now, selected };
+      parked = false;
       paint(flowMapModel(connection, snapshot, now, { demo }), selected);
+    },
+    stopMotion() {
+      parked = true;
+      for (const view of links.values()) if (view.pulse) { view.pulse.remove(); view.pulse = null; }
     },
   };
 }

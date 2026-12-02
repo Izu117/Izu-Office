@@ -5,11 +5,17 @@ import { boardRooms, boardView, projectDetail, type BoardView, type BrainDetail 
 import { createFlowMap } from "./flow-map.ts";
 import { mountLegacyNotice } from "./legacy-notice.ts";
 import { routeFor, searchForView, type OfficeView } from "./route.ts";
+import { activityTime } from "./claude-activity.ts";
+import { createEventFeed, eventId, focusIndex, visibleEvents } from "./event-feed.ts";
+import { gatePillEnabled, nextPendingGateProject, pendingGateProjects, sessionStartPrompt, workspacePath } from "./project-actions.ts";
+import { applyTheme, resolveTheme, savedTheme, saveTheme, searchForTheme, type Theme } from "./theme.ts";
 
 // The office page (/, /?scene=board and the retired 2d/v1/v2/studio aliases): read-only, laid out as
 // projects | active projects and latest handoffs | selected project, or (/?view=map) as the signal flow map beside the same
-// selected-project panel. No dispatch, no chat, no writes.
+// selected-project panel. No dispatch, no chat, no writes; the only stored value is the theme choice (theme.ts).
 const VIEW_TITLES: Record<OfficeView, string> = { board: "Bảng giao việc", map: "Sơ đồ luồng" };
+let theme: Theme = resolveTheme(location.search, savedTheme());
+applyTheme(theme);
 document.body.className = "office-board";
 document.body.innerHTML = `
   <header class="board-top">
@@ -20,12 +26,19 @@ document.body.innerHTML = `
     </nav>
     <aside>
       <span class="board-connection" data-state="connecting" role="status"><i aria-hidden="true"></i><span>Đang kết nối</span></span>
+      <div class="board-theme" role="group" aria-label="Giao diện">
+        <button type="button" data-theme-choice="light" aria-pressed="true">Sáng</button>
+        <button type="button" data-theme-choice="dark" aria-pressed="false">Tối</button>
+      </div>
     </aside>
   </header>
   <main data-connection="connecting">
     <div class="board-heading">
       <h1>Bảng giao việc</h1>
-      <p class="board-sync">Chưa nhận dữ liệu.</p>
+      <div class="board-heading-meta">
+        <button type="button" class="board-gates" aria-controls="board-detail-title" hidden></button>
+        <p class="board-sync">Chưa nhận dữ liệu.</p>
+      </div>
     </div>
     <p class="board-notice" role="status" hidden></p>
     <div class="board-layout" data-view="board">
@@ -52,9 +65,18 @@ document.body.innerHTML = `
       </div>
       <section class="board-detail" aria-labelledby="board-detail-title">
         <div class="board-section-heading"><h2 id="board-detail-title">Chi tiết dự án</h2></div>
+        <div class="board-actions">
+          <button type="button" class="board-copy" data-copy="prompt"><span>Copy lệnh mở phiên</span><span>Đã chép</span><span>Không chép được</span></button>
+          <button type="button" class="board-copy" data-copy="path"><span>Copy đường dẫn</span><span>Đã chép</span><span>Không chép được</span></button>
+        </div>
         <div class="board-detail-body" aria-live="polite"></div>
       </section>
     </div>
+    <section class="board-events" aria-labelledby="board-events-title">
+      <div class="board-section-heading"><h2 id="board-events-title">Sự kiện gần nhất</h2><p class="board-secondary">Chỉ trong phiên này</p></div>
+      <ol class="board-event-list"></ol>
+      <p class="board-empty">Chưa ghi nhận chuyển trạng thái mới trong phiên này.</p>
+    </section>
   </main>`;
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
@@ -72,6 +94,12 @@ const detailBox = $(".board-detail-body");
 const layout = $(".board-layout");
 const heading = $("h1");
 const viewButtons = new Map([...document.querySelectorAll<HTMLButtonElement>(".board-views button")].map((button) => [button.dataset.view as OfficeView, button]));
+const themeButtons = [...document.querySelectorAll<HTMLButtonElement>(".board-theme button")];
+const gatesPill = $<HTMLButtonElement>(".board-gates");
+const copyButtons = [...document.querySelectorAll<HTMLButtonElement>(".board-copy")];
+const eventsPanel = $(".board-events");
+const eventList = $(".board-event-list");
+const eventEmpty = $(".board-events .board-empty");
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: { class?: string; text?: string; data?: Record<string, string>; attrs?: Record<string, string> } = {}, ...children: Node[]): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -98,6 +126,7 @@ for (const room of projects) {
 }
 
 function select(id: string): void {
+  if (id !== selected) for (const button of copyButtons) resetCopy(button);
   selected = id;
   paintSelection();
   paintDetail();
@@ -110,22 +139,119 @@ document.addEventListener("click", (event) => {
   if (target?.dataset.room) select(target.dataset.room);
 });
 
+// Theme: only colours change, so switching never moves anything. A URL that pins ?theme= is rewritten to match.
+function paintTheme(): void {
+  applyTheme(theme);
+  for (const button of themeButtons) button.setAttribute("aria-pressed", String(button.dataset.themeChoice === theme));
+}
+for (const button of themeButtons) button.addEventListener("click", () => {
+  const next = button.dataset.themeChoice as Theme;
+  if (next === theme) return;
+  theme = next;
+  saveTheme(theme);
+  const search = searchForTheme(location.search, theme);
+  if (search !== location.search) history.replaceState(history.state, "", location.pathname + search + location.hash);
+  paintTheme();
+});
+paintTheme();
+
+// Pending gates (Shared Brain notes): the pill cycles the selection through every project that has one. Focus stays on
+// the pill so repeated presses keep cycling. Only connected data navigates: a stale snapshot leaves the pill inert.
+function paintGates(): void {
+  gatesPill.hidden = !feed.snapshot;
+  const count = pendingGateProjects(projects, feed.snapshot).length;
+  setText(gatesPill, count ? `${count} dự án có cổng chờ` : "Không có cổng chờ");
+  gatesPill.disabled = !gatePillEnabled(feed.connection, count);
+  gatesPill.dataset.pending = String(count > 0);
+}
+gatesPill.addEventListener("click", () => {
+  if (!gatePillEnabled(feed.connection, pendingGateProjects(projects, feed.snapshot).length)) return;
+  const next = nextPendingGateProject(projects, feed.snapshot, selected);
+  if (next) select(next);
+});
+
+// Copy helpers for the selected project. Every label is stacked in one grid cell, so the button keeps its width.
+const copyTimers = new Map<HTMLButtonElement, number>();
+function resetCopy(button: HTMLButtonElement): void {
+  window.clearTimeout(copyTimers.get(button));
+  delete button.dataset.copyState;
+}
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Older or non-secure contexts: a detached, read-only textarea and the legacy copy command.
+    const area = el("textarea", { class: "board-copy-buffer", attrs: { readonly: "", "aria-hidden": "true" } });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    let done = false;
+    try { done = document.execCommand("copy"); } catch { done = false; }
+    area.remove();
+    return done;
+  }
+}
+for (const button of copyButtons) button.addEventListener("click", async () => {
+  // A copy that resolves after the selection moved on reports nothing: select() already cleared the old project's state.
+  const project = selected;
+  const text = button.dataset.copy === "prompt" ? sessionStartPrompt(project) : workspacePath(project);
+  const done = text !== null && await writeClipboard(text);
+  if (project !== selected) return;
+  resetCopy(button);
+  button.dataset.copyState = done ? "done" : "failed";
+  copyTimers.set(button, window.setTimeout(() => resetCopy(button), 1800));
+});
+
+// Recent events: diffed in memory from connected polls only; the preview shows its own fixed list only on the map while
+// it is on.
+const events = createEventFeed();
+let demoSince = 0;
+let lastEvents = "";
+function paintEvents(): void {
+  const list = visibleEvents(view, flowMap.demo, events.events(), demoSince);
+  const now = Date.now();
+  const rows = list.map((event) => ({ ...event, id: eventId(event), time: activityTime(event.at, now) }));
+  const key = JSON.stringify(rows.map((row) => [row.id, row.time, row.text, row.demo]));
+  if (key === lastEvents) return;
+  lastEvents = key;
+  // Rebuilding the list drops the focused row; give focus back to the same event, or the row now in its place.
+  const buttons = () => [...eventList.querySelectorAll<HTMLButtonElement>("button[data-event-id]")];
+  const active = document.activeElement;
+  const focusedAt = active instanceof HTMLButtonElement && eventList.contains(active) ? buttons().indexOf(active) : -1;
+  const focusedId = focusedAt >= 0 ? (active as HTMLButtonElement).dataset.eventId! : null;
+  eventList.replaceChildren(...rows.map((row) => el("li", {}, el("button", { attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: row.projectId, demo: String(row.demo), eventId: row.id } },
+    el("time", { text: row.time }),
+    el("span", { class: "board-event-text", text: row.text }),
+    ...(row.demo ? [el("span", { class: "board-event-tag", text: "Xem thử" })] : [])))));
+  eventEmpty.hidden = rows.length > 0;
+  if (focusedId !== null) buttons()[focusIndex(rows.map((row) => row.id), focusedId, focusedAt)]?.focus({ preventScroll: true });
+}
+
 // One page, two layouts. Switching keeps the selection and the poller, and only rewrites the `view` query parameter.
-const flowMap = createFlowMap(select);
+const flowMap = createFlowMap(select, document, (demo) => {
+  if (demo) demoSince = Date.now();
+  paintEvents();
+});
 $(".flow-map").append(flowMap.root);
 let view: OfficeView = routeFor(location.search).view;
 function setView(next: OfficeView, updateUrl: boolean): void {
   view = next;
   layout.dataset.view = next;
+  // The event panel sits under the flow map stage, or at the foot of the board's centre column.
+  (next === "map" ? $(".flow-map") : $(".board-center")).append(eventsPanel);
   setText(heading, VIEW_TITLES[next]);
   document.title = "Izu Office · " + VIEW_TITLES[next];
   for (const [id, button] of viewButtons) button.setAttribute("aria-pressed", String(id === next));
   if (updateUrl) history.replaceState(history.state, "", location.pathname + searchForView(location.search, next) + location.hash);
   paintMap();
+  paintEvents();
 }
 for (const [id, button] of viewButtons) button.addEventListener("click", () => { if (id !== view) setView(id, true); });
+// The hidden map is not repainted, so its comets are removed outright rather than left running out of sight.
 function paintMap(): void {
   if (view === "map") flowMap.render(feed.connection, feed.snapshot, Date.now(), selected);
+  else flowMap.stopMotion();
 }
 
 let lastView = "";
@@ -205,9 +331,12 @@ function brainSection(brain: BrainDetail | null): HTMLElement {
 }
 
 function render(): void {
+  events.observe(feed.connection, feed.snapshot);
   paintView(boardView(feed.connection, feed.snapshot, Date.now()));
   paintDetail();
   paintMap();
+  paintGates();
+  paintEvents();
 }
 
 const feed = createWatchFeed(render);
