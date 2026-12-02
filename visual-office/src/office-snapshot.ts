@@ -23,7 +23,58 @@ export type Desk = {
   lastDelegation?: Handoff;
   /** Read-only Shared Brain note for this project (Packet 2); absent when none or malformed. */
   sharedBrain?: BrainNote;
+  /** Per-agent role summary for the flow map; absent when the watcher sent none or it was malformed. */
+  roles?: Roles;
 };
+/**
+ * Times are epoch ms. `dispatch` is Neon's latest Claude/Codex launch seen in its own transcript. `partial`: the
+ * Antigravity home exists but could not be fully read, so a quiet Neon is unverified.
+ */
+export type NeonRole = { active: boolean; lastActivityAt?: number; focus?: string; dispatch?: { target: "claude" | "codex"; label: string; live: boolean }; partial?: true };
+export type WorkerRole = { active: boolean; workers: number; lastActivityAt?: number };
+export type Roles = { neon: NeonRole; claude: WorkerRole; codex: WorkerRole };
+const MAX_ROLE_TEXT = 80;
+const MAX_ROLE_WORKERS = 999;
+
+const roleText = (value: unknown): string | null | undefined =>
+  value === undefined ? null : typeof value === "string" && value.trim() && value.length <= MAX_ROLE_TEXT ? value.trim() : undefined;
+/** null = absent; undefined = malformed. */
+const roleTime = (value: unknown): number | null | undefined => {
+  if (value === undefined) return null;
+  const ms = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? ms : undefined;
+};
+function workerRole(value: unknown): WorkerRole | null {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v !== "object" || typeof v.active !== "boolean") return null;
+  if (!Number.isInteger(v.workers) || (v.workers as number) < 0 || (v.workers as number) > MAX_ROLE_WORKERS) return null;
+  const last = roleTime(v.lastActivity);
+  if (last === undefined) return null;
+  return { active: v.active, workers: v.workers as number, ...(last !== null ? { lastActivityAt: last } : {}) };
+}
+function neonRole(value: unknown): NeonRole | null {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v !== "object" || typeof v.active !== "boolean") return null;
+  const last = roleTime(v.lastActivity);
+  const focus = roleText(v.focus);
+  if (last === undefined || focus === undefined) return null;
+  let dispatch: NeonRole["dispatch"];
+  if (v.dispatch !== undefined) {
+    const d = v.dispatch as Record<string, unknown> | null;
+    const label = roleText(d?.label);
+    if (!d || typeof d !== "object" || (d.target !== "claude" && d.target !== "codex") || typeof label !== "string" || typeof d.live !== "boolean") return null;
+    dispatch = { target: d.target, label, live: d.live };
+  }
+  return { active: v.active, ...(last !== null ? { lastActivityAt: last } : {}), ...(focus ? { focus } : {}), ...(dispatch ? { dispatch } : {}),
+    ...(v.partial === true ? { partial: true as const } : {}) };
+}
+/** Only what the flow map shows. Malformed roles are dropped on their own and never invalidate the snapshot. */
+function roles(value: unknown): Roles | null {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const neon = neonRole(v.neon), claude = workerRole(v.claude), codex = workerRole(v.codex);
+  return neon && claude && codex ? { neon, claude, codex } : null;
+}
 /**
  * `updatedAt` is a date (YYYY-MM-DD, from the handoff header) or a full ISO time (file mtime). `gates` and `nextSteps` are
  * null when no handoff was recognized (unknown), and [] only when a recognized handoff lists none.
@@ -106,9 +157,11 @@ export function officeSnapshot(value: unknown, receivedAt: number, keys: readonl
     const lastActivity = typeof claude.lastActivity === "string" ? Date.parse(claude.lastActivity) : NaN;
     const last = handoff((project as { lastDelegation?: unknown }).lastDelegation);
     const brain = brainNote((project as { sharedBrain?: unknown }).sharedBrain);
+    const role = roles((project as { roles?: unknown }).roles);
     desks[id] = { state, recent: claude.active, ...(Number.isFinite(lastActivity) ? { lastActivityAt: lastActivity } : {}), workers, delegations: runningDelegations,
       ...(last ? { lastDelegation: last } : {}),
       ...(brain ? { sharedBrain: brain } : {}),
+      ...(role ? { roles: role } : {}),
       ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed } } : {}),
       ...(atLeast.workers || atLeast.delegations ? { atLeast } : {}) };
   }

@@ -1,0 +1,397 @@
+// Read-only Antigravity (Neon) watch: which watched projects the coordinator is touching, whether that work is live, a
+// fixed activity label and whether it just dispatched Claude or Codex. Only `type`, `created_at` and
+// `tool_calls[].name/args` of transcript lines are looked at; user prompts, model text and thinking are never read. No
+// free text ever leaves this module: focus and dispatch labels are fixed Vietnamese strings chosen from tool names and
+// the dispatch target alone. Nothing is written; no model is called.
+import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, win32 } from "node:path";
+
+export const DEFAULT_ANTIGRAVITY_ROOT = join(homedir(), ".gemini", "antigravity");
+const MAX_FILES = 8;
+const TAIL_BYTES = 64 * 1024;
+// A raw line longer than this is dropped before JSON.parse (write_file bodies and the like), so parsing stays linear.
+export const MAX_LINE = 16384;
+const DEFAULT_ACTIVE_MS = 120000;
+/** How long one folder listing of brain/ is reused; transcripts themselves are re-stat'ed on every poll. */
+export const DISCOVERY_TTL_MS = 10000;
+export const DISPATCH_LABELS = Object.freeze({ claude: "Giao việc Claude", codex: "Giao việc Codex" });
+export const FOCUS_LABELS = Object.freeze({
+  coordinate: "Đang điều phối", verify: "Đang kiểm chứng", survey: "Đang khảo sát", write: "Đang soạn thảo", other: "Đang xử lý",
+});
+// Arguments whose value is one path; CommandLine is free text and goes through command analysis instead.
+const PATH_ARGS = ["Path", "Cwd", "Target"];
+// Read errors that only mean "nothing there"; any other code (EACCES, EPERM, EIO...) makes the read partial.
+const ABSENT = new Set(["ENOENT", "ENOTDIR"]);
+const DRIVE = /(?<![A-Za-z0-9_])[A-Za-z]:[\\/]/g;
+// Where an unquoted path inside free text is taken to end.
+const PATH_STOP = /["'`|;,()[\]<>&\r\n]/;
+const LOCATION = new Set(["cd", "chdir", "sl", "set-location", "pushd", "push-location"]);
+const WRAPPERS = new Set(["timeout", "nohup", "time", "command", "exec", "start"]);
+const HELP_FLAGS = new Set(["--version", "-v", "-V", "--help", "-h"]);
+// Codex options that take a value, so the value is never mistaken for the subcommand.
+const CODEX_VALUE_FLAGS = new Set(["-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "-i", "--image"]);
+
+/** Canonical Windows form: one separator per run (JSON-escaped "\\\\" too), `..` resolved, no trailing slash, lower case. */
+const canon = (path) => {
+  const text = String(path).trim().replace(/[\\/]+/g, "\\");
+  return text ? win32.normalize(text).replace(/\\+$/, "").toLowerCase() : "";
+};
+const rootList = (value) => (Array.isArray(value) ? value : [value]).map(canon).filter(Boolean);
+const inside = (path, root) => path === root || path.startsWith(root + "\\");
+
+/** Keys whose root contains exactly one path (an argument value or a resolved directory, never free text). */
+function pathKeys(path, roots) {
+  const target = canon(String(path).trim().replace(/^(["'])(.*)\1$/, "$2"));
+  const keys = [];
+  if (target) for (const [key, value] of roots) if (rootList(value).some((root) => inside(target, root))) keys.push(key);
+  return keys;
+}
+
+/**
+ * Watched keys with a path inside their root somewhere in free `text`. Each path runs from its drive letter to a quote or
+ * shell delimiter and is normalized (`..` included) before an exact root or separator-boundary match, so
+ * "Davinci-edit-copy" and "Davinci-edit/../Davinci-edit-copy" never match "Davinci-edit". Where an unquoted path meets a
+ * space right after the root, the next word must not continue the path ("Davinci-edit copy/a" is another folder).
+ */
+export function matchRoots(text, roots) {
+  const source = String(text);
+  const candidates = [];
+  let stop = -1;
+  for (const match of source.matchAll(DRIVE)) {
+    // Every candidate in one delimiter-free run shares its end: computed once, so the scan stays linear.
+    if (match.index >= stop) {
+      stop = match.index;
+      while (stop < source.length && !PATH_STOP.test(source[stop])) stop += 1;
+    }
+    candidates.push(canon(source.slice(match.index, stop)));
+  }
+  const keys = [];
+  for (const [key, value] of roots) {
+    const hit = rootList(value).some((root) => candidates.some((path) => {
+      if (inside(path, root)) return true;
+      if (!path.startsWith(root) || !/\s/.test(path[root.length] ?? "")) return false;
+      const word = path.slice(root.length).trimStart().split(/\s/, 1)[0];
+      return !word.includes("\\");
+    }));
+    if (hit) keys.push(key);
+  }
+  return keys;
+}
+
+/** Path-argument value: one path when it starts with a drive letter, else free text. */
+const argKeys = (value, roots) => (/^\s*["']?[A-Za-z]:[\\/]/.test(value) ? pathKeys(value, roots) : matchRoots(value, roots));
+
+/** Simple commands of a command line: split on && || ; | & and line breaks, never inside a quote. */
+function segments(text) {
+  const out = [];
+  let current = "";
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+      else if (ch === "`" && quote === '"' && i + 1 < text.length) current += text[++i];
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue; }
+    const pair = (ch === "&" || ch === "|") && text[i + 1] === ch;
+    // A lone & starts a PowerShell call ("& codex.exe") or follows a redirect (2>&1): only mid-command is it a separator.
+    const amp = ch === "&" && current.trim() && !/[<>]$/.test(current);
+    if (ch === "\n" || ch === "\r" || ch === ";" || ch === "|" || pair || amp) {
+      out.push(current);
+      current = "";
+      if (pair) i += 1;
+      continue;
+    }
+    current += ch;
+  }
+  out.push(current);
+  return out;
+}
+
+/** Shell words of one simple command, quotes removed. */
+function words(segment) {
+  const out = [];
+  let current = null;
+  let quote = null;
+  for (const ch of segment) {
+    if (quote) { if (ch === quote) quote = null; else current += ch; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; current ??= ""; continue; }
+    if (/\s/.test(ch)) { if (current !== null) out.push(current); current = null; continue; }
+    current = (current ?? "") + ch;
+  }
+  if (current !== null) out.push(current);
+  return out;
+}
+
+/** Drops the call operator, leading VAR=value assignments and wrappers (timeout 600, nohup, start /b...). */
+function commandWords(list) {
+  let i = 0;
+  if (list[i] === "&") i += 1;
+  while (i < list.length && /^[A-Za-z_]\w*=/.test(list[i])) i += 1;
+  while (i < list.length && WRAPPERS.has(list[i].toLowerCase())) {
+    i += 1;
+    if (/^\/\w+$/.test(list[i] ?? "")) i += 1;
+    if (/^\d+[smh]?$/.test(list[i] ?? "")) i += 1;
+  }
+  return list.slice(i);
+}
+
+/** { target, dir } when the words start Claude headless (-p/--print) or `codex exec`; dir is codex's own -C/--cd. */
+function dispatchOf(list) {
+  const base = list[0].split(/[\\/]/).pop().toLowerCase().replace(/\.(?:exe|cmd|ps1)$/, "");
+  const args = list.slice(1);
+  if (base !== "claude" && base !== "codex") return null;
+  if (args.some((arg) => HELP_FLAGS.has(arg))) return null;
+  if (base === "claude") return args.includes("-p") || args.includes("--print") ? { target: "claude", dir: null } : null;
+  let dir = null;
+  let subcommand = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "-C" || arg === "--cd") { dir = args[++i] ?? null; continue; }
+    if (arg.startsWith("--cd=")) { dir = arg.slice(5); continue; }
+    if (CODEX_VALUE_FLAGS.has(arg)) { i += 1; continue; }
+    if (arg.startsWith("-") || subcommand) continue;
+    subcommand = arg;
+    if (arg !== "exec" && arg !== "e") return null;
+  }
+  return subcommand ? { target: "codex", dir } : null;
+}
+
+/** "claude" or "codex" when a simple command of `commandLine` starts that CLI headless (claude -p, codex exec). */
+export function dispatchTarget(commandLine) {
+  return analyzeCommand(commandLine).dispatches[0]?.target ?? null;
+}
+
+/** A directory argument resolved against the current one; null when it cannot be known (relative with no base, ~, $var). */
+function resolveDir(base, arg) {
+  const path = String(arg).trim();
+  if (/^[A-Za-z]:(?:[\\/]|$)/.test(path)) return win32.normalize(path.length === 2 ? path + "\\" : path);
+  if (!base || /^[~$%]/.test(path)) return null;
+  if (/^[\\/]/.test(path)) return win32.normalize(base.slice(0, 2) + path);
+  return win32.normalize(win32.join(base, path));
+}
+
+/**
+ * Runs the location commands of a command line in order (cd, Set-Location, pushd/popd...) from `cwd`. Returns each
+ * dispatch with the one directory it runs in (codex -C/--cd on the codex command itself, else the current directory),
+ * every directory a non-location command ran in, and the text of the non-dispatch commands. Prompt text is never a
+ * location: it is one quoted word of its dispatch command.
+ */
+export function analyzeCommand(commandLine, cwd = null) {
+  // Command lines are often stored with escaped line breaks ("...\nclaude -p"): treat a literal \n or \r\n as a new line.
+  let text = String(commandLine).replace(/\\r\\n|\\n|\\r/g, "\n");
+  const heredoc = text.search(/<<-?\s*['"]?\w+/);
+  if (heredoc >= 0) text = text.slice(0, heredoc);
+  let here = typeof cwd === "string" && cwd.trim() ? resolveDir(null, cwd) : null;
+  const stack = [];
+  const dispatches = [];
+  const places = [];
+  const mentions = [];
+  for (const segment of segments(text)) {
+    const list = commandWords(words(segment));
+    if (!list.length) continue;
+    const head = list[0].toLowerCase();
+    if (LOCATION.has(head)) {
+      if (head === "pushd" || head === "push-location") stack.push(here);
+      const arg = list.slice(1).find((word) => !word.startsWith("-") && !/^\/d$/i.test(word));
+      if (arg) here = resolveDir(here, arg);
+      continue;
+    }
+    if (head === "popd" || head === "pop-location") { if (stack.length) here = stack.pop(); continue; }
+    const found = dispatchOf(list);
+    if (found) {
+      const dir = found.dir ? resolveDir(here, found.dir) : here;
+      dispatches.push({ target: found.target, dir });
+      continue;
+    }
+    if (here) places.push(here);
+    mentions.push(segment);
+  }
+  return { dispatches, places, mentions };
+}
+
+/** A fixed activity category from the tool name alone. */
+function focusLabel(name) {
+  const tool = String(name ?? "").toLowerCase();
+  if (tool === "update_focus" || tool === "task_boundary" || tool === "notify_user") return FOCUS_LABELS.coordinate;
+  if (tool === "run_command" || tool === "command_status" || tool === "send_command_input" || tool === "read_terminal") return FOCUS_LABELS.verify;
+  if (/^(?:view|read|list|grep|find|search|codebase)/.test(tool)) return FOCUS_LABELS.survey;
+  if (/write|replace|edit|create|delete|move/.test(tool)) return FOCUS_LABELS.write;
+  return FOCUS_LABELS.other;
+}
+
+/**
+ * Pure parser over one transcript tail. Per project with direct path evidence: its newest evidence time (`last`, ms) and
+ * the fixed label of its latest touching call. Per project a dispatch ran in: the latest one, its own time and whether a
+ * later record shows it finished (a SYSTEM_MESSAGE, or any PLANNER_RESPONSE after a Blocking command). USER_INPUT lines
+ * are skipped whole.
+ */
+export function parseAntigravityTail(text, roots, { fromStart = false } = {}) {
+  const lines = String(text).split("\n");
+  const projects = {};
+  const dispatches = {};
+  let newest = 0;
+  let seq = 0;
+  let lastSystem = -1;
+  let lastPlanner = -1;
+  for (let i = fromStart ? 0 : 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line || line.length > MAX_LINE || !line.trim()) continue;
+    let record;
+    try { record = JSON.parse(line); } catch { continue; }
+    if (!record || typeof record !== "object" || record.type === "USER_INPUT") continue;
+    seq += 1;
+    const parsed = typeof record.created_at === "string" ? Date.parse(record.created_at) : NaN;
+    const at = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    if (at > newest) newest = at;
+    if (record.type === "SYSTEM_MESSAGE") lastSystem = seq;
+    else if (record.type === "PLANNER_RESPONSE") lastPlanner = seq;
+    if (!Array.isArray(record.tool_calls)) continue;
+    for (const call of record.tool_calls) {
+      const args = call?.args;
+      if (!args || typeof args !== "object") continue;
+      const labels = new Map(); // project key -> label of this call
+      const general = focusLabel(call.name);
+      const touch = (keys, label = general) => { for (const key of keys) if (labels.get(key) !== FOCUS_LABELS.coordinate) labels.set(key, label); };
+      const command = call.name === "run_command" && typeof args.CommandLine === "string";
+      for (const key of PATH_ARGS) if (typeof args[key] === "string" && !(command && key === "Cwd")) touch(argKeys(args[key], roots));
+      if (command) {
+        const analysis = analyzeCommand(args.CommandLine, typeof args.Cwd === "string" ? args.Cwd : null);
+        for (const place of analysis.places) touch(pathKeys(place, roots));
+        for (const mention of analysis.mentions) touch(matchRoots(mention, roots));
+        for (const { target, dir } of analysis.dispatches) {
+          if (!dir) continue; // runs nowhere known: attributed nowhere
+          // pathKeys gives the one key whose root holds the directory (worktrees count as their project).
+          for (const key of pathKeys(dir, roots)) {
+            touch([key], FOCUS_LABELS.coordinate);
+            dispatches[key] = { target, at, seq, blocking: args.Blocking === true };
+          }
+        }
+      } else if (typeof args.CommandLine === "string") touch(matchRoots(args.CommandLine, roots));
+      for (const [key, label] of labels) {
+        const entry = (projects[key] ??= { last: 0, focus: null });
+        if (at > entry.last) entry.last = at;
+        entry.focus = label;
+      }
+    }
+  }
+  const out = {};
+  for (const [key, { target, at, seq: index, blocking }] of Object.entries(dispatches)) {
+    out[key] = { target, at, done: lastSystem > index || (blocking && lastPlanner > index) };
+  }
+  return { projects, newest, dispatches: out };
+}
+
+function readTail(file) {
+  const fd = openSync(file, "r");
+  try {
+    const size = fstatSync(fd).size;
+    const fromStart = size <= TAIL_BYTES;
+    const length = fromStart ? size : TAIL_BYTES;
+    const buffer = Buffer.alloc(length);
+    const count = readSync(fd, buffer, 0, length, fromStart ? 0 : size - TAIL_BYTES);
+    return { text: buffer.toString("utf8", 0, count), fromStart };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const HOST_IO = { readdir: (dir) => readdirSync(dir, { withFileTypes: true }), stat: (file) => statSync(file), readTail };
+const absent = (error) => ABSENT.has(error?.code);
+
+/** The newest MAX_FILES transcripts under root/brain; `partial` when a folder or file exists but could not be read. */
+function discover(root, io) {
+  const brain = join(root, "brain");
+  let entries;
+  try { entries = io.readdir(brain); } catch (error) { return { files: [], partial: !absent(error) }; }
+  let partial = false;
+  const found = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const file = join(brain, entry.name, ".system_generated", "logs", "transcript.jsonl");
+    try { found.push({ file, mtime: io.stat(file).mtimeMs }); } catch (error) { if (!absent(error)) partial = true; }
+  }
+  return { files: found.sort((a, b) => b.mtime - a.mtime).slice(0, MAX_FILES).map((item) => item.file), partial };
+}
+
+function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS }) {
+  const result = { projects: {} };
+  if (!state.root || !roots) return result;
+  const { io } = state;
+  if (!state.discovery || now < state.discoveredAt || now - state.discoveredAt >= state.ttlMs) {
+    state.discovery = discover(state.root, io);
+    state.discoveredAt = now;
+  }
+  let partial = state.discovery.partial;
+  const rootsKey = JSON.stringify([...roots]);
+  const current = [];
+  for (const file of state.discovery.files) {
+    try {
+      const { mtimeMs, size } = io.stat(file);
+      current.push({ file, mtime: mtimeMs, size });
+    } catch (error) {
+      if (!absent(error)) partial = true;
+    }
+  }
+  current.sort((a, b) => b.mtime - a.mtime);
+  const keep = new Map();
+  for (const { file, mtime, size } of current) {
+    // A transcript is parsed again only when its (mtime, size) or the watched roots change.
+    let hit = state.parsed.get(file);
+    if (!hit || hit.mtime !== mtime || hit.size !== size || hit.rootsKey !== rootsKey) {
+      try {
+        const { text, fromStart } = io.readTail(file);
+        hit = { mtime, size, rootsKey, value: parseAntigravityTail(text, roots, { fromStart }) };
+        state.parses += 1;
+      } catch (error) {
+        if (!absent(error)) partial = true;
+        continue;
+      }
+    }
+    keep.set(file, hit);
+    const parsed = hit.value;
+    for (const [key, { last: seen, focus }] of Object.entries(parsed.projects)) {
+      if (result.projects[key]) continue; // newest conversation first
+      const last = seen > 0 ? seen : Number.isFinite(mtime) && mtime > 0 ? mtime : parsed.newest;
+      const dispatch = Object.hasOwn(parsed.dispatches, key) ? parsed.dispatches[key] : null;
+      result.projects[key] = {
+        active: last > 0 && now - last <= activeMs,
+        ...(last > 0 ? { lastActivity: new Date(last).toISOString() } : {}),
+        ...(focus ? { focus } : {}),
+        // Live only by the dispatch's own time, and never once a later record shows it finished.
+        ...(dispatch ? { dispatch: { target: dispatch.target, label: DISPATCH_LABELS[dispatch.target],
+          live: !dispatch.done && dispatch.at > 0 && now - dispatch.at <= activeMs } } : {}),
+      };
+    }
+  }
+  state.parsed = keep;
+  if (partial) result.partial = true;
+  return result;
+}
+
+const newState = (root, ttlMs, io) => ({ root, ttlMs, io: { ...HOST_IO, ...io }, discovery: null, discoveredAt: 0, parsed: new Map(), parses: 0 });
+
+/**
+ * One uncached read: { projects: { key: { active, lastActivity?, focus?, dispatch? } }, partial? }. A key no recent
+ * conversation touched is absent. A missing folder gives no projects; one that exists but cannot be read (EACCES...)
+ * also sets `partial: true`. This never throws. There is no default root here: an omitted or null root reads nothing, so
+ * a unit test can never reach the host home. `io` replaces the file-system calls (readdir, stat, readTail) for tests.
+ */
+export function readAntigravityActivity({ root = null, roots, now, activeMs, io } = {}) {
+  return collect(newState(root, 0, io), { roots, now, activeMs });
+}
+
+/**
+ * The watcher's source: a reader with its own caches (the brain/ listing for `discoveryTtlMs`, and each transcript's
+ * parse keyed by file, mtime and size), so an unchanged 3-second poll only re-stats a few files. Each instance starts
+ * empty. Tests pass their own root (or `antigravity: null` to the watcher).
+ */
+export function createAntigravityActivity({ root = DEFAULT_ANTIGRAVITY_ROOT, discoveryTtlMs = DISCOVERY_TTL_MS, io } = {}) {
+  const state = newState(root, discoveryTtlMs, io);
+  const read = ({ roots, now, activeMs } = {}) => collect(state, { roots, now, activeMs });
+  read.stats = () => ({ parses: state.parses, cached: state.parsed.size });
+  return read;
+}

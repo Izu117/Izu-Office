@@ -122,6 +122,27 @@ test("secrets, emails, D1/account ids and private paths never leave the reader",
   assert.equal(sanitize("commit `1f27487` on main"), "commit `1f27487` on main", "short commit hashes stay");
 });
 
+test("Authorization headers, prefixed UUIDs, quoted-local-part emails and ;-glued profile paths are redacted", () => {
+  for (const [input, leaks] of [
+    ["Authorization: Basic dXNlcjpwYXNz", ["dXNlcjpwYXNz"]],
+    ['authorization: Digest username="jane", realm="corp", response="6629fae49393a053"', ["jane", "corp", "6629fae4"]],
+    ["curl -H 'Authorization: Token abc def'", ["abc def", "Token"]],
+    ["header Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ== sent", ["QWxhZGRpbjpvcGVuIHNlc2FtZQ"]],
+    ["Digest nonce=dcd98b7102dd2f0e8b11d0f600bfb0c093", ["dcd98b71"]],
+    ["run session_0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b ok", ["0f1e2d3c", "4a5b"]],
+    ["id x0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5bz", ["0f1e2d3c"]],
+    ['mail "jane doe"@corp.example now', ["jane", "corp.example"]],
+    ["log C:\\Users\\a;jane\\secret.txt end", ["jane", "secret.txt"]],
+    ["log C:\\Users\\a,jane\\notes.md end", ["jane", "notes.md"]],
+  ]) {
+    const out = sanitize(input);
+    for (const leak of leaks) assert.equal(out.includes(leak), false, `${input} → ${out}`);
+    assert.match(out, /\[đã ẩn\]|\[đường dẫn riêng\]/, input);
+  }
+  assert.equal(sanitize("Basic setup done"), "Basic setup done", "a plain word after Basic stays");
+  assert.equal(sanitize("Hồ sơ C:\\Users\\Jane Doe\\plan.md; xong."), "Hồ sơ [đường dẫn riêng]; xong.", "a ; followed by a space still ends the path");
+});
+
 test("quoted spaced secrets, spaced private and profile paths, and dotless emails are redacted whole", () => {
   const root = brain({
     "ACTIVE_HANDOFF.md": `| Dự án | Snapshot | Trạng thái |\n| --- | --- | --- |\n| OCR | [OCR](handoffs/OCR.md) | password: "my secret pass" rồi token='a b c'; xong. |\n`,

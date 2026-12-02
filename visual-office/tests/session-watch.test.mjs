@@ -12,8 +12,10 @@ import { officeSnapshot } from "../src/office-snapshot.ts";
 import { watchKeys } from "../src/office-rooms.ts";
 import { parseTranscriptTail, parseWorktreeList, pathIdentity, sessionWatch as liveSessionWatch, watchProjects as liveWatchProjects, watchRoots } from "../session-watch.mjs";
 
-// Unit fixtures never read the host's real Shared Brain or ~/.codex; a test that targets either passes its own.
-const ISOLATED = { sharedBrain: null, codex: null };
+// Unit fixtures never read the host's real Shared Brain, ~/.codex or ~/.gemini; a test that targets one passes its own.
+const ISOLATED = { sharedBrain: null, codex: null, antigravity: null };
+// The additive role summary of a project with no activity at all.
+const QUIET_ROLES = { neon: { active: false }, claude: { active: false, workers: 0 }, codex: { active: false, workers: 0 } };
 const watchProjects = (options) => liveWatchProjects({ ...ISOLATED, ...options });
 const sessionWatch = (options) => liveSessionWatch({ ...ISOLATED, ...options });
 
@@ -224,18 +226,18 @@ test("A5: huge files are tail-read only, and malformed/missing/unreadable inputs
   // Empty dir, missing dir and a file where a directory is expected all stay sane.
   mkdirSync(projectDir(home, "auto-project"), { recursive: true });
   const empty = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now });
-  assert.deepEqual(empty.projects.auto, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null });
+  assert.deepEqual(empty.projects.auto, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, roles: QUIET_ROLES });
 
   const homeMissing = mkdtempSync(join(tmpdir(), "izu-watch-a5-missing-"));
   const missing = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: homeMissing, now });
-  assert.deepEqual(missing.projects.cotk, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null });
+  assert.deepEqual(missing.projects.cotk, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, roles: QUIET_ROLES });
 
   const homeFile = mkdtempSync(join(tmpdir(), "izu-watch-a5-file-"));
   mkdirSync(join(homeFile, "projects"));
   writeFileSync(projectDir(homeFile, "hoc-project"), "not a directory"); // a file where the hoc directory should be
   const unreadable = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: homeFile, now });
   // A directory we could not look at is not an empty project: the zero is marked unverified.
-  assert.deepEqual(unreadable.projects.hoc, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, partial: ["agents", "transcripts"] });
+  assert.deepEqual(unreadable.projects.hoc, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, partial: ["agents", "transcripts"], roles: QUIET_ROLES });
 });
 
 function middleware(options) {
@@ -564,7 +566,7 @@ test("R1: a project with no prior sessions is genuinely empty and carries no par
   for (const id of KEYS) assert.equal("partial" in out.projects[id], false, id + " is healthy");
   const desks = officeSnapshot(out, 0).desks;
   for (const id of KEYS) {
-    assert.deepEqual(desks[id], { state: "quiet", recent: false, workers: 0, delegations: 0 }, id + " is a verified quiet zero");
+    assert.deepEqual(desks[id], { state: "quiet", recent: false, workers: 0, delegations: 0, roles: QUIET_ROLES }, id + " is a verified quiet zero");
   }
 });
 

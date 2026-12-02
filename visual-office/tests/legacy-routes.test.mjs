@@ -27,14 +27,14 @@ test("both runner flags keep precedence over every scene, retired or not", () =>
   for (const search of ["?phase4a-runner", "?phase4a-smoke", "?phase4a-runner&phase4a-smoke", "?scene=board&phase4a-runner", "?scene=studio&phase4a-smoke",
     "?scene=2d&phase4a-runner", "?scene=2d&phase4a-smoke", "?phase4a-runner&scene=v1", "?phase4a-smoke&scene=v2", "?scene=unknown&phase4a-runner"]) {
     assert.equal(load(search), "runner-page", search);
-    assert.deepEqual(routeFor(search), { page: "runner", legacy: null }, search + " carries no legacy notice");
+    assert.deepEqual(routeFor(search), { page: "runner", legacy: null, view: "board" }, search + " carries no legacy notice");
   }
 });
 
 test("only the four legacy aliases ask for the notice; the first scene value decides", () => {
-  for (const alias of ["2d", "v1", "v2", "studio"]) assert.deepEqual(routeFor("?scene=" + alias), { page: "board", legacy: alias }, alias);
+  for (const alias of ["2d", "v1", "v2", "studio"]) assert.deepEqual(routeFor("?scene=" + alias), { page: "board", legacy: alias, view: "board" }, alias);
   for (const search of ["", "?scene=board", "?scene=unknown", "?scene=", "?scene=BOARD", "?x=1", "?scene=2D"]) {
-    assert.deepEqual(routeFor(search), { page: "board", legacy: null }, search + " shows no notice");
+    assert.deepEqual(routeFor(search), { page: "board", legacy: null, view: "board" }, search + " shows no notice");
   }
   assert.equal(routeFor("?scene=studio&scene=board").legacy, "studio");
   assert.equal(routeFor("?scene=board&scene=studio").legacy, null);

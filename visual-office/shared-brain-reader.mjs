@@ -58,21 +58,30 @@ function redactPaths(text) {
       while (start > segment && !/\s/.test(text[start - 1])) start -= 1;
     }
     let end = hit;
-    while (end < text.length && !PATH_END.has(text[end])) end += 1;
+    // A ; or , glued to more text ("a;b\secret.txt") may still be the path: only one followed by a space or the end stops it.
+    while (end < text.length && !(PATH_END.has(text[end]) && !((text[end] === ";" || text[end] === ",") && /\S/.test(text[end + 1] ?? " ")))) end += 1;
     out += text.slice(done, start) + PRIVATE_PATH;
     done = end;
   }
   return out + text.slice(done);
 }
 
-/** Any address with a local part and a domain, dotted or not (user@localhost): found by index, not by a backtracking pattern. */
+/**
+ * Any address with a local part and a domain, dotted or not (user@localhost), including a quoted local part
+ * ("jane doe"@corp): found by index, not by a backtracking pattern.
+ */
 function redactEmails(text) {
   let out = "";
   let done = 0;
   for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {
     if (at < done) continue;
     let start = at;
-    while (start > done && /[\w.+-]/.test(text[start - 1])) start -= 1;
+    if (text[at - 1] === '"') {
+      // Bounded look-back for the opening quote on the same line.
+      const open = text.lastIndexOf('"', at - 2);
+      if (open >= done && at - open <= 130 && !/[\r\n]/.test(text.slice(open, at))) start = open;
+    }
+    if (start === at) while (start > done && /[\w.+-]/.test(text[start - 1])) start -= 1;
     let end = at + 1;
     if (start === at || !/[A-Za-z0-9]/.test(text[end] ?? "")) continue;
     while (end < text.length && /[\w.-]/.test(text[end])) end += 1;
@@ -87,12 +96,19 @@ function redactEmails(text) {
 export function sanitize(text) {
   // Keyed secrets go first, so a path redaction can never consume the key and strand its value.
   // A quoted value is redacted whole, spaces included; an unquoted one up to the next delimiter, since its end is ambiguous.
-  const keyed = String(text).replace(/\b(?:password|passwd|pwd|token|secret|api[_-]?key|account[_-]?id|database[_-]?id)[ \t]*[:=][ \t]*(?:"[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^|;,)\]\n]*)/gi, REDACTED);
+  // An Authorization header value (Basic, Digest, Bearer or any scheme) is redacted to the end of its line.
+  const keyed = String(text)
+    .replace(/\bAuthorization[ \t]*[:=][^\r\n]*/gi, REDACTED)
+    .replace(/\b(?:password|passwd|pwd|token|secret|api[_-]?key|account[_-]?id|database[_-]?id)[ \t]*[:=][ \t]*(?:"[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^|;,)\]\n]*)/gi, REDACTED);
   return redactEmails(redactPaths(keyed))
     .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{4,}/g, REDACTED)
     .replace(/\b(?:gh[pousr]_|github_pat_|xox[abprs]-|AKIA)[A-Za-z0-9_-]{4,}/g, REDACTED)
     .replace(/\bBearer[ \t]+[A-Za-z0-9._~+/=-]+/gi, REDACTED)
-    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, REDACTED)
+    // A bare Basic credential (has a digit, +, / or =, so "Basic setup" stays) and a bare Digest parameter list.
+    .replace(/\bBasic[ \t]+(?=[A-Za-z0-9._~+/=-]*[0-9+/=])[A-Za-z0-9._~+/=-]{8,}/g, REDACTED)
+    .replace(/\bDigest[ \t]+\w+=[^\r\n]*/g, REDACTED)
+    // Anywhere, so a prefixed id (session_0f1e…, run-0f1e…) is still caught.
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, REDACTED)
     .replace(/\b[0-9a-f]{32,}\b/gi, REDACTED)
     .replace(/\b[A-Za-z0-9+/_-]{40,}={0,2}/g, REDACTED)
     .replace(/\s+/g, " ")

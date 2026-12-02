@@ -8,6 +8,7 @@ import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { defaultActivity, parseNotification } from "./agent-activity.mjs";
+import { createAntigravityActivity } from "./antigravity-activity.mjs";
 import { CodexActivity } from "./codex-activity.mjs";
 import { createSharedBrainCache } from "./shared-brain-reader.mjs";
 
@@ -489,6 +490,32 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
 const defaultCodex = new CodexActivity(defaultActivity);
 const defaultLedger = createDelegationLedger();
 const defaultSharedBrain = createSharedBrainCache();
+const defaultAntigravity = createAntigravityActivity();
+
+const isoOrNull = (value) => (typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null);
+
+/**
+ * Additive per-project role summary for the flow map: Neon (Antigravity) from its own read-only source, Claude and Codex
+ * from fields this watcher already computed. Claude workers are running non-"codex-" agents, Codex workers the "codex-" ones.
+ */
+function projectRoles(project, neon, neonPartial) {
+  const running = project.agents.filter((agent) => agent?.state === "running");
+  const isCodex = (agent) => typeof agent?.agentId === "string" && agent.agentId.startsWith("codex-");
+  const codexAgents = project.agents.filter(isCodex);
+  const codexWorkers = running.filter(isCodex).length;
+  const solLive = project.delegations.some((d) => d.target === "sol" && d.state === "running") ||
+    (project.lastDelegation?.cli === CLI_LABELS.sol && project.lastDelegation.live === true);
+  let codexLast = 0;
+  for (const agent of codexAgents) codexLast = Math.max(codexLast, Date.parse(agent.lastActivityAt ?? agent.startedAt ?? "") || 0);
+  const claudeLast = isoOrNull(project.claude.lastActivity);
+  return {
+    // `partial`: the Antigravity home exists but could not be fully read, so a quiet Neon is unverified.
+    neon: { ...(neon && typeof neon === "object" ? neon : { active: false }), ...(neonPartial ? { partial: true } : {}) },
+    claude: { active: project.claude.active === true, workers: running.length - codexWorkers, ...(claudeLast ? { lastActivity: claudeLast } : {}) },
+    codex: { active: codexWorkers > 0 || solLive, workers: codexWorkers, ...(codexLast > 0 ? { lastActivity: new Date(codexLast).toISOString() } : {}) },
+  };
+}
+
 export const watchRoots = new Map([
   ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
   ["cotk", "G:\\AI-Workstation\\Projects\\COTK"],
@@ -513,18 +540,32 @@ export function watchProjects({
   ledger = activity === defaultActivity ? defaultLedger : createDelegationLedger(),
   // Read-only Shared Brain notes (cached briefly): on for the shared default activity, off for injected test instances unless passed in.
   sharedBrain = activity === defaultActivity ? defaultSharedBrain : undefined,
+  // Read-only Antigravity (Neon) source: on for the shared default activity, off for injected test instances unless passed in.
+  antigravity = activity === defaultActivity ? defaultAntigravity : undefined,
   since,
   epoch,
 } = {}) {
   let brain;
   try { brain = sharedBrain?.(now); } catch { brain = undefined; }
   const notes = brain?.available === true && brain.projects && typeof brain.projects === "object" ? brain.projects : {};
+  let neon;
+  try {
+    if (antigravity) {
+      // Each root plus its Git-registered worktrees (the same cached membership the Claude transcripts use).
+      const worktrees = (root) => { try { const list = listWorktrees(root, now); return Array.isArray(list) ? list.filter((p) => typeof p === "string" && p) : []; } catch { return []; } };
+      neon = antigravity({ roots: new Map([...roots].map(([id, root]) => [id, [root, ...worktrees(root)]])), now, activeMs });
+    }
+  } catch { neon = undefined; }
+  const neonByProject = neon?.projects && typeof neon.projects === "object" ? neon.projects : {};
+  const neonPartial = neon?.partial === true;
   const projects = {};
   for (const [id, root] of roots) {
     projects[id] = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger });
     // Additive only: the live claude/agents/delegations/lastDelegation fields never depend on it.
     const note = Object.hasOwn(notes, id) ? notes[id] : null;
     if (note && typeof note === "object") projects[id].sharedBrain = note;
+    // Additive role summary for the flow map; derived after every other field, never feeding back into them.
+    projects[id].roles = projectRoles(projects[id], Object.hasOwn(neonByProject, id) ? neonByProject[id] : null, neonPartial);
   }
   return {
     projects,

@@ -1,0 +1,301 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { AgentActivity } from "../agent-activity.mjs";
+import { DISPATCH_LABELS, FOCUS_LABELS, MAX_LINE, analyzeCommand, createAntigravityActivity, dispatchTarget, matchRoots, parseAntigravityTail, readAntigravityActivity } from "../antigravity-activity.mjs";
+import { watchProjects } from "../session-watch.mjs";
+
+// Synthetic Antigravity homes only, under os.tmpdir(); the host ~/.gemini is never read.
+const NOW = Date.parse("2026-12-02T08:00:00Z");
+const ROOTS = new Map([
+  ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
+  ["davinci", "G:\\AI-Workstation\\LocalAI\\Davinci-edit"],
+  ["ocr", "G:\\AI-Workstation\\Projects\\OCR"],
+  ["izu", "G:\\AI-Workstation\\Izu Office"],
+]);
+const HOC = "G:\\AI-Workstation\\Projects\\Hoc-List";
+const OCR = "G:\\AI-Workstation\\Projects\\OCR";
+const IZU = "G:\\AI-Workstation\\Izu Office";
+const DAVINCI = "G:\\AI-Workstation\\LocalAI\\Davinci-edit";
+const PROMPT_SENTINEL = "PROMPT_SENTINEL_XYZ";
+const THINKING_SENTINEL = "THINKING_SENTINEL_XYZ";
+const FIXED = new Set([...Object.values(FOCUS_LABELS), ...Object.values(DISPATCH_LABELS)]);
+const at = (ms) => new Date(ms).toISOString();
+const planner = (ms, toolCalls, extra = {}) => ({ step_index: 1, type: "PLANNER_RESPONSE", created_at: at(ms), content: "model text " + PROMPT_SENTINEL, thinking: THINKING_SENTINEL, tool_calls: toolCalls, ...extra });
+const system = (ms) => ({ type: "SYSTEM_MESSAGE", created_at: at(ms), content: PROMPT_SENTINEL });
+const userInput = (ms) => ({ type: "USER_INPUT", created_at: at(ms), content: `cd ${OCR} ${PROMPT_SENTINEL}`, tool_calls: [{ name: "update_focus", args: { focus: PROMPT_SENTINEL, Path: OCR } }] });
+const run = (CommandLine, extra = {}) => ({ name: "run_command", args: { CommandLine, ...extra } });
+const jsonl = (records) => records.map((record) => (typeof record === "string" ? record : JSON.stringify(record)) + "\n").join("");
+
+function home() { return mkdtempSync(join(tmpdir(), "izu-agy-")); }
+function conversation(root, id, records, mtimeMs) {
+  const dir = join(root, "brain", id, ".system_generated", "logs");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "transcript.jsonl");
+  writeFileSync(file, jsonl(records));
+  utimesSync(file, new Date(mtimeMs), new Date(mtimeMs));
+  return file;
+}
+const read = (root, extra = {}) => readAntigravityActivity({ root, roots: ROOTS, now: NOW, ...extra });
+/** Every string value of the result is one of the fixed labels or an ISO time: no transcript text can leave. */
+function assertFixedStrings(value) {
+  const walk = (node) => {
+    if (typeof node === "string") assert.ok(FIXED.has(node) || /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(node) || node === "claude" || node === "codex", "unexpected text: " + node);
+    else if (node && typeof node === "object") for (const child of Object.values(node)) walk(child);
+  };
+  walk(value);
+}
+
+test("a claude -p dispatch: fixed labels only, never the TASK line, toolSummary or update_focus text", () => {
+  const root = home();
+  conversation(root, "c1", [
+    userInput(NOW - 9000),
+    planner(NOW - 8000, [{ name: "update_focus", args: { focus: "Review Hốc List tầng 06 " + PROMPT_SENTINEL } }]),
+    planner(NOW - 5000, [run(`cd "${HOC}"; claude -p "TASK: Sửa UI tầng 06\nchi tiết"`, { toolSummary: "Giao Opus sửa UI tầng 06", Cwd: HOC })]),
+  ], NOW - 4000);
+  const out = read(root);
+  assert.deepEqual(Object.keys(out.projects), ["hoc"], "USER_INPUT paths (OCR) are never read");
+  assert.deepEqual(out, { projects: { hoc: { active: true, lastActivity: at(NOW - 5000), focus: "Đang điều phối", dispatch: { target: "claude", label: "Giao việc Claude", live: true } } } });
+  const text = JSON.stringify(out);
+  for (const sentinel of [PROMPT_SENTINEL, THINKING_SENTINEL, "chi tiết", "Sửa UI", "Giao Opus", "Review"]) assert.equal(text.includes(sentinel), false, sentinel + " never leaves the module");
+  assertFixedStrings(out);
+});
+
+test("secrets in update_focus, toolSummary and TASK lines never leave: the focus is a fixed category", () => {
+  const root = home();
+  const secret = "Gửi alice@example.com key sk-abcdef123456 từ C:\\Users\\alice\\secret\\notes.txt token=hunter2";
+  conversation(root, "redact", [
+    planner(NOW - 3000, [{ name: "update_focus", args: { focus: secret, Path: OCR + "\\a.py" } }]),
+    planner(NOW - 2000, [run(`codex exec "TASK: ${secret}"`, { Cwd: IZU, toolSummary: secret })]),
+  ], NOW - 2000);
+  const out = read(root);
+  assert.equal(out.projects.ocr.focus, "Đang điều phối");
+  assert.deepEqual(out.projects.izu.dispatch, { target: "codex", label: "Giao việc Codex", live: true });
+  const text = JSON.stringify(out);
+  for (const leak of ["alice", "example.com", "sk-abcdef", "hunter2", "notes.txt", "Gửi"]) assert.equal(text.includes(leak), false, leak);
+  assertFixedStrings(out);
+});
+
+test("focus categories come from the tool name alone", () => {
+  const parsed = parseAntigravityTail(jsonl([
+    planner(NOW - 4000, [{ name: "view_file", args: { Path: HOC + "\\a.md" } }]),
+    planner(NOW - 3000, [run("npm test", { Cwd: OCR })]),
+    planner(NOW - 2000, [{ name: "write_to_file", args: { Target: IZU + "\\brief.md" } }]),
+    planner(NOW - 1000, [{ name: "mystery_tool", args: { Path: DAVINCI } }]),
+  ]), ROOTS, { fromStart: true });
+  assert.deepEqual(Object.fromEntries(Object.entries(parsed.projects).map(([key, value]) => [key, value.focus])),
+    { hoc: "Đang khảo sát", ocr: "Đang kiểm chứng", izu: "Đang soạn thảo", davinci: "Đang xử lý" });
+});
+
+test("an old codex exec is not live; the dispatch label is fixed", () => {
+  const root = home();
+  conversation(root, "c2", [
+    planner(NOW - 900000, [run('& "C:\\tools\\codex.exe" exec --sandbox read-only "TASK: Audit read-only Izu Office\\nbody"', { Cwd: "G:/AI-Workstation/Izu Office/visual-office" })]),
+  ], NOW - 600000);
+  const out = read(root).projects;
+  assert.equal(out.izu.active, false);
+  assert.deepEqual(out.izu.dispatch, { target: "codex", label: "Giao việc Codex", live: false });
+  assert.equal(JSON.stringify(out).includes("Audit"), false);
+});
+
+test("liveness is the dispatch's own time: a 1-hour-old dispatch stays not live after a fresh USER_INPUT", () => {
+  const root = home();
+  conversation(root, "old", [planner(NOW - 3600000, [run("claude -p go", { Cwd: HOC })]), userInput(NOW - 1000)], NOW - 1000);
+  const hoc = read(root).projects.hoc;
+  assert.equal(hoc.dispatch.live, false, "the fresh transcript mtime never revives an hour-old dispatch");
+  assert.equal(hoc.active, false, "the project's own evidence is an hour old");
+  assert.equal(hoc.lastActivity, at(NOW - 3600000));
+});
+
+test("a later SYSTEM_MESSAGE, or a PLANNER_RESPONSE after a Blocking command, ends a dispatch", () => {
+  const done = (records) => parseAntigravityTail(jsonl(records), ROOTS, { fromStart: true }).dispatches.hoc.done;
+  assert.equal(done([planner(NOW - 5000, [run("claude -p go", { Cwd: HOC })]), system(NOW - 1000)]), true);
+  assert.equal(done([planner(NOW - 5000, [run("claude -p go", { Cwd: HOC, Blocking: true })]), planner(NOW - 1000, [])]), true);
+  assert.equal(done([planner(NOW - 5000, [run("claude -p go", { Cwd: HOC })]), planner(NOW - 1000, [])]), false, "a background dispatch keeps running while Neon works on");
+  const root = home();
+  conversation(root, "sys", [planner(NOW - 5000, [run("codex exec go", { Cwd: HOC })]), system(NOW - 2000)], NOW - 2000);
+  assert.equal(read(root).projects.hoc.dispatch.live, false);
+});
+
+test("dispatch detection: exact subcommands and flags only, never a mention, version or help", () => {
+  const cases = [
+    ['claude -p "go"', "claude"], ['cd G:/p && claude --print "go"', "claude"], ['"C:/x/claude.exe" -p go', "claude"], ["claude --model opus -p go", "claude"],
+    ['codex exec "go"', "codex"], ['timeout 600 codex exec go', "codex"], ["C:\\bin\\codex.cmd exec go", "codex"], ["codex -C G:/x exec go", "codex"],
+    ["$log = 'x'\\nclaude -p --model opus", "claude"], ["Set-Location G:/p\\r\\ncodex exec --sandbox read-only", "codex"],
+    ['echo codex exec', null], ['claude --version', null], ['claude -v', null], ['claude --help', null], ['claude.exe', null], ['claude "hi"', null],
+    ['codex --version', null], ['codex --help', null], ['codex.exe -V', null], ['codex exec --help', null], ['codex login', null],
+    ['grep -rn "claude -p" docs', null], ["cat <<'EOF'\ncodex exec x\nEOF", null], ["git status", null],
+  ];
+  for (const [command, target] of cases) assert.equal(dispatchTarget(command), target, command);
+});
+
+test("command analysis: location commands run in order, -C only on codex itself, prompt text is never a location", () => {
+  const a = analyzeCommand('cd "G:/a b"; Set-Location -LiteralPath \'G:/c\'\\npushd G:/d && git -C "G:/e" status; claude -p "cd G:/prompt; codex exec x"');
+  assert.deepEqual(a.dispatches, [{ target: "claude", dir: "G:\\d" }]);
+  assert.deepEqual(a.places, ["G:\\d"], "git ran in G:/d; its own -C never moves the shell");
+  assert.deepEqual(a.mentions, [' git -C "G:/e" status']);
+  assert.deepEqual(analyzeCommand("cd G:/p/OCR; codex exec -C ..\\Hoc-List go").dispatches, [{ target: "codex", dir: "G:\\p\\Hoc-List" }]);
+  assert.deepEqual(analyzeCommand("pushd G:/x; git status; popd; claude -p go", "G:/home").dispatches, [{ target: "claude", dir: "G:\\home" }]);
+  assert.deepEqual(analyzeCommand("cd sub; claude -p go").dispatches, [{ target: "claude", dir: null }], "relative with no base: unknown");
+  assert.deepEqual(analyzeCommand("cmd /c \"cd /d G:\\q && codex exec x\"").dispatches, [], "a nested shell string is one word: not followed");
+});
+
+test("cross-project: a dispatch belongs only to its single effective directory; focus only to projects with path evidence", () => {
+  const root = home();
+  conversation(root, "cross", [
+    planner(NOW - 3000, [{ name: "read_file", args: { Path: DAVINCI + "\\notes.md" } }]),
+    planner(NOW - 2000, [run(`git -C "${HOC}" status && cd "${OCR}" && codex exec "TASK: xem ${DAVINCI} và ${IZU}"`, { Cwd: IZU, toolSummary: "Giao" })]),
+    planner(NOW - 1000, [run("codex exec \"TASK: audit\"", { toolSummary: "Không rõ dự án" })]),
+  ], NOW - 1000);
+  const out = read(root).projects;
+  assert.deepEqual(Object.keys(out).sort(), ["davinci", "hoc", "izu", "ocr"]);
+  assert.deepEqual(out.ocr.dispatch, { target: "codex", label: "Giao việc Codex", live: true }, "codex ran after cd into OCR");
+  assert.equal(out.ocr.focus, "Đang điều phối");
+  for (const key of ["hoc", "izu", "davinci"]) assert.equal(out[key].dispatch, undefined, key + " never gets OCR's dispatch");
+  assert.equal(out.hoc.focus, "Đang kiểm chứng", "git -C named Hốc List: verify, not coordinate");
+  assert.equal(out.izu.focus, "Đang kiểm chứng", "git ran in the initial Cwd");
+  assert.equal(out.davinci.focus, "Đang khảo sát", "Davinci-edit was only read; the prompt naming it is not evidence");
+  assert.equal(out.izu.lastActivity, at(NOW - 2000), "the third, project-less dispatch touches nothing");
+});
+
+test("multi-project transcript: each project's activity is its own evidence time, never the conversation's", () => {
+  const root = home();
+  conversation(root, "two", [
+    planner(NOW - 3600000, [{ name: "read_file", args: { Path: OCR + "\\a.py" } }]),
+    planner(NOW - 1000, [{ name: "read_file", args: { Path: HOC + "\\b.ts" } }]),
+  ], NOW - 1000);
+  const out = read(root).projects;
+  assert.equal(out.hoc.active, true);
+  assert.equal(out.ocr.active, false, "OCR was touched an hour ago, Hốc List's fresh work is not broadcast to it");
+  assert.equal(out.ocr.lastActivity, at(NOW - 3600000));
+});
+
+test("root matching: case-insensitive, slash-agnostic, normalized, and only at an exact root or separator boundary", () => {
+  assert.deepEqual(matchRoots("g:/ai-workstation/localai/davinci-edit/main.py", ROOTS), ["davinci"]);
+  assert.deepEqual(matchRoots("G:\\AI-Workstation\\LocalAI\\Davinci-edit", ROOTS), ["davinci"]);
+  assert.deepEqual(matchRoots('cd "G:\\AI-Workstation\\LocalAI\\Davinci-edit" && dir', ROOTS), ["davinci"]);
+  assert.deepEqual(matchRoots("cd G:\\AI-Workstation\\LocalAI\\Davinci-edit && dir", ROOTS), ["davinci"]);
+  assert.deepEqual(matchRoots("G:/AI-Workstation/LocalAI/Davinci-edit-copy/main.py", ROOTS), []);
+  assert.deepEqual(matchRoots("G:/AI-Workstation/LocalAI/Davinci-editor", ROOTS), []);
+  assert.deepEqual(matchRoots("XG:/AI-Workstation/Projects/OCR/a", ROOTS), [], "a root must start at a boundary too");
+  assert.deepEqual(matchRoots("G:/AI-Workstation/Izu Office/visual-office/src", ROOTS), ["izu"]);
+  assert.deepEqual(matchRoots("G:\\\\AI-Workstation\\\\LocalAI\\\\Davinci-edit\\\\main.py", ROOTS), ["davinci"], "JSON-escaped double backslashes still match");
+  assert.deepEqual(matchRoots("G:\\\\AI-Workstation\\\\LocalAI\\\\Davinci-edit-copy", ROOTS), []);
+  // A spaced sibling folder and a `..` escape are both other folders.
+  assert.deepEqual(matchRoots("G:/AI-Workstation/LocalAI/Davinci-edit copy/a", ROOTS), [], "Davinci-edit copy/a");
+  assert.deepEqual(matchRoots('type "G:\\AI-Workstation\\LocalAI\\Davinci-edit copy\\a.py"', ROOTS), [], "quoted spaced sibling");
+  assert.deepEqual(matchRoots("G:/AI-Workstation/LocalAI/Davinci-edit/../Davinci-edit-copy/a", ROOTS), [], "Davinci-edit/../Davinci-edit-copy/a");
+  assert.deepEqual(matchRoots("G:/AI-Workstation/LocalAI/Davinci-edit-copy/../Davinci-edit/x", ROOTS), ["davinci"], "`..` back into the root does match");
+  // A key may carry its Git-registered worktrees; an unregistered sibling with the same prefix still never matches.
+  const withWorktrees = new Map([["hoc", [HOC, "G:\\AI-Workstation\\Projects\\Hoc-List-wt\\codex-guest-ux"]]]);
+  assert.deepEqual(matchRoots("G:\\AI-Workstation\\Projects\\Hoc-List-wt\\codex-guest-ux\\src\\a.ts", withWorktrees), ["hoc"]);
+  assert.deepEqual(matchRoots("G:\\AI-Workstation\\Projects\\Hoc-List-wt\\scratch\\a.ts", withWorktrees), []);
+  assert.deepEqual(matchRoots("G:\\AI-Workstation\\Projects\\Hoc-List-wt\\codex-guest-ux-fix\\a.ts", withWorktrees), []);
+  const root = home();
+  conversation(root, "copy", [
+    planner(NOW - 2000, [{ name: "read_file", args: { Path: "G:\\AI-Workstation\\LocalAI\\Davinci-edit-copy\\x.py" } }]),
+    planner(NOW - 1500, [{ name: "read_file", args: { Path: "G:\\AI-Workstation\\LocalAI\\Davinci-edit copy\\a" } }]),
+    planner(NOW - 1000, [{ name: "read_file", args: { Path: "G:\\AI-Workstation\\LocalAI\\Davinci-edit\\..\\Davinci-edit-copy\\a" } }]),
+    planner(NOW - 900, [run("codex exec go", { Cwd: "G:\\AI-Workstation\\LocalAI\\Davinci-edit\\..\\Davinci-edit-copy" })]),
+  ], NOW - 900);
+  assert.deepEqual(read(root), { projects: {} });
+});
+
+test("an oversized raw line is skipped before parsing; a torn first line of a tail is ignored", () => {
+  const big = JSON.stringify(planner(NOW, [{ name: "update_focus", args: { focus: "BIG", Path: OCR + "\\x" } }], { content: "z".repeat(MAX_LINE) }));
+  assert.ok(big.length > MAX_LINE);
+  assert.deepEqual(parseAntigravityTail(jsonl([big]), ROOTS, { fromStart: true }).projects, {});
+  const torn = parseAntigravityTail(jsonl([planner(NOW, [{ name: "update_focus", args: { focus: "TORN", Path: OCR } }])]), ROOTS);
+  assert.deepEqual(torn.projects, {}, "without fromStart the first line may be partial and is dropped");
+});
+
+test("missing, null, file-instead-of-folder and transcript-less homes are empty and not partial, never a throw", () => {
+  assert.deepEqual(readAntigravityActivity({ roots: ROOTS, now: NOW }), { projects: {} }, "no root given: nothing is read");
+  assert.deepEqual(read(null), { projects: {} });
+  assert.deepEqual(read(join(home(), "missing")), { projects: {} });
+  const file = home();
+  writeFileSync(join(file, "brain"), "not a folder");
+  assert.deepEqual(read(file), { projects: {} });
+  const empty = home();
+  mkdirSync(join(empty, "brain", "no-transcript"), { recursive: true });
+  conversation(empty, "garbage", ["{not json", "[]", "null"], NOW);
+  assert.deepEqual(read(empty), { projects: {} });
+});
+
+test("an unreadable Antigravity home or transcript (EACCES) is partial, not quiet", () => {
+  const denied = (path) => Object.assign(new Error("EACCES: permission denied, " + path), { code: "EACCES" });
+  assert.deepEqual(read(home(), { io: { readdir: (dir) => { throw denied(dir); } } }), { projects: {}, partial: true });
+  const root = home();
+  conversation(root, "ok", [planner(NOW - 1000, [{ name: "read_file", args: { Path: HOC + "\\a" } }])], NOW - 1000);
+  const blocked = conversation(root, "blocked", [planner(NOW - 500, [{ name: "read_file", args: { Path: OCR + "\\a" } }])], NOW - 500);
+  const out = read(root, { io: { readTail: (path) => { if (path === blocked) throw denied(path); return { text: jsonl([planner(NOW - 1000, [{ name: "read_file", args: { Path: HOC + "\\a" } }])]), fromStart: true }; } } });
+  assert.equal(out.partial, true);
+  assert.equal(out.projects.hoc.active, true, "the readable conversation still counts");
+  assert.equal(out.projects.ocr, undefined);
+});
+
+test("only the 8 newest conversations are read, and the newest one that touched a project wins", () => {
+  const root = home();
+  for (let i = 0; i < 10; i++) {
+    const path = i < 2 ? OCR + "\\a" : HOC + "\\a";
+    conversation(root, "c" + i, [planner(NOW, [{ name: i === 9 ? "view_file" : "update_focus", args: { focus: "focus " + i, Path: path } }])], NOW - (100 - i) * 60000);
+  }
+  const out = read(root).projects;
+  assert.equal(out.ocr, undefined, "the two oldest conversations are outside the newest 8");
+  assert.equal(out.hoc.focus, "Đang khảo sát", "conversation 9 (view_file) is the newest");
+});
+
+test("cached reader: an unchanged poll re-lists nothing within the TTL and parses nothing; a changed file is parsed once", () => {
+  const root = home();
+  const files = [0, 1, 2].map((i) => conversation(root, "k" + i, [planner(NOW - 1000, [{ name: "read_file", args: { Path: HOC + "\\a" } }])], NOW - 1000 - i));
+  const calls = { readdir: 0, stat: 0, readTail: 0 };
+  const io = {
+    readdir: (dir) => { calls.readdir += 1; return readdirSync(dir, { withFileTypes: true }); },
+    stat: (file) => { calls.stat += 1; return statSync(file); },
+  };
+  const reader = createAntigravityActivity({ root, io });
+  const first = reader({ roots: ROOTS, now: NOW });
+  assert.equal(first.projects.hoc.active, true);
+  assert.deepEqual([calls.readdir, reader.stats().parses], [1, 3]);
+  const second = reader({ roots: ROOTS, now: NOW + 3000 });
+  assert.deepEqual(second, first);
+  assert.deepEqual([calls.readdir, reader.stats().parses], [1, 3], "3 s later: no listing, no parse");
+  conversation(root, "k1", [planner(NOW + 4000, [run("claude -p go", { Cwd: HOC })])], NOW + 4000);
+  const third = reader({ roots: ROOTS, now: NOW + 6000 });
+  assert.equal(reader.stats().parses, 4, "only the changed transcript is parsed again");
+  assert.equal(third.projects.hoc.dispatch.live, true);
+  reader({ roots: ROOTS, now: NOW + 11000 });
+  assert.equal(calls.readdir, 2, "the brain/ listing refreshes after its 10 s TTL");
+  assert.equal(reader.stats().cached, files.length);
+  assert.deepEqual(createAntigravityActivity({ root, io }).stats(), { parses: 0, cached: 0 }, "each instance starts empty");
+});
+
+test("watcher roles: Neon from the injected source, Claude and Codex workers split by id, a failing source never breaks the payload", () => {
+  const claudeHome = home();
+  const codex = { observe: (id) => ({ agents: id === "izu" ? [
+    { agentId: "codex-t1", parentSessionId: "codex-p", state: "running", startedAt: at(NOW - 5000), lastActivityAt: at(NOW - 1000) },
+    { agentId: "a1", parentSessionId: "p", state: "running", startedAt: at(NOW - 4000) },
+    { agentId: "a2", parentSessionId: "p", state: "ended", startedAt: at(NOW - 3000) },
+  ] : [], lastPrompt: null }) };
+  const neon = { hoc: { active: true, lastActivity: at(NOW - 1000), focus: "Đang điều phối", dispatch: { target: "claude", label: "Giao việc Claude", live: true } } };
+  const base = { roots: ROOTS, claudeHome, now: NOW, activity: new AgentActivity(), codex, listWorktrees: () => [], sharedBrain: null };
+  const out = watchProjects({ ...base, antigravity: () => ({ projects: neon }) });
+  assert.deepEqual(out.projects.hoc.roles.neon, neon.hoc);
+  assert.deepEqual(out.projects.izu.roles.codex, { active: true, workers: 1, lastActivity: at(NOW - 1000) });
+  assert.deepEqual(out.projects.izu.roles.claude, { active: false, workers: 1 });
+  assert.deepEqual(out.projects.ocr.roles, { neon: { active: false }, claude: { active: false, workers: 0 }, codex: { active: false, workers: 0 } });
+  const failing = watchProjects({ ...base, antigravity: () => { throw new Error("boom"); } });
+  assert.deepEqual(failing.projects.hoc.roles.neon, { active: false });
+  assert.equal("partial" in failing.projects.hoc, false, "the Neon source never marks the Claude/agent sources partial");
+  const partial = watchProjects({ ...base, antigravity: () => ({ projects: neon, partial: true }) });
+  assert.deepEqual(partial.projects.ocr.roles.neon, { active: false, partial: true }, "an unreadable Antigravity home: Neon is unverified");
+  assert.equal(partial.projects.hoc.roles.neon.partial, true);
+  assert.equal("partial" in partial.projects.ocr, false, "the desk SOURCES marker is untouched");
+  assert.deepEqual(Object.keys(watchProjects({ ...base }).projects.hoc.roles.neon), ["active"], "an injected activity turns the host source off");
+  let seenRoots;
+  watchProjects({ ...base, listWorktrees: (root) => (root.endsWith("Hoc-List") ? ["G:\\AI-Workstation\\Projects\\Hoc-List-wt\\a"] : []), antigravity: ({ roots }) => { seenRoots = roots; return { projects: {} }; } });
+  assert.deepEqual(seenRoots.get("hoc"), [HOC, "G:\\AI-Workstation\\Projects\\Hoc-List-wt\\a"], "Neon sees each root plus its registered worktrees");
+  assert.deepEqual(seenRoots.get("ocr"), [OCR]);
+});

@@ -42,7 +42,9 @@ function write(home, root, records, { name = "session.jsonl", mtime } = {}) {
   utimesSync(file, when, when);
 }
 const newLedger = (options) => watch.createDelegationLedger?.(options); // old watcher has no ledger: the tests then exercise old behaviour
-const poll = (home, now, ledger, extra = {}) => watchProjects({ roots: ROOTS, claudeHome: home, now, ledger, ...extra });
+// Every host source is off: no ~/.codex, Shared Brain, Antigravity home or real `git worktree list` is ever touched.
+const poll = (home, now, ledger, extra = {}) =>
+  watchProjects({ roots: ROOTS, claudeHome: home, now, ledger, codex: null, sharedBrain: null, antigravity: null, listWorktrees: () => [], ...extra });
 const home = (tag) => mkdtempSync(join(tmpdir(), `izu-bg-${tag}-`));
 const bgRecords = [launch("tu_bg", T0), ack("tu_bg", T0 + 3000)];
 

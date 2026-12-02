@@ -1,0 +1,130 @@
+/* Sơ đồ luồng (/?view=map). Same paper/ink palette as the board; Neon is brass, Claude emerald, Codex steel. Hover and
+   selection change colour and opacity only (no transform, no stroke-width change), so nothing moves or resizes. */
+.office-board {
+  --neon:#9b6b2f; --neon-hi:#d49a2a; --claude:#285b46; --claude-hi:#3ab26a; --codex:#354f64; --codex-hi:#5b7f9c;
+}
+
+/* Which layout shows. The detail panel is the same element in both. */
+.board-layout[data-view="board"] > .flow-map { display:none; }
+.board-layout[data-view="map"] > nav, .board-layout[data-view="map"] > .board-center { display:none; }
+.board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 425px; }
+.flow-map { min-width:0; }
+.flow-map h2 { margin-bottom:16px; }
+
+.flow-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; margin-bottom:14px; }
+.flow-summary { display:inline-flex; align-items:center; gap:9px; padding:5px 14px; border:1px solid var(--rule); border-radius:999px; background:var(--surface); font-size:15px; font-variant-numeric:tabular-nums; }
+.flow-summary i { width:9px; height:9px; border-radius:50%; background:#9a9a90; }
+.flow-summary[data-state="connected"] i { background:var(--claude-hi); }
+.flow-summary[data-state="stale"] i, .flow-summary[data-state="unavailable"] i { background:var(--neon-hi); }
+.flow-summary[data-state="demo"] i { background:var(--neon-hi); box-shadow:0 0 0 2px #fbf3dc, 0 0 0 3px var(--neon-hi); }
+.flow-demo { min-height:36px; padding:4px 14px; border:1px solid var(--rule); border-radius:5px; background:transparent; color:var(--quiet); font-size:15px; }
+.flow-demo:hover { color:var(--ink); border-color:#b9c9b6; }
+.flow-demo[aria-pressed="true"] { background:#fbf3dc; border-color:var(--neon-hi); color:var(--amber); }
+.flow-banner { margin-bottom:14px; padding:10px 16px; border:1px solid #e0cf9f; border-left:4px solid var(--neon-hi); border-radius:5px; background:#fbf3dc; color:var(--amber); font-size:16px; font-weight:600; }
+.flow-banner[hidden] { display:none; }
+
+/* Blueprint stage. */
+.flow-stage { padding:10px; border:1px solid var(--rule); border-radius:6px; background:var(--paper); }
+.flow-svg { display:block; width:100%; height:auto; border-radius:4px; background:var(--surface); font-family:"Segoe UI", sans-serif; }
+.flow-svg [hidden] { display:none; }
+.flow-grid-line { fill:none; stroke:#eeeadc; stroke-width:.6; }
+.flow-grid-dot { fill:#d9d6c7; }
+
+/* Traces. A paper-coloured bed under each trace gives crossings a bridged, drafted look. */
+.flow-bed { fill:none; stroke:var(--surface); stroke-width:5; }
+.flow-trace { fill:none; stroke:var(--ink); stroke-width:1; stroke-linecap:round; stroke-linejoin:round; }
+.flow-link { opacity:.2; }
+.flow-link[data-from="neon"] .flow-trace { stroke:var(--neon); }
+.flow-link[data-from="claude"] .flow-trace { stroke:var(--claude); }
+.flow-link[data-from="codex"] .flow-trace { stroke:var(--codex); }
+.flow-link[data-state="recent"] { opacity:.72; }
+.flow-link[data-state="recent"] .flow-trace { stroke-width:1.75; }
+.flow-link[data-state="running"] { opacity:1; }
+.flow-link[data-state="running"] .flow-trace { stroke-width:2.75; stroke-dasharray:10 8; }
+.flow-link[data-from="neon"][data-state="running"] .flow-trace { stroke:var(--neon-hi); }
+.flow-link[data-from="claude"][data-state="running"] .flow-trace { stroke:var(--claude-hi); }
+.flow-link[data-from="codex"][data-state="running"] .flow-trace { stroke:var(--codex-hi); }
+.flow-link[data-hot] { opacity:1; }
+.flow-link[data-state="quiet"][data-hot] { opacity:.6; }
+.flow-svg[data-focus] .flow-link { opacity:.07; }
+.flow-svg[data-focus] .flow-link[data-lit] { opacity:1; }
+.flow-svg[data-focus] .flow-link[data-lit][data-state="quiet"] { opacity:.55; }
+
+/* Signal packets travel along the exact trace (SMIL animateMotion); they exist only while a link runs. */
+.flow-pulse { fill:var(--ink); stroke:var(--surface); stroke-width:1.5; }
+.flow-link[data-from="neon"] .flow-pulse { fill:var(--neon-hi); }
+.flow-link[data-from="claude"] .flow-pulse { fill:var(--claude-hi); }
+.flow-link[data-from="codex"] .flow-pulse { fill:var(--codex-hi); }
+@media (prefers-reduced-motion: no-preference) {
+  .flow-svg[data-connection="connected"] .flow-link[data-state="running"] .flow-trace,
+  .flow-svg[data-connection="demo"] .flow-link[data-state="running"] .flow-trace { animation:flow-dash .9s linear infinite; }
+}
+@media (prefers-reduced-motion: reduce) { .flow-pulse { display:none; } }
+.flow-svg:not([data-connection="connected"]):not([data-connection="demo"]) .flow-pulse { display:none; }
+@keyframes flow-dash { to { stroke-dashoffset:-18; } }
+
+/* Label pills on running traces: one line, already redacted and capped by the model. */
+.flow-pill rect { fill:var(--surface); stroke:var(--neon-hi); stroke-width:1; }
+.flow-pill text { fill:var(--ink); font-size:12.5px; font-weight:600; }
+
+/* Nodes. */
+.flow-node { cursor:pointer; outline:none; }
+.flow-node-box { fill:var(--surface); stroke:#c9c6b6; stroke-width:1.5; }
+.flow-node:hover .flow-node-box { fill:#f3f1e6; stroke:var(--ink); }
+.flow-node:focus-visible .flow-node-box { stroke:#36765b; stroke-dasharray:5 3; }
+.flow-node[aria-pressed="true"] .flow-node-box { fill:var(--active); stroke:var(--claude); }
+.flow-node[data-tone="unknown"] .flow-node-box { stroke-dasharray:4 3; }
+.flow-node-name { fill:var(--ink); font-size:16px; font-weight:650; }
+.flow-node-role { fill:var(--quiet); font-size:11.5px; font-weight:650; letter-spacing:.08em; text-transform:uppercase; }
+.flow-node-status { fill:var(--quiet); font-size:13px; font-variant-numeric:tabular-nums; }
+.flow-node-bar { fill:var(--quiet); }
+.flow-node[data-id="neon"] .flow-node-bar { fill:var(--neon); }
+.flow-node[data-id="claude"] .flow-node-bar { fill:var(--claude); }
+.flow-node[data-id="codex"] .flow-node-bar { fill:var(--codex); }
+.flow-node[data-kind="agent"][data-tone="quiet"] .flow-node-bar, .flow-node[data-kind="agent"][data-tone="unknown"] .flow-node-bar { opacity:.35; }
+.flow-node[data-id="neon"][data-tone="running"] .flow-node-status { fill:var(--neon); }
+.flow-node[data-id="claude"][data-tone="running"] .flow-node-status, .flow-node[data-kind="project"][data-tone="running"] .flow-node-status { fill:var(--claude); }
+.flow-node[data-id="codex"][data-tone="running"] .flow-node-status { fill:var(--codex); }
+.flow-node-lamp { fill:transparent; stroke:#6c7866; stroke-width:1; }
+.flow-node[data-tone="running"] .flow-node-lamp { fill:var(--claude); stroke:var(--claude); }
+.flow-node[data-tone="recent"] .flow-node-lamp { fill:#9bb59f; stroke:#6c8a72; }
+.flow-node[data-tone="unknown"] .flow-node-lamp { stroke:var(--stale); stroke-dasharray:2 2; }
+.flow-gate rect { fill:#fbf3dc; stroke:var(--neon-hi); stroke-width:1; }
+.flow-gate text { fill:var(--amber); font-size:11.5px; font-weight:700; }
+
+/* Narrow screens: a stacked strip and cards replace the schematic. */
+.flow-strip, .flow-cards { display:none; }
+.flow-strip { margin:0; padding:0; list-style:none; gap:8px; }
+.flow-chip { display:grid; gap:1px; padding:10px 14px; border:1px solid var(--rule); border-left:4px solid var(--quiet); border-radius:5px; background:var(--surface); min-width:0; }
+.flow-chip[data-agent="neon"] { border-left-color:var(--neon); }
+.flow-chip[data-agent="claude"] { border-left-color:var(--claude); }
+.flow-chip[data-agent="codex"] { border-left-color:var(--codex); }
+.flow-chip-role, .flow-chip-status { color:var(--quiet); font-size:14px; }
+.flow-chip[data-tone="running"] .flow-chip-status { color:var(--claude); font-weight:600; }
+.flow-chip-focus { font-size:14px; overflow-wrap:anywhere; }
+.flow-chip-focus[hidden] { display:none; }
+.flow-cards { margin-top:14px; gap:8px; }
+.flow-card { width:100%; min-width:0; display:grid; grid-template-columns:auto minmax(0, 1fr); column-gap:10px; align-items:center; padding:10px 14px; border:1px solid var(--rule); border-radius:5px; background:var(--surface); text-align:left; }
+.flow-card > :not(.flow-card-lamp) { grid-column:2; overflow-wrap:anywhere; }
+.flow-card:hover, .flow-card[aria-pressed="true"] { background:var(--active); border-color:#ccd7c5; }
+.flow-card-lamp { grid-row:1 / span 4; width:9px; height:9px; border:1px solid #6c7866; border-radius:50%; }
+.flow-card[data-tone="running"] .flow-card-lamp { background:var(--claude); border-color:var(--claude); }
+.flow-card[data-tone="recent"] .flow-card-lamp { background:#9bb59f; border-color:#6c8a72; }
+.flow-card[data-tone="unknown"] .flow-card-lamp { border-style:dashed; border-color:var(--stale); }
+.flow-card-status, .flow-card-route { color:var(--quiet); font-size:14px; line-height:1.35; }
+.flow-card-route:empty { display:none; }
+.flow-card[data-tone="running"] .flow-card-route { color:var(--claude); font-weight:600; }
+.flow-card-gate { justify-self:start; margin-top:4px; padding:1px 8px; border:1px solid var(--neon-hi); border-radius:4px; background:#fbf3dc; color:var(--amber); font-size:13px; font-weight:650; }
+.flow-card-gate[hidden] { display:none; }
+
+@media (max-width:1400px) {
+  .board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 300px; }
+}
+@media (max-width:1050px) {
+  .board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr); }
+  .board-layout[data-view="map"] .board-detail { grid-column:1; border-left:0; padding-left:0; }
+}
+@media (max-width:760px) {
+  .flow-stage { display:none; }
+  .flow-strip, .flow-cards { display:grid; }
+}

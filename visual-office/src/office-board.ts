@@ -1,16 +1,23 @@
 import "./office-board.css";
+import "./flow-map.css";
 import { createWatchFeed } from "./watch-feed.ts";
 import { boardRooms, boardView, projectDetail, type BoardView, type BrainDetail } from "./board-model.ts";
+import { createFlowMap } from "./flow-map.ts";
 import { mountLegacyNotice } from "./legacy-notice.ts";
-import { routeFor } from "./route.ts";
+import { routeFor, searchForView, type OfficeView } from "./route.ts";
 
-// The only office view (/, /?scene=board and the retired 2d/v1/v2/studio aliases): read-only, laid out as
-// projects | active projects and latest handoffs | selected project. No dispatch, no chat, no writes.
-document.title = "Izu Office · Bảng giao việc";
+// The office page (/, /?scene=board and the retired 2d/v1/v2/studio aliases): read-only, laid out as
+// projects | active projects and latest handoffs | selected project, or (/?view=map) as the signal flow map beside the same
+// selected-project panel. No dispatch, no chat, no writes.
+const VIEW_TITLES: Record<OfficeView, string> = { board: "Bảng giao việc", map: "Sơ đồ luồng" };
 document.body.className = "office-board";
 document.body.innerHTML = `
   <header class="board-top">
     <span class="board-brand"><span class="board-mark" aria-hidden="true"></span>Izu Office</span>
+    <nav class="board-views" aria-label="Chế độ xem">
+      <button type="button" data-view="board" aria-pressed="true">Bảng giao việc</button>
+      <button type="button" data-view="map" aria-pressed="false">Sơ đồ luồng</button>
+    </nav>
     <aside>
       <span class="board-connection" data-state="connecting" role="status"><i aria-hidden="true"></i><span>Đang kết nối</span></span>
     </aside>
@@ -21,7 +28,10 @@ document.body.innerHTML = `
       <p class="board-sync">Chưa nhận dữ liệu.</p>
     </div>
     <p class="board-notice" role="status" hidden></p>
-    <div class="board-layout">
+    <div class="board-layout" data-view="board">
+      <section class="flow-map" aria-labelledby="flow-map-title">
+        <h2 id="flow-map-title">Luồng tín hiệu</h2>
+      </section>
       <nav aria-labelledby="board-projects-title">
         <h2 id="board-projects-title">Dự án</h2>
         <div class="board-rooms"></div>
@@ -59,6 +69,9 @@ const activeSummary = $(".board-center .board-secondary");
 const tbody = $<HTMLTableSectionElement>("tbody");
 const handoffEmpty = $(".board-empty");
 const detailBox = $(".board-detail-body");
+const layout = $(".board-layout");
+const heading = $("h1");
+const viewButtons = new Map([...document.querySelectorAll<HTMLButtonElement>(".board-views button")].map((button) => [button.dataset.view as OfficeView, button]));
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: { class?: string; text?: string; data?: Record<string, string>; attrs?: Record<string, string> } = {}, ...children: Node[]): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -88,13 +101,32 @@ function select(id: string): void {
   selected = id;
   paintSelection();
   paintDetail();
+  paintMap();
 }
 // Built once, outside render(): a poll never recreates it after it is dismissed.
-mountLegacyNotice(main, routeFor(location.search).legacy, () => navButtons.get(selected));
+mountLegacyNotice(main, routeFor(location.search).legacy, () => (view === "map" ? viewButtons.get("map") : navButtons.get(selected)));
 document.addEventListener("click", (event) => {
   const target = (event.target as Element).closest<HTMLElement>("button[data-room]");
   if (target?.dataset.room) select(target.dataset.room);
 });
+
+// One page, two layouts. Switching keeps the selection and the poller, and only rewrites the `view` query parameter.
+const flowMap = createFlowMap(select);
+$(".flow-map").append(flowMap.root);
+let view: OfficeView = routeFor(location.search).view;
+function setView(next: OfficeView, updateUrl: boolean): void {
+  view = next;
+  layout.dataset.view = next;
+  setText(heading, VIEW_TITLES[next]);
+  document.title = "Izu Office · " + VIEW_TITLES[next];
+  for (const [id, button] of viewButtons) button.setAttribute("aria-pressed", String(id === next));
+  if (updateUrl) history.replaceState(history.state, "", location.pathname + searchForView(location.search, next) + location.hash);
+  paintMap();
+}
+for (const [id, button] of viewButtons) button.addEventListener("click", () => { if (id !== view) setView(id, true); });
+function paintMap(): void {
+  if (view === "map") flowMap.render(feed.connection, feed.snapshot, Date.now(), selected);
+}
 
 let lastView = "";
 let lastDetail = "";
@@ -175,9 +207,11 @@ function brainSection(brain: BrainDetail | null): HTMLElement {
 function render(): void {
   paintView(boardView(feed.connection, feed.snapshot, Date.now()));
   paintDetail();
+  paintMap();
 }
 
 const feed = createWatchFeed(render);
+setView(view, false);
 render();
 select(selected);
 feed.start();
