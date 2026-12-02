@@ -1,8 +1,9 @@
-# Izu Office Visual Prototype
+# Izu Office Work Board
 
-Izu Office is a viewer-only 2D office that reads the local watcher from startup.
-The app binds to Windows loopback and uses local assets. Each room shows its
-current activity in text below the floor plan.
+Izu Office is a TypeScript and Vite Work Board that reads the local session watcher.
+The app binds to Windows loopback and shows the last observed activity for each watched project.
+The optional Windows runner uses [the Python Windows Job helper](../izu_office/windows_job.py)
+to manage its process tree.
 
 ## Run on Windows
 
@@ -11,7 +12,7 @@ the local server is running and lets you start it, open the board, or stop it.
 Closing the control window leaves the server running. The control window uses the
 existing launcher and disables both buttons if another process is using port 4173.
 
-From the Izu Office repository root, use Node.js 22.18 or newer.
+Run the launcher from the repository root with Node.js 22.18 or newer. The optional runner also needs Python 3.12 on `PATH`.
 
 ```powershell
 # First run installs the locked packages in the ignored lab with scripts disabled.
@@ -31,50 +32,51 @@ lists the relative paths, says how to refresh the lab, and exits with code **3**
 The running server and the lab are never changed by this check.
 
 Daily launch: `.\visual-office\Start-VisualOffice.ps1`, then open
-[Izu Office on localhost](http://127.0.0.1:4173/). The Work Board is the only daily
-view; old scene bookmarks open the board. The explicit `?phase4a-runner` and
+[Izu Office on localhost](http://127.0.0.1:4173/). The Work Board opens by default,
+including from old scene bookmarks. Use `?view=map` to open the signal flow map.
+The explicit `?phase4a-runner` and
 `?phase4a-smoke` entries open a separate runner page. Stop Vite
 with Ctrl+C in its terminal. The script stages source and dependencies under
 `runs/phase3a-lab/app`.
 
-The [Work Board](http://127.0.0.1:4173/) lists the six watched projects
-(`hoc`, `cotk`, `davinci`, `auto`, `ocr`, `izu`). Select a project to inspect its last observed activity.
+The board lists six built-in projects (`hoc`, `cotk`, `davinci`, `auto`, `ocr`, `izu`)
+followed by any additional projects discovered through the Shared Brain index.
+Select a project to inspect its last observed activity.
 Its connection badge separates a quiet office from stale or unavailable data.
-See the [2D quickstart](../specs/007-office-2d/quickstart.md) and the
-[migration handoff](../specs/007-office-2d/handoff.md) for live verification and
-the status of each renderer.
-
-Spec 005 (viewer-only office) removed task assignment: there is no composer,
-task queue, CLI launcher or in-app DeepSeek run, and the app has no assignment feature (only the untouched spec 001 Codex runner remains, reachable at `?phase4a-runner`).
-Data already saved in the browser by older versions is left untouched but no
-longer read. Live presence is described under "Chỉ xem".
-
-See [the reference comparison](PHASE-3B.md) for the design changes.
+The [2D migration handoff](../specs/007-office-2d/handoff.md) records the transition to the board.
 
 ## Verify
 
-After staging, run these commands from the Izu Office repository root.
+Run these commands from the Izu Office repository root with the locked npm dependencies
+available in `visual-office/`.
 
 ```powershell
-npm.cmd --prefix .\runs\phase3a-lab\app test
-npm.cmd --prefix .\runs\phase3a-lab\app run build
+npm.cmd --prefix .\visual-office run typecheck
+npm.cmd --prefix .\visual-office test
+npm.cmd --prefix .\visual-office run build
 python -B -m unittest discover -s tests
 ```
 
-The JavaScript tests cover watcher projection, the work board, entry routing and the runner.
-The retired 2D/Chibi (Pixi) renderer source has been removed from the repository,
-and the launcher clears it from an older staged lab. The board and runner load
-none of the old art, and the build excludes the old public asset directory.
+The JavaScript tests cover watcher projection, the Work Board, entry routing, and the runner.
+The Python tests exercise Windows process-tree cleanup with synthetic processes.
 
-See [third-party attribution](THIRD_PARTY.md) for the historical renderer and art.
+## History
+
+On a fresh start, the launcher clears retired Pixi files and the old public asset directory
+from an older staged lab. The design comparison, third-party attribution, and OfficeAI MIT
+notice are preserved in Git history. To read the attribution and license at the last
+revision before cleanup, run these commands from the repository root.
+
+```powershell
+git show d0586b93efd586020d2a197c81fd82467e0a0429:visual-office/THIRD_PARTY.md
+git show d0586b93efd586020d2a197c81fd82467e0a0429:visual-office/public/OfficeAI-LICENSE.txt
+```
 
 ## Chỉ xem (spec 005)
 
 Mở ứng dụng qua `Start-VisualOffice.ps1` và truy cập `http://127.0.0.1:4173/`.
-Văn phòng chỉ để xem: không có khung giao việc, hàng đợi, nút mở CLI hay
-chạy DeepSeek trong app, và app không có tính năng giao việc (chỉ còn runner Codex của spec 001, vào bằng `?phase4a-runner`). Dữ liệu đã lưu trong trình
-duyệt bởi bản cũ được giữ nguyên nhưng không còn được đọc. `cli-bridge.mjs` chỉ còn giữ danh
-sách gốc dự án đã xác minh và `observeSessions` (đọc chỉ-đọc).
+Bảng hiển thị hoạt động theo dõi ở chế độ chỉ đọc. Runner Codex có trang riêng tại
+`?phase4a-runner`.
 
 Trang đọc `GET /__izu/watch` trên loopback mỗi 3 giây khi tab đang mở.
 Nhãn **Hoạt động gần đây** nghĩa là transcript Claude Code mới nhất được
@@ -83,7 +85,8 @@ nghĩa là watcher đang ghi nhận agent con hoặc lượt giao việc đang c
 Khi nguồn gián đoạn, phòng hiện **Chưa có dữ liệu** và ô chi tiết đánh
 dấu bản ghi cuối nếu có. Chọn phòng để xem số agent con và lượt giao việc.
 
-Bảng theo dõi 6 dự án (`watchRoots` trong `session-watch.mjs`, chỉ đọc):
+Sáu dự án mặc định nằm trong `watchRoots` của `session-watch.mjs`.
+Watcher bổ sung dự án chỉ đọc từ chỉ mục Shared Brain khi có dữ liệu.
 
 - Hốc List: `G:\AI-Workstation\Projects\Hoc-List` (chỉ đọc).
 - COTK: `G:\AI-Workstation\Projects\COTK`.

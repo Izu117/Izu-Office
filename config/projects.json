@@ -1,5 +1,0 @@
-{
-  "auto-cotk": {"candidates": [], "selected": null, "paths": [], "protected": ["assets"], "boundaries": ["synthetic only"], "checks": []},
-  "hoc-list": {"label": "Hoc-List fixture — Hốc List","candidates": [], "selected": null, "paths": [], "protected": ["production"], "boundaries": ["synthetic only"], "checks": []},
-  "lora": {"candidates": [], "selected": null, "paths": [], "protected": ["datasets"], "boundaries": ["Himoe disabled"], "checks": []}
-}

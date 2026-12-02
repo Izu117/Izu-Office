@@ -78,7 +78,7 @@ if ($listener) {
 }
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 # Files retired by spec 005 step 1 and by the 2D/Pixi renderer removal. Remove them from an older staged copy so
-# stale modules and tests cannot run.
+# stale modules, tests, and public assets are cleared.
 $retired = 'deepseek-bridge.mjs', 'Open-ProjectCli.ps1', 'src/task-queue.ts', 'src/worker-pool.ts',
     'tests/activity-feed.test.mjs', 'tests/deepseek-bridge.test.mjs', 'tests/deepseek-ui.test.mjs', 'tests/fixtures/stub-opencode.mjs',
     'src/vendor', 'src/main.ts', 'src/style.css', 'src/demo.ts', 'src/rail-toggle.ts', 'src/activity-scene.ts', 'src/layout.ts',
@@ -88,7 +88,7 @@ $retired = 'deepseek-bridge.mjs', 'Open-ProjectCli.ps1', 'src/task-queue.ts', 's
     'tests/idle-behavior.test.mjs', 'tests/layout.test.mjs', 'tests/lighting.test.mjs', 'tests/props.test.mjs',
     'tests/scene-paths.test.mjs', 'tests/scene-v2.test.mjs', 'tests/sharp-scale.test.mjs', 'tests/variants.test.mjs',
     'tests/walk-motion.test.mjs', 'tests/wall-clock.test.mjs', 'tests/walls.test.mjs', 'tests/workstations.test.mjs',
-    'public/static/props/dais.png', 'public/static/props/plant_small.png'
+    'public'
 foreach ($file in $retired) {
     Remove-Item -LiteralPath (Join-Path $app $file) -Recurse -Force -ErrorAction SilentlyContinue
 }

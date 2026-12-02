@@ -131,8 +131,9 @@ ConvertTo-Json -Compress -InputObject @($retired)
 const RETIRED = ["src/vendor", "src/main.ts", "src/style.css", "src/demo.ts", "src/rail-toggle.ts", "src/activity-scene.ts", "src/layout.ts",
   "src/lighting.ts", "src/ambient-motion.ts", "src/workstations.ts", "src/sharp-scale.ts", "src/day-night.ts", "src/idle-behavior.ts",
   "src/wall-clock.ts", "src/scene-v2.ts", "tests/scene-v2.test.mjs", "tests/layout.test.mjs", "tests/walk-motion.test.mjs",
-  "public/static/props/dais.png", "public/static/props/plant_small.png"];
-const LIVE = ["src/entry.ts", "src/route.ts", "src/runner-page.ts", "src/office-board.ts", "src/legacy-notice.ts", "src/presence.ts"];
+  "public"];
+const LIVE = ["src/entry.ts", "src/route.ts", "src/runner-page.ts", "src/office-board.ts", "src/legacy-notice.ts", "src/presence.ts",
+  "src/studio-live.ts", "src/office-2d.css", "tests/office-2d.test.mjs"];
 
 test("the retired 2D/Pixi files stay out of the checkout, and the launcher removes them from an older staged lab", () => {
   const checkout = dirname(launcher);
@@ -142,8 +143,10 @@ test("the retired 2D/Pixi files stay out of the checkout, and the launcher remov
   const root = mkdtempSync(join(tmpdir(), "izu-lab-cleanup-"));
   try {
     const lab = join(root, "app");
-    const stale = [...RETIRED.filter((name) => name !== "src/vendor"), "src/vendor/office-ai/renderer/OfficeScene.ts"];
-    const kept = [...LIVE, "public/static/props/arcade.png", "tests/board.test.mjs"];
+    const stale = [...RETIRED.filter((name) => name !== "src/vendor" && name !== "public"),
+      "src/vendor/office-ai/renderer/OfficeScene.ts", "public/static/props/dais.png", "public/static/props/arcade.png",
+      "public/static/chibi/expert.png", "public/OfficeAI-LICENSE.txt"];
+    const kept = [...LIVE, "tests/board.test.mjs"];
     for (const name of [...stale, ...kept]) {
       mkdirSync(dirname(join(lab, name)), { recursive: true });
       writeFileSync(join(lab, name), name);

@@ -1,8 +1,0 @@
-{
-  "version": 2,
-  "rooms": [
-    {"project_id":"cotk-restoration","host":"izu-fixture","repository":"synthetic:cotk","protected":["assets"],"slots":1,"budget":20},
-    {"project_id":"hoc-list","host":"izu-fixture","repository":"synthetic:hoc","protected":["production"],"slots":1,"budget":20},
-    {"project_id":"ai-trainer","host":"himoe-disabled","repository":"synthetic:trainer","protected":["datasets"],"slots":1,"budget":20}
-  ]
-}
