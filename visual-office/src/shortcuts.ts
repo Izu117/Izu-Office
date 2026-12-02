@@ -1,6 +1,6 @@
 /**
- * Global single-key shortcuts for the office page: N composer, M board / map, G next pending gate, 1–6 projects in board
- * order. Pure: the page decides what each action does. A modifier, a held key, an open composer or typing in a field
+ * Global single-key shortcuts for the office page: N composer, M board / map, G next pending gate, 1–9 projects in board
+ * order (the six fixed projects keep 1–6; discovered ones follow). Pure: the page decides what each action does. A modifier, a held key, an open composer or typing in a field
  * always wins, so a shortcut never steals a keystroke.
  */
 export type ShortcutAction =
@@ -39,7 +39,7 @@ export function resolveShortcut(event: ShortcutEvent, state: { composerOpen: boo
     case "m": case "M": return { kind: "toggle-view" };
     case "g": case "G": return { kind: "next-gate" };
   }
-  if (/^[1-6]$/.test(event.key)) {
+  if (/^[1-9]$/.test(event.key)) {
     const projectId = state.projectIds[Number(event.key) - 1];
     if (projectId) return { kind: "select-project", projectId };
   }

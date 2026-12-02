@@ -1,13 +1,16 @@
-import { rooms, type RoomConfig } from "./office-rooms.ts";
+import { rooms, roomsFor, watchKeys, type RoomConfig } from "./office-rooms.ts";
 import { boardRooms } from "./board-model.ts";
 import type { Connection, Desk, OfficeSnapshot } from "./office-snapshot.ts";
 
 /**
- * Pure projection of the watcher snapshot for the signal flow map (/?view=map): three agent hubs, the six watched projects
- * and the fixed set of directed links between them. No DOM. Only a connected snapshot can mark anything "running"; the
- * preview scenario is generated here, flagged `isDemo`, and never mixes with real data.
+ * Pure projection of the watcher snapshot for the signal flow map (/?view=map): the three core agent hubs plus any running or
+ * recent dynamic lanes (non-sol Codex models, office-agents.json CLIs), the watched projects (the six rooms plus any the
+ * watcher discovered) and the directed links between them. No DOM. Only a connected snapshot can mark anything "running";
+ * the preview scenario is generated here, flagged `isDemo`, and never mixes with real data.
  */
-export type AgentId = "neon" | "claude" | "codex";
+export type CoreAgentId = "neon" | "claude" | "codex";
+/** A core id or a dynamic lane id from the watcher (validated by office-snapshot.ts). */
+export type AgentId = string;
 export type FlowTone = "running" | "recent" | "quiet" | "unknown";
 export type LinkState = "running" | "recent" | "quiet";
 /**
@@ -15,11 +18,13 @@ export type LinkState = "running" | "recent" | "quiet";
  * WATCHDOG_MS. Both are present only when the start time is known.
  */
 export type Timer = { elapsedMs?: number; watchdog?: boolean };
+/** One agent column entry. `slot` (0..MAX_EXTRA_LANES-1) is set on dynamic lanes only and picks their hue. */
+export type AgentSpec = { id: AgentId; name: string; short: string; role: string; slot?: number; model?: string };
 /**
  * `focus` (live or preview, running only): what the agent is doing, taken from its longest-running labelled link
- * (project links first, then Neon's hub links). Always a fixed watcher label, never free text.
+ * (project links first, then hub links). Always a fixed watcher label, never free text.
  */
-export type FlowAgent = { id: AgentId; name: string; role: string; tone: FlowTone; count: number; statusText: string; focus?: string } & Timer;
+export type FlowAgent = AgentSpec & { tone: FlowTone; count: number; statusText: string; focus?: string } & Timer;
 export type FlowProject = { id: string; name: string; tone: FlowTone; activeAgents: AgentId[]; gateCount: number; shortStatus: string };
 export type FlowLink = { id: string; from: AgentId; to: string; state: LinkState; label?: string } & Timer;
 export type FlowMap = {
@@ -29,15 +34,17 @@ export type FlowMap = {
   summary: string;
   agents: FlowAgent[];
   projects: FlowProject[];
-  /** Always the same links in the same order (see linkIds), so a renderer can build them once. */
+  /** The links of linkIds(projects, agents), in that order, so a renderer can build them once per topology. */
   links: FlowLink[];
 };
 
-export const AGENTS: readonly { id: AgentId; name: string; short: string; role: string }[] = [
+export const AGENTS: readonly (AgentSpec & { id: CoreAgentId })[] = [
   { id: "neon", name: "Antigravity · Neon", short: "Neon", role: "Điều phối" },
   { id: "claude", name: "Claude · Opus 5.5", short: "Opus", role: "Lead Coder" },
   { id: "codex", name: "Codex · gpt-6.2-sol", short: "Codex", role: "Backend & Audit" },
 ];
+/** At most this many dynamic lanes are drawn (8 agents in all), sorted by id. */
+export const MAX_EXTRA_LANES = 5;
 /** Activity older than this is quiet rather than recent. */
 export const RECENT_MS = 15 * 60 * 1000;
 export const DEMO_BANNER = "Chế độ xem thử mô phỏng — không phải dữ liệu thật";
@@ -65,135 +72,190 @@ function annotate(run: Run | undefined, now: number): { label?: string } & Timer
 const RANK: Record<FlowTone, number> = { unknown: -1, quiet: 0, recent: 1, running: 2 };
 const strongest = (states: LinkState[]): LinkState => states.reduce<LinkState>((best, s) => (RANK[s] > RANK[best] ? s : best), "quiet");
 const linkId = (from: AgentId, to: string) => `${from}-${to}`;
+export const projectLinkId = (from: AgentId, to: string) =>
+  AGENTS.some((agent) => agent.id === from) && watchKeys.includes(to) ? linkId(from, to) : `${from}:${to}`;
+export const isProjectLink = ({ id, from, to }: Pick<FlowLink, "id" | "from" | "to">) => id === projectLinkId(from, to);
 
-/** Hub links first (Neon → Claude, Neon → Codex), then Neon, Claude, Codex → each project in board order. */
-export function linkIds(list: readonly RoomConfig[] = rooms): { id: string; from: AgentId; to: string }[] {
-  const hubs = [{ id: linkId("neon", "claude"), from: "neon" as const, to: "claude" }, { id: linkId("neon", "codex"), from: "neon" as const, to: "codex" }];
-  return [...hubs, ...boardRooms(list).flatMap((room) => AGENTS.map((agent) => ({ id: linkId(agent.id, room.id), from: agent.id, to: room.id })))];
+/** Hub links first (Neon → each other agent), then every agent → each project in board order. */
+export function linkIds(list: readonly RoomConfig[] = rooms, agents: readonly { id: AgentId }[] = AGENTS): { id: string; from: AgentId; to: string }[] {
+  const hubs = agents.filter((agent) => agent.id !== "neon").map((agent) => ({ id: linkId("neon", agent.id), from: "neon", to: agent.id }));
+  return [...hubs, ...boardRooms(list).flatMap((room) => agents.map((agent) => ({ id: projectLinkId(agent.id, room.id), from: agent.id, to: room.id })))];
 }
 
-const byRecency = (active: boolean, lastAt: number | undefined, now: number): LinkState =>
-  active ? "running" : lastAt !== undefined && now - lastAt >= 0 && now - lastAt <= RECENT_MS ? "recent" : "quiet";
+const fresh = (lastAt: number | undefined, now: number) => lastAt !== undefined && now - lastAt >= 0 && now - lastAt <= RECENT_MS;
+const byRecency = (active: boolean, lastAt: number | undefined, now: number): LinkState => (active ? "running" : fresh(lastAt, now) ? "recent" : "quiet");
+
+/** "claude-opus-5-5" → "Opus 5.5"; any other allowlisted model is shown as is. */
+const claudeModelName = (model: string) => {
+  const match = /^claude-([a-z]+)-(\d+)-(\d+)(?:$|-)/i.exec(model);
+  return match ? `${match[1][0].toUpperCase()}${match[1].slice(1).toLowerCase()} ${match[2]}.${match[3]}` : model;
+};
+
+/**
+ * The agent column: the three core agents (Claude and Codex named after the newest model the watcher observed, when any),
+ * then up to MAX_EXTRA_LANES dynamic lanes that are running or were active within RECENT_MS on any listed project.
+ */
+export function flowAgents(snapshot: OfficeSnapshot | null, now: number, list: readonly RoomConfig[] = roomsFor(snapshot)): AgentSpec[] {
+  const desks = boardRooms(list).map((room) => snapshot?.desks[room.watchKey!]).filter((desk): desk is Desk => Boolean(desk));
+  const newestModel = (role: "claude" | "codex") => desks.map((desk) => desk.roles?.[role]).filter((item) => item?.model)
+    .sort((a, b) => (b!.lastActivityAt ?? 0) - (a!.lastActivityAt ?? 0))[0]?.model;
+  const claude = newestModel("claude");
+  const codex = newestModel("codex");
+  const core = AGENTS.map((agent): AgentSpec => agent.id === "claude" && claude ? { ...agent, name: "Claude · " + claudeModelName(claude), model: claude }
+    : agent.id === "codex" && codex ? { ...agent, name: "Codex · " + codex, model: codex } : { ...agent });
+  const extras = new Map<string, AgentSpec>();
+  const running = new Set<string>();
+  for (const desk of desks) {
+    for (const extra of desk.roles?.extras ?? []) {
+      if (extra.active) running.add(extra.id);
+      if (extras.has(extra.id) || !(extra.active || fresh(extra.lastActivityAt, now))) continue;
+      extras.set(extra.id, { id: extra.id, name: extra.name, short: extra.short, role: extra.role, ...(extra.model ? { model: extra.model } : {}) });
+    }
+  }
+  const lanes = [...extras.values()].sort((a, b) => Number(running.has(b.id)) - Number(running.has(a.id)) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, MAX_EXTRA_LANES).map((spec, slot) => ({ ...spec, slot }));
+  return [...core, ...lanes];
+}
 
 /** Each agent's state on one project. Without a role summary (older watcher) only Claude is known, from the desk itself. */
-function deskStates(desk: Desk, now: number): Record<AgentId, LinkState> {
+function deskStates(desk: Desk, agents: readonly AgentSpec[], now: number): Record<AgentId, LinkState> {
   const roles = desk.roles;
-  if (!roles) return { neon: "quiet", claude: byRecency(desk.recent, desk.lastActivityAt, now), codex: "quiet" };
-  return {
-    neon: byRecency(roles.neon.active, roles.neon.lastActivityAt, now),
-    claude: byRecency(roles.claude.active || roles.claude.workers > 0, roles.claude.lastActivityAt, now),
-    codex: byRecency(roles.codex.active, roles.codex.lastActivityAt, now),
-  };
+  const out: Record<AgentId, LinkState> = {};
+  for (const { id } of agents) {
+    if (!roles) out[id] = id === "claude" ? byRecency(desk.recent, desk.lastActivityAt, now) : "quiet";
+    else if (id === "neon") out[id] = byRecency(roles.neon.active, roles.neon.lastActivityAt, now);
+    else if (id === "claude") out[id] = byRecency(roles.claude.active || roles.claude.workers > 0, roles.claude.lastActivityAt, now);
+    else if (id === "codex") out[id] = byRecency(roles.codex.active, roles.codex.lastActivityAt, now);
+    else {
+      const extra = roles.extras?.find((item) => item.id === id);
+      out[id] = extra ? byRecency(extra.active, extra.lastActivityAt, now) : "quiet";
+    }
+  }
+  return out;
 }
 
 /** Each agent's activity label and run start on one project (validated watcher fields only). */
-function deskRuns(desk: Desk): Partial<Record<AgentId, Run>> {
+function deskRuns(desk: Desk): Record<AgentId, Run> {
   const roles = desk.roles;
   if (!roles) return {};
   const dispatch = roles.neon.dispatch;
-  return {
+  const out: Record<AgentId, Run> = {
     neon: { label: roles.neon.focus, startedAt: roles.neon.startedAt ?? (dispatch?.live ? dispatch.launchedAt : undefined) },
     claude: { label: roles.claude.activity, startedAt: roles.claude.startedAt },
     codex: { label: roles.codex.activity, startedAt: roles.codex.startedAt },
   };
+  for (const extra of roles.extras ?? []) out[extra.id] = { label: extra.activity, startedAt: extra.startedAt };
+  return out;
 }
 
-const shortNames = (ids: AgentId[]) => ids.map((id) => AGENTS.find((agent) => agent.id === id)!.short).join(" · ");
-const projectStatus = (tone: FlowTone, active: AgentId[], partial: boolean): string =>
-  tone === "running" ? (active.length >= 3 ? "3 agent đang chạy" : `${shortNames(active)} đang chạy`) : tone === "recent" ? "Hoạt động gần đây" : tone === "quiet" ? "Yên lặng"
+const projectStatus = (tone: FlowTone, active: AgentId[], partial: boolean, agents: readonly AgentSpec[]): string =>
+  tone === "running" ? (active.length >= 3 ? `${active.length} agent đang chạy` : `${active.map((id) => agents.find((agent) => agent.id === id)?.short ?? id).join(" · ")} đang chạy`)
+    : tone === "recent" ? "Hoạt động gần đây" : tone === "quiet" ? "Yên lặng"
     : partial ? "Chưa đọc đủ dữ liệu" : "Chưa xác nhận";
 const agentStatus = (tone: FlowTone, count: number): string =>
   tone === "running" ? (count ? `Đang chạy · ${count} dự án` : "Đang chạy") : tone === "recent" ? "Hoạt động gần đây" : tone === "quiet" ? "Yên lặng" : "Chưa xác nhận";
 
-const isHub = (link: FlowLink) => link.to === "claude" || link.to === "codex";
 /** The agent's focus: its longest-running labelled link, project links before hub links. */
 function agentFocus(id: AgentId, links: FlowLink[]): { focus?: string } & Timer {
   const labelled = links.filter((link) => link.from === id && link.state === "running" && link.label);
-  const pool = labelled.some((link) => !isHub(link)) ? labelled.filter((link) => !isHub(link)) : labelled;
+  const projects = labelled.filter(isProjectLink);
+  const pool = projects.length ? projects : labelled;
   const best = pool.reduce<FlowLink | null>((top, link) => (!top || (link.elapsedMs ?? -1) > (top.elapsedMs ?? -1) ? link : top), null);
   if (!best) return {};
   return { focus: best.label, ...(best.elapsedMs !== undefined ? { elapsedMs: best.elapsedMs, watchdog: Boolean(best.watchdog) } : {}) };
 }
 
-function assemble(isDemo: boolean, connection: Connection, summary: string, projects: FlowProject[], links: FlowLink[], neonPartial = false): FlowMap {
-  const agents = AGENTS.map(({ id, name, role }): FlowAgent => {
-    const own = links.filter((link) => link.from === id || link.to === id);
+function assemble(isDemo: boolean, connection: Connection, summary: string, specs: readonly AgentSpec[], projects: FlowProject[], links: FlowLink[], neonPartial = false): FlowMap {
+  const agents = specs.map((spec): FlowAgent => {
+    const { id } = spec;
+    const own = links.filter((link) => link.from === id || (!isProjectLink(link) && link.to === id));
     const count = projects.filter((project) => project.activeAgents.includes(id)).length;
     const best = strongest(own.map((link) => link.state));
     // An unreadable Antigravity source cannot confirm a quiet Neon.
     const tone: FlowTone = connection !== "connected" && !isDemo ? "unknown" : id === "neon" && neonPartial && best === "quiet" ? "unknown" : best;
-    return { id, name, role, tone, count, statusText: agentStatus(tone, count), ...(tone === "running" ? agentFocus(id, links) : {}) };
+    return { ...spec, tone, count, statusText: agentStatus(tone, count), ...(tone === "running" ? agentFocus(id, links) : {}) };
   });
   return { isDemo, connection, summary, agents, projects, links };
 }
 
+/** The preview's dynamic lane: a second Codex model next to Sol. */
+export const DEMO_LANE: AgentSpec = { id: "model-gpt-6-2-astra", name: "Astra 6.2", short: "Astra", role: "Model động", model: "gpt-6.2-astra", slot: 0 };
+
 /**
  * The preview scenario: fixed, deterministic, and never derived from the snapshot. Opus edits Hốc List for 01:45 (normal),
- * Codex audits Izu Office for 06:12 (past the 5-minute watchdog).
+ * Codex audits Izu Office for 06:12 (past the 5-minute watchdog) and the dynamic Astra 6.2 lane reads OCR for 00:48.
  */
 function demoMap(connection: Connection, list: readonly RoomConfig[]): FlowMap {
-  const EDIT = 105_000, AUDIT = 372_000;
+  const EDIT = 105_000, AUDIT = 372_000, READ = 48_000;
+  const specs: AgentSpec[] = [...AGENTS.map((agent) => ({ ...agent })), DEMO_LANE];
+  const astra = DEMO_LANE.id;
   const timer = (label: string, elapsedMs: number) => ({ label, elapsedMs, watchdog: elapsedMs >= WATCHDOG_MS });
-  const scenario: Record<string, { states: Partial<Record<AgentId, LinkState>>; runs?: Partial<Record<AgentId, ReturnType<typeof timer>>>; gates?: number }> = {
+  const scenario: Record<string, { states: Record<AgentId, LinkState>; runs?: Record<AgentId, ReturnType<typeof timer>>; gates?: number }> = {
     hoc: { states: { claude: "running", neon: "recent" }, runs: { claude: timer("Đang sửa mã", EDIT) } },
     izu: { states: { codex: "running", neon: "recent" }, runs: { codex: timer("Đang audit", AUDIT) } },
+    ocr: { states: { [astra]: "running", neon: "recent" }, runs: { [astra]: timer("Đang đọc mã", READ) } },
     cotk: { states: { claude: "recent" } },
     davinci: { states: { neon: "recent" }, gates: 2 },
   };
   const hubs: FlowLink[] = [
     { id: linkId("neon", "claude"), from: "neon", to: "claude", state: "running", ...timer("Giao việc Claude", EDIT) },
     { id: linkId("neon", "codex"), from: "neon", to: "codex", state: "running", ...timer("Giao việc Codex", AUDIT) },
+    { id: linkId("neon", astra), from: "neon", to: astra, state: "running", ...timer("Giao việc Astra 6.2", READ) },
   ];
   const links: FlowLink[] = [...hubs];
   const projects = boardRooms(list).map((room) => {
     const plan = scenario[room.id] ?? { states: {} };
-    const states = AGENTS.map((agent) => plan.states[agent.id] ?? "quiet");
-    AGENTS.forEach((agent, i) => links.push({ id: linkId(agent.id, room.id), from: agent.id, to: room.id, state: states[i], ...(plan.runs?.[agent.id] ?? {}) }));
-    const active = AGENTS.filter((_, i) => states[i] === "running").map((agent) => agent.id);
+    const states = specs.map((agent) => plan.states[agent.id] ?? "quiet");
+    specs.forEach((agent, i) => links.push({ id: projectLinkId(agent.id, room.id), from: agent.id, to: room.id, state: states[i], ...(plan.runs?.[agent.id] ?? {}) }));
+    const active = specs.filter((_, i) => states[i] === "running").map((agent) => agent.id);
     const tone = strongest(states);
-    return { id: room.id, name: room.name, tone, activeAgents: active, gateCount: plan.gates ?? 0, shortStatus: projectStatus(tone, active, false) };
+    return { id: room.id, name: room.name, tone, activeAgents: active, gateCount: plan.gates ?? 0, shortStatus: projectStatus(tone, active, false, specs) };
   });
   const running = projects.filter((project) => project.tone === "running").length;
-  return assemble(true, connection, `Xem thử · ${running} dự án có luồng đang chạy`, projects, links);
+  return assemble(true, connection, `Xem thử · ${running} dự án có luồng đang chạy`, specs, projects, links);
 }
 
-export function flowMapModel(connection: Connection, snapshot: OfficeSnapshot | null, now: number, { demo = false }: { demo?: boolean } = {}, list: readonly RoomConfig[] = rooms): FlowMap {
-  if (demo) return demoMap(connection, list);
+/** `list` defaults to the six rooms plus the snapshot's discovered projects; the preview always uses the fixed rooms. */
+export function flowMapModel(connection: Connection, snapshot: OfficeSnapshot | null, now: number, { demo = false }: { demo?: boolean } = {}, list?: readonly RoomConfig[]): FlowMap {
+  if (demo) return demoMap(connection, list ?? rooms);
+  const roomList = list ?? roomsFor(snapshot);
   const live = connection === "connected" && snapshot !== null;
-  const dispatches = { claude: [] as LinkState[], codex: [] as LinkState[] };
-  const labels: Partial<Record<"claude" | "codex", { live: boolean; label: string; startedAt?: number }>> = {};
+  const specs = flowAgents(snapshot, now, roomList);
+  const ids = new Set(specs.map((agent) => agent.id));
+  const dispatches = new Map<AgentId, LinkState[]>();
+  const labels = new Map<AgentId, { live: boolean; label: string; startedAt?: number }>();
   const links: FlowLink[] = [];
-  const projects = boardRooms(list).map((room): FlowProject => {
+  const projects = boardRooms(roomList).map((room): FlowProject => {
     const desk = snapshot?.desks[room.watchKey!];
     const gateCount = desk?.sharedBrain?.gates?.length ?? 0;
     // Last observed states; a stale read keeps only "it was active", never "it is running".
-    const seen: Record<AgentId, LinkState> = desk ? deskStates(desk, now) : { neon: "quiet", claude: "quiet", codex: "quiet" };
-    const states = AGENTS.map((agent) => (!live && seen[agent.id] === "running" ? "recent" : seen[agent.id]));
+    const seen = desk ? deskStates(desk, specs, now) : {};
+    const states = specs.map((agent) => (!live && seen[agent.id] === "running" ? "recent" : seen[agent.id] ?? "quiet"));
     const runs = desk ? deskRuns(desk) : {};
     // Only a running link carries a label and timer, so stale data never shows a live claim.
-    AGENTS.forEach((agent, i) => links.push({ id: linkId(agent.id, room.id), from: agent.id, to: room.id, state: states[i],
+    specs.forEach((agent, i) => links.push({ id: projectLinkId(agent.id, room.id), from: agent.id, to: room.id, state: states[i],
       ...(states[i] === "running" ? annotate(runs[agent.id], now) : {}) }));
     const dispatch = desk?.roles?.neon.dispatch;
-    if (dispatch) {
-      dispatches[dispatch.target].push(dispatch.live && live ? "running" : "recent");
-      const known = labels[dispatch.target];
-      if (!known || (dispatch.live && !known.live)) labels[dispatch.target] = { live: dispatch.live, label: dispatch.label, startedAt: dispatch.launchedAt };
+    if (dispatch && dispatch.target !== "neon" && ids.has(dispatch.target)) {
+      dispatches.set(dispatch.target, [...(dispatches.get(dispatch.target) ?? []), dispatch.live && live ? "running" : "recent"]);
+      const known = labels.get(dispatch.target);
+      if (!known || (dispatch.live && !known.live)) labels.set(dispatch.target, { live: dispatch.live, label: dispatch.label, startedAt: dispatch.launchedAt });
     }
-    const active = live ? AGENTS.filter((_, i) => states[i] === "running").map((agent) => agent.id) : [];
+    const active = live ? specs.filter((_, i) => states[i] === "running").map((agent) => agent.id) : [];
     const partial = Boolean(desk?.partial);
     const best = strongest(states);
     const tone: FlowTone = !live || !desk ? "unknown" : best === "quiet" && partial ? "unknown" : best;
-    return { id: room.id, name: room.name, tone, activeAgents: active, gateCount, shortStatus: projectStatus(tone, active, partial) };
+    return { id: room.id, name: room.name, tone, activeAgents: active, gateCount, shortStatus: projectStatus(tone, active, partial, specs) };
   });
-  const hubs: FlowLink[] = (["claude", "codex"] as const).map((target) => {
-    const state = strongest(dispatches[target]);
-    return { id: linkId("neon", target), from: "neon", to: target, state, ...(state === "running" ? annotate(labels[target], now) : {}) };
+  const hubs: FlowLink[] = specs.filter((agent) => agent.id !== "neon").map(({ id: target }) => {
+    const state = strongest(dispatches.get(target) ?? []);
+    return { id: linkId("neon", target), from: "neon", to: target, state, ...(state === "running" ? annotate(labels.get(target), now) : {}) };
   });
-  const neonPartial = live && boardRooms(list).some((room) => snapshot?.desks[room.watchKey!]?.roles?.neon.partial);
+  const neonPartial = live && boardRooms(roomList).some((room) => snapshot?.desks[room.watchKey!]?.roles?.neon.partial);
   const running = projects.filter((project) => project.tone === "running").length;
   const summary = connection === "stale" ? "Dữ liệu đã cũ · không khẳng định luồng đang chạy"
     : connection === "unavailable" ? "Không đọc được dữ liệu"
     : !live ? "Đang đợi dữ liệu"
     : running ? `${running} dự án có luồng đang chạy` : "Không có luồng đang chạy";
-  return assemble(false, connection, summary, projects, [...hubs, ...links], neonPartial);
+  return assemble(false, connection, summary, specs, projects, [...hubs, ...links], neonPartial);
 }

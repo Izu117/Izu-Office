@@ -22,14 +22,21 @@ function findLauncher() {
 }
 const launcher = findLauncher();
 const harness = `
-param([string]$Launcher, [string]$Source, [string]$Lab)
+param([string]$Launcher, [string]$Source, [string]$Lab, [switch]$SyncOptional)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Launcher, [ref]$null, [ref]$null)
 $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-LabDrift' }, $true)
 Invoke-Expression $fn.Extent.Text
 $text = Get-Content -LiteralPath $Launcher -Raw
 $list = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null).Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$items' }, $true).Right.Extent.Text
 $items = Invoke-Expression $list
-$drift = Get-LabDrift -Source $Source -Lab $Lab -Items $items
+$optional = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$optionalItems' }, $true)
+$optionalItems = Invoke-Expression $optional.Right.Extent.Text
+if ($SyncOptional) {
+    $loop = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.ForEachStatementAst] -and $n.Condition.Extent.Text -eq '$optionalItems' }, $true)
+    $app = $Lab
+    Invoke-Expression ($loop.Extent.Text.Replace('$PSScriptRoot', '$Source'))
+}
+$drift = Get-LabDrift -Source $Source -Lab $Lab -Items $items -OptionalItems $optionalItems
 ConvertTo-Json -Compress -InputObject $drift
 `;
 
@@ -57,11 +64,29 @@ const snapshot = (dir) => {
   walk(dir);
   return out;
 };
-const drift = (f) => {
+const drift = (f, syncOptional = false) => {
   const script = join(f.root, "drift.ps1");
   writeFileSync(script, harness);
-  return JSON.parse(execFileSync("pwsh", ["-NoProfile", "-File", script, "-Launcher", launcher, "-Source", f.source, "-Lab", f.lab], { encoding: "utf8" }).trim());
+  return JSON.parse(execFileSync("pwsh", ["-NoProfile", "-File", script, "-Launcher", launcher, "-Source", f.source, "-Lab", f.lab,
+    ...(syncOptional ? ["-SyncOptional"] : [])], { encoding: "utf8" }).trim());
 };
+
+test("the optional registry copies when present and a deleted source is reported and removed from a stopped lab", () => {
+  const f = fixture();
+  try {
+    const source = join(f.source, "office-agents.json");
+    const lab = join(f.lab, "office-agents.json");
+    assert.deepEqual(drift(f, true), [], "the registry may be absent from both locations");
+    writeFileSync(source, "{}");
+    assert.deepEqual(drift(f, true), []);
+    assert.equal(readFileSync(lab, "utf8"), "{}");
+    rmSync(source);
+    assert.deepEqual(drift(f), ["office-agents.json"]);
+    assert.ok(existsSync(lab), "the drift check is read-only");
+    assert.deepEqual(drift(f, true), []);
+    assert.equal(existsSync(lab), false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
 
 test("matching copies report no drift, and tests, node_modules and logs are ignored", () => {
   const f = fixture();

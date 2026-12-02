@@ -1,4 +1,5 @@
-import { isWatchPayload } from "./presence.ts";
+import { isWatchProject, watchProjectsOf } from "./presence.ts";
+import { cleanModel } from "./model-name.mjs";
 import { watchKeys } from "./office-rooms.ts";
 import { parseIsoTimestamp } from "./telemetry-time.mjs";
 
@@ -31,15 +32,37 @@ export type Desk = {
  * Times are epoch ms. `dispatch` is Neon's latest Claude/Codex launch seen in its own transcript. `partial`: the
  * Antigravity home exists but could not be fully read, so a quiet Neon is unverified.
  */
-export type NeonRole = { active: boolean; lastActivityAt?: number; startedAt?: number; focus?: string; dispatch?: { target: "claude" | "codex"; label: string; live: boolean; launchedAt?: number }; partial?: true };
-/** `activity` is one of WORKER_ACTIVITIES; `startedAt` (epoch ms) is when the current run began. Both optional. */
-export type WorkerRole = { active: boolean; workers: number; lastActivityAt?: number; activity?: string; startedAt?: number };
-export type Roles = { neon: NeonRole; claude: WorkerRole; codex: WorkerRole };
+/** `target` is "claude", "codex" or a dynamic lane id (EXTRA_ID); a dynamic label is "Giao việc <lane name>". */
+export type NeonRole = { active: boolean; lastActivityAt?: number; startedAt?: number; focus?: string; dispatch?: { target: string; label: string; live: boolean; launchedAt?: number }; partial?: true };
+/** `activity` is one of WORKER_ACTIVITIES; `startedAt` (epoch ms) is when the current run began; `model` an allowlisted model name. All optional. */
+export type WorkerRole = { active: boolean; workers: number; lastActivityAt?: number; activity?: string; startedAt?: number; model?: string };
+/** A dynamic agent lane (a non-sol Codex model or an office-agents.json CLI) on one project. */
+export type ExtraRole = { id: string; name: string; short: string; role: string; active: boolean; model?: string; activity?: string; startedAt?: number; lastActivityAt?: number };
+export type Roles = { neon: NeonRole; claude: WorkerRole; codex: WorkerRole; extras?: ExtraRole[] };
 const MAX_ROLE_WORKERS = 999;
 /** The only activity texts accepted for Claude and Codex (the watcher's fixed enum); anything else is dropped. */
 export const WORKER_ACTIVITIES: readonly string[] = ["Đang đọc mã", "Đang sửa mã", "Đang chạy lệnh", "Đang gọi tác nhân", "Đang audit", "Đang xử lý"];
 const NEON_FOCUS: readonly unknown[] = ["Đang điều phối", "Đang kiểm chứng", "Đang khảo sát", "Đang soạn thảo", "Đang xử lý"];
-const DISPATCH_LABELS = { claude: "Giao việc Claude", codex: "Giao việc Codex" } as const;
+const DISPATCH_LABELS: Record<string, string> = { claude: "Giao việc Claude", codex: "Giao việc Codex" };
+export const CORE_AGENT_IDS: readonly string[] = ["neon", "claude", "codex"];
+/** Dynamic lane ids: lower-case words joined by "-" (model-gpt-6-2-astra, fable). */
+export const EXTRA_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
+const PROTOTYPE_KEYS = new Set(["constructor", "__proto__", "prototype", "toString", "valueOf", "hasOwnProperty"]);
+// Lane names and roles: letters, digits, spaces and a few marks; never a path, markup or command syntax.
+const LANE_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} ._·+()-]*$/u;
+const MAX_EXTRAS = 8;
+const laneText = (value: unknown, max: number): string | null =>
+  typeof value === "string" && value.length <= max && LANE_TEXT.test(value) ? value : null;
+const isExtraId = (value: unknown): value is string => typeof value === "string" && EXTRA_ID.test(value) &&
+  !CORE_AGENT_IDS.includes(value) && !PROTOTYPE_KEYS.has(value);
+const dispatchLabel = (target: string, label: unknown): string | null => {
+  if (Object.hasOwn(DISPATCH_LABELS, target)) return label === DISPATCH_LABELS[target] ? label : null;
+  return isExtraId(target) && typeof label === "string" && label.startsWith("Giao việc ") && laneText(label.slice(10), 30) ? label : null;
+};
+const optionalModel = (value: unknown): { model?: string } => {
+  const model = cleanModel(value);
+  return model ? { model } : {};
+};
 
 /** Optional fields added later: a malformed value is dropped on its own and never invalidates its role. */
 const optionalTime = (value: unknown): { startedAt?: number } => {
@@ -61,7 +84,27 @@ function workerRole(value: unknown): WorkerRole | null {
   if (!Number.isInteger(v.workers) || (v.workers as number) < 0 || (v.workers as number) > MAX_ROLE_WORKERS) return null;
   const last = roleTime(v.lastActivity);
   if (last === undefined) return null;
-  return { active: v.active, workers: v.workers as number, ...(last !== null ? { lastActivityAt: last } : {}), ...optionalActivity(v.activity), ...optionalTime(v.startedAt) };
+  return { active: v.active, workers: v.workers as number, ...(last !== null ? { lastActivityAt: last } : {}), ...optionalActivity(v.activity), ...optionalTime(v.startedAt),
+    ...optionalModel(v.model) };
+}
+/** One dynamic lane; null when any required field is malformed. Optional fields are dropped on their own. */
+function extraRole(value: unknown): ExtraRole | null {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v !== "object" || Array.isArray(v) || !isExtraId(v.id) || typeof v.active !== "boolean") return null;
+  const name = laneText(v.name, 48), short = laneText(v.short, 16), role = laneText(v.role, 24);
+  if (!name || !short || !role) return null;
+  const last = roleTime(v.lastActivity);
+  return { id: v.id, name, short, role, active: v.active, ...optionalModel(v.model), ...optionalActivity(v.activity), ...optionalTime(v.startedAt),
+    ...(typeof last === "number" ? { lastActivityAt: last } : {}) };
+}
+function extraRoles(value: unknown): ExtraRole[] {
+  if (!Array.isArray(value)) return [];
+  const out: ExtraRole[] = [];
+  for (const item of value.slice(0, MAX_EXTRAS)) {
+    const extra = extraRole(item);
+    if (extra && !out.some((known) => known.id === extra.id)) out.push(extra);
+  }
+  return out;
 }
 function neonRole(value: unknown): NeonRole | null {
   const v = value as Record<string, unknown> | null;
@@ -71,9 +114,10 @@ function neonRole(value: unknown): NeonRole | null {
   const focus = typeof v.focus === "string" && NEON_FOCUS.includes(v.focus) ? v.focus : undefined;
   let dispatch: NeonRole["dispatch"];
   const d = v.dispatch as Record<string, unknown> | null | undefined;
-  if (d && typeof d === "object" && (d.target === "claude" || d.target === "codex") && d.label === DISPATCH_LABELS[d.target] && typeof d.live === "boolean") {
+  const label = d && typeof d === "object" && typeof d.target === "string" ? dispatchLabel(d.target, d.label) : null;
+  if (d && label && typeof d.live === "boolean") {
     const launchedAt = roleTime(d.launchedAt);
-    if (launchedAt !== undefined) dispatch = { target: d.target, label: DISPATCH_LABELS[d.target], live: d.live, ...(launchedAt !== null ? { launchedAt } : {}) };
+    if (launchedAt !== undefined) dispatch = { target: d.target as string, label, live: d.live, ...(launchedAt !== null ? { launchedAt } : {}) };
   }
   return { active: v.active, ...(last !== null ? { lastActivityAt: last } : {}), ...optionalTime(v.startedAt), ...(focus ? { focus } : {}), ...(dispatch ? { dispatch } : {}),
     ...(v.partial === true ? { partial: true as const } : {}) };
@@ -83,7 +127,9 @@ function roles(value: unknown): Roles | null {
   const v = value as Record<string, unknown> | null;
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const neon = neonRole(v.neon), claude = workerRole(v.claude), codex = workerRole(v.codex);
-  return neon && claude && codex ? { neon, claude, codex } : null;
+  if (!neon || !claude || !codex) return null;
+  const extras = extraRoles(v.extras);
+  return { neon, claude, codex, ...(extras.length ? { extras } : {}) };
 }
 /**
  * `updatedAt` is a date (YYYY-MM-DD, from the handoff header) or a full ISO time (file mtime). `gates` and `nextSteps` are
@@ -136,45 +182,84 @@ function handoff(value: unknown): Handoff | null {
   // Live means a pending task the watcher still has evidence for; any settled outcome is not live.
   return { cli, mode: v.mode, launchedAt, outcome: v.outcome as HandoffOutcome, live: v.live === true && v.outcome === "pending" };
 }
-export type OfficeSnapshot = { at: number; desks: Record<string, Desk> };
+/**
+ * A project discovered from the Shared Brain index (watch-only). `root` is present only when the watcher judged the workspace
+ * path safe to show (an absolute drive path outside any user profile).
+ */
+export type CatalogEntry = { id: string; name: string; brain: string; root?: string };
+/** `catalog` lists discovered projects that also have a valid desk; absent from older watchers. */
+export type OfficeSnapshot = { at: number; desks: Record<string, Desk>; catalog?: CatalogEntry[] };
 export type Connection = "connecting" | "connected" | "stale" | "unavailable";
+const CATALOG_ID = /^[a-z0-9][a-z0-9-]{1,31}$/;
+const CATALOG_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,47}$/u;
+const CATALOG_BRAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAX_CATALOG = 12;
+/** An absolute drive path of plain characters, not under a user profile and without `..` (same rule as the watcher). */
+export const safeWorkspace = (path: unknown): path is string => typeof path === "string" && /^[A-Za-z]:\\[A-Za-z0-9 ._()\\-]{1,200}$/.test(path) &&
+  !/^[A-Za-z]:\\users(?:\\|$)/i.test(path) && !/\\\\|[. ](?:\\|$)/.test(path);
 
-/** One desk per watch key; rooms without a project have no key and never appear here. */
+function catalogEntries(value: unknown, reserved: readonly string[]): CatalogEntry[] {
+  if (!Array.isArray(value)) return [];
+  const out: CatalogEntry[] = [];
+  for (const item of value.slice(0, MAX_CATALOG)) {
+    const v = item as Record<string, unknown> | null;
+    if (!v || typeof v !== "object" || typeof v.id !== "string" || !CATALOG_ID.test(v.id) ||
+      PROTOTYPE_KEYS.has(v.id) || reserved.includes(v.id) || out.some((known) => known.id === v.id)) continue;
+    if (typeof v.name !== "string" || !CATALOG_NAME.test(v.name) || typeof v.brain !== "string" || !CATALOG_BRAIN.test(v.brain)) continue;
+    out.push({ id: v.id, name: v.name, brain: v.brain, ...(safeWorkspace(v.root) ? { root: v.root } : {}) });
+  }
+  return out;
+}
+
+/** One desk per watch key; rooms without a project have no key and never appear here. Discovered projects are additive. */
 export function officeSnapshot(value: unknown, receivedAt: number, keys: readonly string[] = watchKeys): OfficeSnapshot | null {
-  if (!isWatchPayload(value)) return null;
+  const projects = watchProjectsOf(value);
+  if (!projects) return null;
   const desks: Record<string, Desk> = {};
 
   for (const id of keys) {
-    const project = value.projects[id];
-    if (!project) return null;
-    const { claude, agents, delegations, partial } = project;
-    // A malformed marker is treated as every source failing, never as healthy.
-    const failed: readonly unknown[] = partial === undefined ? []
-      : Array.isArray(partial) && partial.every((source) => SOURCES.includes(source)) ? partial : SOURCES;
-    const agentsFailed = failed.includes("agents");
-    const transcriptsFailed = failed.includes("transcripts");
-    if (agents !== undefined && (!Array.isArray(agents) ||
-      agents.some((agent) => !["running", "ended", "stopped"].includes(agent?.state)))) return null;
-    if (delegations.some((delegation) => !["running", "ended"].includes(delegation?.state))) return null;
-    const seenWorkers = agents?.filter((agent) => agent.state === "running").length ?? null;
-    const seenDelegations = delegations.filter((delegation) => delegation.state === "running").length;
-    // Positive activity from a healthy source always shows; only an unverified zero becomes unknown.
-    const workers = seenWorkers === 0 && agentsFailed ? null : seenWorkers;
-    const runningDelegations = seenDelegations === 0 && transcriptsFailed ? null : seenDelegations;
-    const partialDesk = agentsFailed || transcriptsFailed;
-    const atLeast = { workers: Boolean(seenWorkers) && agentsFailed, delegations: seenDelegations > 0 && transcriptsFailed };
-    const state: DeskState = seenWorkers || seenDelegations ? "running" : claude.active ? "recent" : partialDesk ? "partial" : "quiet";
-    const lastActivity = parseIsoTimestamp(claude.lastActivity);
-    const last = handoff((project as { lastDelegation?: unknown }).lastDelegation);
-    const brain = brainNote((project as { sharedBrain?: unknown }).sharedBrain);
-    const role = roles((project as { roles?: unknown }).roles);
-    desks[id] = { state, recent: claude.active, ...(Number.isFinite(lastActivity) ? { lastActivityAt: lastActivity } : {}), workers, delegations: runningDelegations,
-      ...(last ? { lastDelegation: last } : {}),
-      ...(brain ? { sharedBrain: brain } : {}),
-      ...(role ? { roles: role } : {}),
-      ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed } } : {}),
-      ...(atLeast.workers || atLeast.delegations ? { atLeast } : {}) };
+    const desk = !PROTOTYPE_KEYS.has(id) && Object.hasOwn(projects, id) ? deskOf(projects[id]) : null;
+    // Every required key must be present and well formed.
+    if (!desk) return null;
+    desks[id] = desk;
   }
-  const at = parseIsoTimestamp(value.observedAt);
-  return { at: Number.isFinite(at) ? at : receivedAt, desks };
+  // A discovered project without a valid desk is left out on its own; it never invalidates the snapshot.
+  const catalog = catalogEntries((value as { catalog?: unknown }).catalog, [...keys, "unassigned"]).filter((entry) => {
+    const desk = Object.hasOwn(projects, entry.id) ? deskOf(projects[entry.id]) : null;
+    if (desk) desks[entry.id] = desk;
+    return Boolean(desk);
+  });
+  const at = parseIsoTimestamp((value as { observedAt?: unknown }).observedAt);
+  return { at: Number.isFinite(at) ? at : receivedAt, desks, ...(catalog.length ? { catalog } : {}) };
+}
+
+function deskOf(project: unknown): Desk | null {
+  if (!isWatchProject(project)) return null;
+  const { claude, agents, delegations, partial } = project;
+  // A malformed marker is treated as every source failing, never as healthy.
+  const failed: readonly unknown[] = partial === undefined ? []
+    : Array.isArray(partial) && partial.every((source) => SOURCES.includes(source)) ? partial : SOURCES;
+  const agentsFailed = failed.includes("agents");
+  const transcriptsFailed = failed.includes("transcripts");
+  if (agents !== undefined && (!Array.isArray(agents) ||
+    agents.some((agent) => !["running", "ended", "stopped"].includes(agent?.state)))) return null;
+  if (delegations.some((delegation) => !["running", "ended"].includes(delegation?.state))) return null;
+  const seenWorkers = agents?.filter((agent) => agent.state === "running").length ?? null;
+  const seenDelegations = delegations.filter((delegation) => delegation.state === "running").length;
+  // Positive activity from a healthy source always shows; only an unverified zero becomes unknown.
+  const workers = seenWorkers === 0 && agentsFailed ? null : seenWorkers;
+  const runningDelegations = seenDelegations === 0 && transcriptsFailed ? null : seenDelegations;
+  const partialDesk = agentsFailed || transcriptsFailed;
+  const atLeast = { workers: Boolean(seenWorkers) && agentsFailed, delegations: seenDelegations > 0 && transcriptsFailed };
+  const state: DeskState = seenWorkers || seenDelegations ? "running" : claude.active ? "recent" : partialDesk ? "partial" : "quiet";
+  const lastActivity = parseIsoTimestamp(claude.lastActivity);
+  const last = handoff((project as { lastDelegation?: unknown }).lastDelegation);
+  const brain = brainNote((project as { sharedBrain?: unknown }).sharedBrain);
+  const role = roles((project as { roles?: unknown }).roles);
+  return { state, recent: claude.active, ...(Number.isFinite(lastActivity) ? { lastActivityAt: lastActivity } : {}), workers, delegations: runningDelegations,
+    ...(last ? { lastDelegation: last } : {}),
+    ...(brain ? { sharedBrain: brain } : {}),
+    ...(role ? { roles: role } : {}),
+    ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed } } : {}),
+    ...(atLeast.workers || atLeast.delegations ? { atLeast } : {}) };
 }

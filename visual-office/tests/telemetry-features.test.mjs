@@ -433,9 +433,10 @@ test("flow map: every conduit bed paints below every luminous path, including sh
   const { doc, created, find } = fakeDom();
   const map = createFlowMap(() => {}, doc);
   const [svg] = find((n) => n.tag === "svg", map.root);
-  const [conduits, pills, beams] = ["flow-conduits", "flow-labels", "flow-beams"].map((name) => svg.children.find((n) => n.attrs?.class === name));
+  const [conduits, beams] = ["flow-conduits", "flow-beams"].map((name) => svg.children.find((n) => n.attrs?.class === name));
   assert.ok(svg.children.indexOf(beams) > svg.children.indexOf(conduits));
-  assert.ok(svg.children.indexOf(beams) > svg.children.indexOf(pills), "pill fills cannot cover the glow");
+  assert.deepEqual(svg.children.filter((n) => n.tag === "g").map((n) => n.attrs.class),
+    ["flow-conduits", "flow-beams", "flow-nodes", "flow-labels"], "pills paint above glow and nodes");
   assert.equal(conduits.children.length, 20);
   assert.equal(beams.children.length, 20);
   for (const [i, conduit] of conduits.children.entries()) {

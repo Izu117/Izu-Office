@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import { boardRooms } from "../src/board-model.ts";
+import { focusIndex } from "../src/event-feed.ts";
 import { createFlowMap } from "../src/flow-map.ts";
 import { NEON_PRESETS, buildNeonCommand, createNeonComposer } from "../src/neon-composer.ts";
 import { officeSnapshot } from "../src/office-snapshot.ts";
-import { watchKeys } from "../src/office-rooms.ts";
+import { roomsFor, watchKeys } from "../src/office-rooms.ts";
 
 const METADATA = [
   ["hoc", "Hốc List", "Projects\\Hoc-List", "Hoc-List"],
@@ -94,6 +96,17 @@ function fakeDom() {
     set hidden(value) { if (value) this.setAttribute("hidden", ""); else this.removeAttribute("hidden"); },
     get isConnected() { return this === doc.body || Boolean(this.parent?.isConnected); },
     append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } },
+    insertBefore(node, sibling) {
+      node.remove();
+      node.parent = this;
+      this.children.splice(sibling ? this.children.indexOf(sibling) : this.children.length, 0, node);
+    },
+    remove() {
+      if (!this.parent) return;
+      this.parent.children.splice(this.parent.children.indexOf(this), 1);
+      this.parent = null;
+      if (doc.activeElement === this) doc.activeElement = doc.body;
+    },
     addEventListener(type, fn) { this.listeners[type] = fn; },
     emit(type, patch = {}) {
       const event = { target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...patch };
@@ -140,6 +153,55 @@ function setup(writeClipboard = async () => true) {
     project: (id) => attr("data-neon-project", id), preset: (id) => attr("data-neon-preset", id),
   };
 }
+
+test("Board and Composer keep catalog order and focus the same project or its neighbor", () => {
+  const first = { id: "first", name: "First", brain: "First" };
+  const second = { id: "second", name: "Second", brain: "Second" };
+  const snapshot = (catalog) => ({ ...snap(), catalog });
+  const { composer, find, project, doc } = setup();
+  composer.open("hoc");
+
+  // Run the Board's real sync function in isolation so the app and live poll are not mounted.
+  const board = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");
+  const start = board.indexOf("function syncProjects()");
+  const { outputText } = ts.transpileModule(board.slice(start, board.indexOf("\nfunction select(", start)),
+    { compilerOptions: { target: ts.ScriptTarget.ESNext } });
+  const boardDoc = fakeDom().doc;
+  const roomsBox = boardDoc.createElement("nav");
+  boardDoc.body.append(roomsBox);
+  const navButtons = new Map();
+  const addNavButton = ({ id }) => {
+    const button = boardDoc.createElement("button");
+    button.setAttribute("data-room", id);
+    roomsBox.append(button);
+    navButtons.set(id, button);
+  };
+  const projects = boardRooms();
+  projects.forEach(addNavButton);
+  const feed = { snapshot: null };
+  const syncBoard = runInNewContext(outputText + "\nsyncProjects", {
+    boardRooms, roomsFor, focusIndex, feed, projects, projectIds: [...watchKeys], selected: "hoc",
+    document: boardDoc, addNavButton, navButtons, roomsBox,
+  });
+  const update = (catalog) => {
+    const current = snapshot(catalog);
+    feed.snapshot = current;
+    syncBoard();
+    composer.update(current, "connected");
+    const expected = [...watchKeys, ...catalog.map(({ id }) => id)];
+    assert.deepEqual(roomsBox.children.map((node) => node.getAttribute("data-room")), expected);
+    assert.deepEqual(find((node) => node.getAttribute?.("data-neon-project")).map((node) => node.getAttribute("data-neon-project")), expected);
+  };
+  update([first, second]);
+  navButtons.get("second").focus();
+  project("second").focus();
+  update([second, first]);
+  assert.equal(boardDoc.activeElement, navButtons.get("second"));
+  assert.equal(doc.activeElement, project("second"));
+  update([first]);
+  assert.equal(boardDoc.activeElement, navButtons.get("first"));
+  assert.equal(doc.activeElement, project("first"));
+});
 
 test("composer opens as a labelled native modal, preselects the board project, and handles dismissal and focus", () => {
   const { doc, find, attr, trigger, composer, dialog, textarea, preview, copy, project, preset } = setup();

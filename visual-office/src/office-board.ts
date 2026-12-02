@@ -4,6 +4,7 @@ import "./neon-composer.css";
 import "./motion-craft.css";
 import { createWatchFeed } from "./watch-feed.ts";
 import { boardRooms, boardView, projectDetail, type BoardView, type BrainDetail } from "./board-model.ts";
+import { roomsFor, type RoomConfig } from "./office-rooms.ts";
 import { createFlowMap } from "./flow-map.ts";
 import { mountLegacyNotice } from "./legacy-notice.ts";
 import { createNeonComposer } from "./neon-composer.ts";
@@ -121,16 +122,40 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: { class?: stri
 const setText = (node: HTMLElement, text: string) => { if (node.textContent !== text) node.textContent = text; };
 
 // Selection belongs to this page only. It never filters or reorders the global lists.
-const projects = boardRooms();
+// The six fixed projects, then any project the watcher discovered from the Shared Brain index (roomsFor), appended in order.
+let projects = boardRooms();
 let selected = projects.find((room) => room.id === "hoc")?.id ?? projects[0].id;
 const navButtons = new Map<string, HTMLButtonElement>();
 
-for (const room of projects) {
+function addNavButton(room: RoomConfig): void {
   const indicator = el("span", { class: "board-indicator", attrs: { "aria-hidden": "true" }, data: { tone: "unknown" } });
   const label = el("span", { class: "board-room-state" });
   const button = el("button", { attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: room.id } }, indicator, el("span", { class: "board-room-name", text: room.name }), label);
   roomsBox.append(button);
   navButtons.set(room.id, button);
+}
+for (const room of projects) addNavButton(room);
+
+/** Keep the navigation in the same order as the snapshot and number shortcuts. */
+function syncProjects(): void {
+  const next = boardRooms(roomsFor(feed.snapshot));
+  if (next.map((room) => room.id).join("\n") === projects.map((room) => room.id).join("\n")) return;
+  const active = document.activeElement;
+  const focusedAt = projects.findIndex((room) => navButtons.get(room.id) === active);
+  const focusedId = projects[focusedAt]?.id;
+  projects = next;
+  projectIds = projects.map((room) => room.id);
+  for (const [id, button] of navButtons) if (!projectIds.includes(id)) { button.remove(); navButtons.delete(id); }
+  for (const room of projects) if (!navButtons.has(room.id)) addNavButton(room);
+  projectIds.forEach((id, index) => {
+    const button = navButtons.get(id)!;
+    const current = roomsBox.children[index];
+    if (button !== current) roomsBox.insertBefore(button, current ?? null);
+  });
+  if (focusedId && document.activeElement !== navButtons.get(focusedId)) {
+    navButtons.get(projectIds[focusIndex(projectIds, focusedId, focusedAt)])?.focus({ preventScroll: true });
+  }
+  if (!projectIds.includes(selected)) select(projects[0].id);
 }
 
 function select(id: string): void {
@@ -211,7 +236,8 @@ async function writeClipboard(text: string): Promise<boolean> {
 for (const button of copyButtons) button.addEventListener("click", async () => {
   // A copy that resolves after the selection moved on reports nothing: select() already cleared the old project's state.
   const project = selected;
-  const text = button.dataset.copy === "prompt" ? sessionStartPrompt(project) : workspacePath(project);
+  const catalog = feed.snapshot?.catalog;
+  const text = button.dataset.copy === "prompt" ? sessionStartPrompt(project, catalog) : workspacePath(project, catalog);
   const done = text !== null && await writeClipboard(text);
   if (project !== selected) return;
   resetCopy(button);
@@ -302,7 +328,7 @@ function setView(next: OfficeView, updateUrl: boolean): void {
 for (const [id, button] of viewButtons) button.addEventListener("click", () => { if (id !== view) setView(id, true); });
 
 // Single-key shortcuts (shortcuts.ts). A key is consumed only when it actually did something.
-const projectIds = projects.map((room) => room.id);
+let projectIds = projects.map((room) => room.id);
 // N opens the composer on keyup: Chromium delivers the "n" char after keydown (even after a 0ms timeout), so a textarea focused before release still receives it.
 let pendingComposerKey: string | null = null;
 document.addEventListener("keydown", (event) => {
@@ -415,8 +441,9 @@ function brainSection(brain: BrainDetail | null): HTMLElement {
 }
 
 function render(): void {
+  syncProjects();
   events.observe(feed.connection, feed.snapshot);
-  paintView(boardView(feed.connection, feed.snapshot, Date.now()));
+  paintView(boardView(feed.connection, feed.snapshot, Date.now(), projects));
   paintDetail();
   paintMap();
   paintGates();

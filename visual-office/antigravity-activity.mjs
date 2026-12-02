@@ -1,11 +1,13 @@
 // Read-only Antigravity (Neon) watch: which watched projects the coordinator is touching, whether that work is live, a
-// fixed activity label and whether it just dispatched Claude or Codex. Only `type`, `created_at` and
+// fixed activity label and whether it just dispatched Claude, Codex, a non-sol Codex model (`codex exec -m`) or a CLI from
+// office-agents.json. Only `type`, `created_at` and
 // `tool_calls[].name/args` of transcript lines are looked at; user prompts, model text and thinking are never read. No
 // free text ever leaves this module: focus and dispatch labels are fixed Vietnamese strings chosen from tool names and
 // the dispatch target alone. Nothing is written; no model is called.
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
+import { isCoreCodexModel, modelLane } from "./codex-activity.mjs";
 import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 export const DEFAULT_ANTIGRAVITY_ROOT = join(homedir(), ".gemini", "antigravity");
@@ -83,8 +85,10 @@ export function matchRoots(text, roots) {
 /** Path-argument value: one path when it starts with a drive letter, else free text. */
 const argKeys = (value, roots) => (/^\s*["']?[A-Za-z]:[\\/]/.test(value) ? pathKeys(value, roots) : matchRoots(value, roots));
 
-/** Simple commands of a command line: split on && || ; | & and line breaks, never inside a quote. */
-function segments(text) {
+const doubleQuoteEscape = (ch, next) => next !== undefined && (ch === "`" || (ch === "\\" && /["\\]/.test(next)));
+
+/** Split on && || ; | & and line breaks, and stop at a heredoc opener, all outside quotes. */
+export function segments(text) {
   const out = [];
   let current = "";
   let quote = null;
@@ -93,10 +97,15 @@ function segments(text) {
     if (quote) {
       current += ch;
       if (ch === quote) quote = null;
-      else if (ch === "`" && quote === '"' && i + 1 < text.length) current += text[++i];
+      else if (quote === '"' && doubleQuoteEscape(ch, text[i + 1])) current += text[++i];
+      continue;
+    }
+    if ((ch === "`" || (ch === "\\" && /['";|&]/.test(text[i + 1] ?? ""))) && i + 1 < text.length) {
+      current += ch + text[++i];
       continue;
     }
     if (ch === '"' || ch === "'") { quote = ch; current += ch; continue; }
+    if (ch === "<" && text[i + 1] === "<" && /^<<-?\s*['"]?\w+/.test(text.slice(i))) break;
     const pair = (ch === "&" || ch === "|") && text[i + 1] === ch;
     // A lone & starts a PowerShell call ("& codex.exe") or follows a redirect (2>&1): only mid-command is it a separator.
     const amp = ch === "&" && current.trim() && !/[<>]$/.test(current);
@@ -117,8 +126,16 @@ function words(segment) {
   const out = [];
   let current = null;
   let quote = null;
-  for (const ch of segment) {
-    if (quote) { if (ch === quote) quote = null; else current += ch; continue; }
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (quote === '"' && doubleQuoteEscape(ch, segment[i + 1])) {
+        const next = segment[++i];
+        current += next === '"' ? next : ch + next;
+      } else current += ch;
+      continue;
+    }
     if (ch === '"' || ch === "'") { quote = ch; current ??= ""; continue; }
     if (/\s/.test(ch)) { if (current !== null) out.push(current); current = null; continue; }
     current = (current ?? "") + ch;
@@ -140,25 +157,45 @@ function commandWords(list) {
   return list.slice(i);
 }
 
-/** { target, dir } when the words start Claude headless (-p/--print) or `codex exec`; dir is codex's own -C/--cd. */
-function dispatchOf(list) {
+/**
+ * { target, dir, label? } when the words start Claude headless (-p/--print), `codex exec`, or a CLI named by an
+ * office-agents.json entry (`agents`); dir is codex's own -C/--cd. `codex exec -m <model>` with a model other than
+ * gpt-6.2-sol targets that model's dynamic lane (modelLane): its fixed id and label, never the raw argument text.
+ */
+function dispatchOf(list, agents = []) {
   const base = list[0].split(/[\\/]/).pop().toLowerCase().replace(/\.(?:exe|cmd|ps1)$/, "");
-  const args = list.slice(1);
-  if (base !== "claude" && base !== "codex") return null;
+  const stop = list.indexOf("--", 1);
+  const args = list.slice(1, stop === -1 ? list.length : stop);
+  if (base !== "claude" && base !== "codex") {
+    const agent = agents.find((entry) => entry.commandMatch.includes(base));
+    if (!agent || args.some((arg) => HELP_FLAGS.has(arg))) return null;
+    return { target: agent.id, label: "Giao việc " + agent.short, dir: null, agent: { id: agent.id, name: agent.name, short: agent.short, role: agent.role } };
+  }
   if (args.some((arg) => HELP_FLAGS.has(arg))) return null;
   if (base === "claude") return args.includes("-p") || args.includes("--print") ? { target: "claude", dir: null } : null;
   let dir = null;
   let subcommand = null;
+  let model;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "-C" || arg === "--cd") { dir = args[++i] ?? null; continue; }
     if (arg.startsWith("--cd=")) { dir = arg.slice(5); continue; }
+    if (arg === "-m" || arg === "--model") { model = args[++i] ?? null; continue; }
+    if (arg.startsWith("--model=")) { model = arg.slice(8); continue; }
     if (CODEX_VALUE_FLAGS.has(arg)) { i += 1; continue; }
     if (arg.startsWith("-") || subcommand) continue;
     subcommand = arg;
     if (arg !== "exec" && arg !== "e") return null;
   }
-  return subcommand ? { target: "codex", dir } : null;
+  if (!subcommand) return null;
+  const lane = model && !isCoreCodexModel(model) ? modelLane(model) : null;
+  if (!lane) return { target: "codex", dir, unidentifiedModel: model !== undefined && (!model || !isCoreCodexModel(model)) };
+  return { target: lane.id, label: lane.label, dir, agent: { id: lane.id, name: lane.name, short: lane.short, role: lane.role, model: lane.model } };
+}
+
+export function simpleCommandDispatch(segment) {
+  const list = commandWords(words(segment));
+  return list.length ? dispatchOf(list) : null;
 }
 
 /** "claude" or "codex" when a simple command of `commandLine` starts that CLI headless (claude -p, codex exec). */
@@ -181,11 +218,9 @@ function resolveDir(base, arg) {
  * every directory a non-location command ran in, and the text of the non-dispatch commands. Prompt text is never a
  * location: it is one quoted word of its dispatch command.
  */
-export function analyzeCommand(commandLine, cwd = null) {
+export function analyzeCommand(commandLine, cwd = null, agents = []) {
   // Command lines are often stored with escaped line breaks ("...\nclaude -p"): treat a literal \n or \r\n as a new line.
-  let text = String(commandLine).replace(/\\r\\n|\\n|\\r/g, "\n");
-  const heredoc = text.search(/<<-?\s*['"]?\w+/);
-  if (heredoc >= 0) text = text.slice(0, heredoc);
+  const text = String(commandLine).replace(/\\r\\n|\\n|\\r/g, "\n");
   let here = typeof cwd === "string" && cwd.trim() ? resolveDir(null, cwd) : null;
   const stack = [];
   const dispatches = [];
@@ -202,10 +237,10 @@ export function analyzeCommand(commandLine, cwd = null) {
       continue;
     }
     if (head === "popd" || head === "pop-location") { if (stack.length) here = stack.pop(); continue; }
-    const found = dispatchOf(list);
+    const found = dispatchOf(list, agents);
     if (found) {
       const dir = found.dir ? resolveDir(here, found.dir) : here;
-      dispatches.push({ target: found.target, dir });
+      dispatches.push({ target: found.target, dir, ...(found.label ? { label: found.label, agent: found.agent } : {}) });
       continue;
     }
     if (here) places.push(here);
@@ -230,7 +265,7 @@ function focusLabel(name) {
  * later record shows it finished (a SYSTEM_MESSAGE, or any PLANNER_RESPONSE after a Blocking command). USER_INPUT lines
  * are skipped whole.
  */
-export function parseAntigravityTail(text, roots, { fromStart = false, gapMs = DEFAULT_ACTIVE_MS } = {}) {
+export function parseAntigravityTail(text, roots, { fromStart = false, gapMs = DEFAULT_ACTIVE_MS, agents = [] } = {}) {
   const lines = String(text).split("\n");
   const projects = {};
   const dispatches = {};
@@ -260,15 +295,15 @@ export function parseAntigravityTail(text, roots, { fromStart = false, gapMs = D
       const command = call.name === "run_command" && typeof args.CommandLine === "string";
       for (const key of PATH_ARGS) if (typeof args[key] === "string" && !(command && key === "Cwd")) touch(argKeys(args[key], roots));
       if (command) {
-        const analysis = analyzeCommand(args.CommandLine, typeof args.Cwd === "string" ? args.Cwd : null);
+        const analysis = analyzeCommand(args.CommandLine, typeof args.Cwd === "string" ? args.Cwd : null, agents);
         for (const place of analysis.places) touch(pathKeys(place, roots));
         for (const mention of analysis.mentions) touch(matchRoots(mention, roots));
-        for (const { target, dir } of analysis.dispatches) {
+        for (const { target, dir, label, agent } of analysis.dispatches) {
           if (!dir) continue; // runs nowhere known: attributed nowhere
           // pathKeys gives the one key whose root holds the directory (worktrees count as their project).
           for (const key of pathKeys(dir, roots)) {
             touch([key], FOCUS_LABELS.coordinate);
-            dispatches[key] = { target, at, seq, blocking: args.Blocking === true };
+            dispatches[key] = { target, at, seq, blocking: args.Blocking === true, ...(label ? { label, agent } : {}) };
           }
         }
       } else if (typeof args.CommandLine === "string") touch(matchRoots(args.CommandLine, roots));
@@ -285,8 +320,8 @@ export function parseAntigravityTail(text, roots, { fromStart = false, gapMs = D
     }
   }
   const out = {};
-  for (const [key, { target, at, seq: index, blocking }] of Object.entries(dispatches)) {
-    out[key] = { target, at, done: lastSystem > index || (blocking && lastPlanner > index) };
+  for (const [key, { target, at, seq: index, blocking, label, agent }] of Object.entries(dispatches)) {
+    out[key] = { target, at, done: lastSystem > index || (blocking && lastPlanner > index), ...(label ? { label, agent } : {}) };
   }
   return { projects, newest, dispatches: out };
 }
@@ -323,7 +358,7 @@ function discover(root, io) {
   return { files: found.sort((a, b) => b.mtime - a.mtime).slice(0, MAX_FILES).map((item) => item.file), partial };
 }
 
-function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS }) {
+function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS, agents = [] }) {
   const result = { projects: {} };
   if (!state.root || !roots) return result;
   const { io } = state;
@@ -332,7 +367,8 @@ function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS 
     state.discoveredAt = now;
   }
   let partial = state.discovery.partial;
-  const rootsKey = JSON.stringify([...roots]);
+  // The registry is part of the key: a changed office-agents.json re-parses the cached transcripts.
+  const rootsKey = JSON.stringify([[...roots], agents.map((agent) => [agent.id, agent.short, agent.commandMatch])]);
   const current = [];
   for (const file of state.discovery.files) {
     try {
@@ -351,7 +387,7 @@ function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS 
     if (!hit || hit.mtime !== mtime || hit.size !== size || hit.identity !== identity || hit.rootsKey !== rootsKey || hit.gapMs !== activeMs) {
       try {
         const { text, fromStart } = io.readTail(file);
-        hit = { mtime, size, identity, rootsKey, gapMs: activeMs, value: parseAntigravityTail(text, roots, { fromStart, gapMs: activeMs }) };
+        hit = { mtime, size, identity, rootsKey, gapMs: activeMs, value: parseAntigravityTail(text, roots, { fromStart, gapMs: activeMs, agents }) };
         state.parses += 1;
       } catch (error) {
         if (!absent(error)) partial = true;
@@ -381,9 +417,11 @@ function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS 
         ...(focus ? { focus } : {}),
         // Live only by the dispatch's own time, and never once a later record shows it finished. `launchedAt` (the
         // record's created_at) tells two consecutive dispatches to the same target apart.
-        ...(dispatch ? { dispatch: { target: dispatch.target, label: DISPATCH_LABELS[dispatch.target],
+        ...(dispatch ? { dispatch: { target: dispatch.target, label: DISPATCH_LABELS[dispatch.target] ?? dispatch.label,
           live: !dispatch.done && dispatch.at > 0 && now - dispatch.at <= activeMs,
-          ...(dispatch.at > 0 ? { launchedAt: new Date(dispatch.at).toISOString() } : {}) } } : {}),
+          ...(dispatch.at > 0 ? { launchedAt: new Date(dispatch.at).toISOString() } : {}),
+          // A dynamic target's fixed lane identity (registry or allowlisted model): the watcher moves it into roles.extras.
+          ...(dispatch.agent ? { agent: dispatch.agent, ...(dispatch.done ? { done: true } : {}) } : {}) } } : {}),
       };
     }
   }
@@ -402,8 +440,8 @@ const newState = (root, ttlMs, io) => ({ root, ttlMs, io: { ...HOST_IO, ...io },
  * also sets `partial: true`. This never throws. There is no default root here: an omitted or null root reads nothing, so
  * a unit test can never reach the host home. `io` replaces the file-system calls (readdir, stat, readTail) for tests.
  */
-export function readAntigravityActivity({ root = null, roots, now, activeMs, io } = {}) {
-  return collect(newState(root, 0, io), { roots, now, activeMs });
+export function readAntigravityActivity({ root = null, roots, now, activeMs, io, agents } = {}) {
+  return collect(newState(root, 0, io), { roots, now, activeMs, agents });
 }
 
 /**
@@ -413,7 +451,7 @@ export function readAntigravityActivity({ root = null, roots, now, activeMs, io 
  */
 export function createAntigravityActivity({ root = DEFAULT_ANTIGRAVITY_ROOT, discoveryTtlMs = DISCOVERY_TTL_MS, io } = {}) {
   const state = newState(root, discoveryTtlMs, io);
-  const read = ({ roots, now, activeMs } = {}) => collect(state, { roots, now, activeMs });
+  const read = ({ roots, now, activeMs, agents } = {}) => collect(state, { roots, now, activeMs, agents });
   read.stats = () => ({ parses: state.parses, cached: state.parsed.size });
   return read;
 }

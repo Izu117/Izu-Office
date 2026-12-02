@@ -267,9 +267,11 @@ test("Codex Desktop publishes only the current turn's fixed activity and started
   child.add(T + 19_000, { type: "event_msg", payload: { type: "patch_apply_begin", changes: { PATH_CODEX_FIXTURE: SECRET } } });
   verify(T + 19_001, "Đang sửa mã", start);
   child.add(T + 22_000, complete("turn-one"));
-  const idle = role(T + 22_001);
-  assert.equal(idle.active, false);
-  assert.equal("activity" in idle || "startedAt" in idle, false);
+  const parentRole = role(T + 22_001);
+  assert.equal(parentRole.active, true, "the parent's open turn becomes visible after the child finishes");
+  assert.equal(parentRole.workers, 0);
+  assert.equal(parentRole.activity, "Đang xử lý");
+  assert.equal(parentRole.startedAt, iso(T));
   child.add(T + 25_000, started("turn-two", "composer", { parent_turn_id: "parent-turn" }));
   verify(T + 25_001, "Đang xử lý", T + 25_000);
 });

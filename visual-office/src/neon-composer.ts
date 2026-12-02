@@ -1,4 +1,6 @@
 import { boardRooms } from "./board-model.ts";
+import { focusIndex } from "./event-feed.ts";
+import { roomsFor } from "./office-rooms.ts";
 import type { Connection, OfficeSnapshot } from "./office-snapshot.ts";
 import { brainName, workspacePath } from "./project-actions.ts";
 
@@ -13,7 +15,8 @@ type Preset = keyof typeof NEON_PRESETS;
 type Telemetry = { snapshot: OfficeSnapshot | null; connection: Connection };
 type Command = Telemetry & { projectId: string; preset: Preset; instruction: string };
 
-const projects = boardRooms();
+/** The six fixed projects, then any the watcher discovered (snapshot catalog). */
+const projectsFor = (snapshot: OfficeSnapshot | null) => boardRooms(roomsFor(snapshot));
 const MAX_INSTRUCTION = 1200;
 const EMPTY_HINT = "Nhập yêu cầu hoặc chọn mẫu để có lệnh sao chép.";
 
@@ -22,10 +25,10 @@ function liveGates(watchKey: string, { connection, snapshot }: Telemetry): reado
 }
 
 export function buildNeonCommand({ projectId, preset, instruction, ...telemetry }: Command): string | null {
-  const room = projects.find(({ id }) => id === projectId);
+  const room = projectsFor(telemetry.snapshot).find(({ id }) => id === projectId);
   if (!room?.watchKey) return null;
-  const root = workspacePath(room.id);
-  const brain = brainName(room.id);
+  const root = workspacePath(room.id, telemetry.snapshot?.catalog);
+  const brain = brainName(room.id, telemetry.snapshot?.catalog);
   if (!root || !brain) return null;
 
   const typed = instruction.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
@@ -84,20 +87,44 @@ export function createNeonComposer(writeClipboard: (text: string) => Promise<boo
   doc.body.append(dialog);
 
   let telemetry: Telemetry = { snapshot: null, connection: "connecting" };
+  let projects = projectsFor(null);
   let projectId = projects[0].id;
   let preset: Preset = "custom";
   let brief: string | null = null;
   let feedbackVersion = 0;
   let trigger: HTMLElement | SVGElement | null = null;
 
-  const projectButtons = projects.map((room) => {
+  const projectButton = (room: (typeof projects)[number]) => {
     const choice = button(room.name, { "data-neon-project": room.id });
     const badge = el("span", { class: "neon-composer-gate", hidden: "" });
     choice.append(badge);
     choice.addEventListener("click", () => { projectId = room.id; paint(); });
     projectGroup.append(choice);
     return { room, choice, badge };
-  });
+  };
+  let projectButtons = projects.map(projectButton);
+  // Keep the grid in catalog order and retain focus across moves and removals.
+  function syncProjects(): void {
+    const next = projectsFor(telemetry.snapshot);
+    if (next.map(({ id }) => id).join("\n") === projects.map(({ id }) => id).join("\n")) return;
+    const focusedAt = projectButtons.findIndex(({ choice }) => choice === doc.activeElement);
+    const focusedId = projectButtons[focusedAt]?.room.id;
+    projects = next;
+    const ids = next.map(({ id }) => id);
+    const keep = new Set(ids);
+    for (const item of projectButtons) if (!keep.has(item.room.id)) item.choice.remove();
+    const have = new Map(projectButtons.map((item) => [item.room.id, item]));
+    projectButtons = next.map((room) => have.get(room.id) ?? projectButton(room));
+    projectButtons.forEach(({ choice }, index) => {
+      const current = projectGroup.children[index];
+      if (choice !== current) projectGroup.insertBefore(choice, current ?? null);
+    });
+    if (focusedId) {
+      const { choice } = projectButtons[focusIndex(ids, focusedId, focusedAt)];
+      if (doc.activeElement !== choice) choice.focus({ preventScroll: true });
+    }
+    if (!keep.has(projectId)) projectId = projects[0].id;
+  }
   const presetButtons = (Object.keys(NEON_PRESETS) as Preset[]).map((id) => {
     const choice = button(NEON_PRESETS[id].label, { "data-neon-preset": id });
     choice.addEventListener("click", () => { preset = id; paint(); });
@@ -110,6 +137,7 @@ export function createNeonComposer(writeClipboard: (text: string) => Promise<boo
   }
 
   function paint(): void {
+    syncProjects();
     for (const { room, choice, badge } of projectButtons) {
       pressed(choice, room.id === projectId);
       const count = liveGates(room.watchKey!, telemetry).length;
@@ -163,6 +191,7 @@ export function createNeonComposer(writeClipboard: (text: string) => Promise<boo
       if (dialog.open) return;
       const active = doc.activeElement;
       trigger = active && "focus" in active ? active as HTMLElement | SVGElement : null;
+      syncProjects();
       projectId = projects.some(({ id }) => id === selected) ? selected : projects[0].id;
       preset = "custom";
       instruction.value = "";

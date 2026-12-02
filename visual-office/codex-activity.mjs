@@ -18,18 +18,27 @@
 //                  therefore always "unknown" and the Codex report-back cue is never produced. The observed child
 //                  state (running / finished-pending / failed / unknown) is still shown. Claude's verified cue
 //                  (agent-activity.mjs) is untouched.
-// Codex ids are prefixed "codex-" so they never collide with Claude ids. Only Codex Desktop sessions are read:
-// `codex exec` runs (originator codex_exec, the ones a Claude shell launches) stay with the Claude watcher.
+// Codex ids are prefixed "codex-" so they never collide with Claude ids. Subagents, prompts and report-back cues come
+// from Codex Desktop threads only.
+//
+// Sessions: every Codex Desktop parent and every `codex exec` rollout (originator codex_exec, source exec, launched from
+// Antigravity, a terminal or a Claude shell) is also read as one "session" for the flow map: its sanitized model name
+// (turn_context.model), its open turn (task_started without a later task_complete / turn_aborted) and the name of its
+// latest tool call. An open turn stays running for up to EXEC_LIVE_MS after the last write (deep-reasoning turns can be
+// silent for minutes); a turn end makes it recent at once. Without a visible task_started (a truncated tail) only plain
+// mtime recency within the caller's activeMs counts, and no start time is claimed. Sessions never emit events.
 
 import { closeSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { OUTCOME_LABELS, STALE_MS } from "./agent-activity.mjs";
+import { cleanModel } from "./src/model-name.mjs";
 import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const FILE_ID = /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i;
 const DESKTOP = new Set(["Codex Desktop", "codex_work_desktop"]);
+const EXEC_ORIGINS = new Set(["codex_exec"]);
 const HUMAN_TRIGGERS = new Set(["composer", "remote_ios", "user"]);
 const INITIAL_BYTES = 256 * 1024;
 const STEP_BYTES = 1024 * 1024;
@@ -45,6 +54,31 @@ const MAX_AGENTS = 20;
 const MAX_PROMPTS = 200;
 // Tool-call records looked at for the activity label (their `name` only; arguments and output are never kept).
 const TOOL_TOKENS = ['"function_call"', '"custom_tool_call"', '"local_shell_call"', '"exec_command_begin"', '"patch_apply_begin"'];
+const SESSION_TOKENS = ['"task_started"', '"task_complete"', '"turn_aborted"', '"turn_context"', ...TOOL_TOKENS];
+/** An open deep-reasoning turn stays running this long after its last write: the 10-minute watchdog ceiling. */
+export const EXEC_LIVE_MS = 600000;
+/** A finished or quiet session is still reported as recent for this long (the flow map's RECENT_MS). */
+export const SESSION_RECENT_MS = 15 * 60 * 1000;
+const DEFAULT_ACTIVE_MS = 120000;
+const MAX_SESSIONS = 6; // newest parent/exec rollouts read per project
+
+export { cleanModel, MODEL_PATTERN } from "./src/model-name.mjs";
+/** The core Codex lane's model: absent (default) or gpt-6.2-sol. */
+export const isCoreCodexModel = (model) => !model || model.toLowerCase() === "gpt-6.2-sol";
+/**
+ * A dynamic flow-map lane for a distinct model: a deterministic id ("model-gpt-6-2-astra"), a display name ("Astra 6.2"
+ * for gpt-<version>-<word>, else "Codex · <model>"), a short name and the fixed dispatch label. null for an invalid model.
+ */
+export function modelLane(value) {
+  const model = cleanModel(value);
+  if (!model) return null;
+  const slug = model.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 33).replace(/-+$/, "");
+  const named = /^gpt-(\d+(?:\.\d+)*)-([a-z]+)$/i.exec(model);
+  const word = named ? named[2][0].toUpperCase() + named[2].slice(1).toLowerCase() : null;
+  const name = word ? `${word} ${named[1]}` : `Codex · ${model}`;
+  const short = (word ?? model).slice(0, 16);
+  return { id: "model-" + slug, name, short, role: "Model động", model, label: `Giao việc ${word ? name : short}` };
+}
 
 /**
  * The only activity texts the watcher may send for Claude and Codex: fixed Vietnamese strings chosen from tool or event
@@ -79,6 +113,7 @@ function toolName(record) {
 
 const ms = (value) => parseIsoTimestamp(value) || 0;
 const iso = (value) => (value > 0 ? new Date(value).toISOString() : null);
+const openTurn = (state) => state.turnMs > Math.max(state.completeMs, state.abortMs);
 const dirname = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const pad = (n) => String(n).padStart(2, "0");
 // Windows-safe folder key: one separator, no trailing slash, case-insensitive. The caller still checks the directory
@@ -108,7 +143,10 @@ function readMeta(path, size) {
   try { record = JSON.parse(data.subarray(0, cut).toString("utf8")); } catch { return null; }
   const meta = record?.type === "session_meta" ? record.payload : null;
   if (!meta || typeof meta !== "object" || !THREAD_ID.test(String(meta.id ?? ""))) return null;
-  if (!DESKTOP.has(meta.originator)) return null; // codex exec and other origins are not read here
+  const exec = EXEC_ORIGINS.has(meta.originator) || (meta.source === "exec" && !DESKTOP.has(meta.originator));
+  if (!DESKTOP.has(meta.originator) && !exec) return null; // other origins are not read here
+  // An exec rollout is a session only: never a parent (no prompts, no cues) and never a subagent.
+  if (exec) return { id: meta.id, cwd: typeof meta.cwd === "string" ? meta.cwd : "", at: ms(record.timestamp), kind: "exec" };
   const base = { id: meta.id, cwd: typeof meta.cwd === "string" ? meta.cwd : "", at: ms(record.timestamp) };
   const spawn = meta.source?.subagent?.thread_spawn;
   if (meta.thread_source === "subagent" && spawn && THREAD_ID.test(String(spawn.parent_thread_id ?? "")) && typeof spawn.agent_path === "string" && spawn.agent_path.startsWith("/")) {
@@ -174,6 +212,7 @@ export class CodexActivity {
     this.stats = { listed: 0, statted: 0 }; // counters for the regression tests
     this.parents = new Map(); // thread id -> state
     this.children = new Map(); // thread id -> state
+    this.sessions = new Map(); // parent or exec thread id -> session state (model, open turn, tool)
     this.seenProjects = new Set();
     this.bad = new Map(); // unreadable path -> day folder it was listed from (null for a day folder itself)
   }
@@ -209,7 +248,7 @@ export class CodexActivity {
 
   restatTracked(dir) {
     for (const entry of this.index.values()) {
-      if (entry.dir !== dir || !(this.parents.has(entry.id) || this.children.has(entry.id))) continue;
+      if (entry.dir !== dir || !(this.parents.has(entry.id) || this.children.has(entry.id) || this.sessions.has(entry.id))) continue;
       try { const st = statSync(entry.path); this.stats.statted++; entry.size = st.size; entry.mtime = st.mtimeMs; this.bad.delete(entry.path); } catch (error) { this.index.delete(entry.path); this.note(entry.path, error, dir); }
     }
   }
@@ -247,7 +286,7 @@ export class CodexActivity {
   }
 
   // Observe the Codex Desktop threads whose working folder is inside `roots` and return this project's state.
-  observe(project, roots, now) {
+  observe(project, roots, now, activeMs = DEFAULT_ACTIVE_MS) {
     this.scan(now);
     const within = (cwd) => {
       const normal = folder(cwd);
@@ -260,16 +299,18 @@ export class CodexActivity {
     const parents = entries.filter((entry) => entry.meta.kind === "parent" && within(entry.meta.cwd))
       .sort((a, b) => b.mtime - a.mtime);
     const chosen = new Map(parents.slice(0, MAX_PARENTS).map((entry) => [entry.id, entry]));
-    // A parent with an unfinished or undelivered child stays observed even if it drops out of the newest few.
+    // Open parent turns and unfinished children stay observed outside the newest few.
     for (const entry of parents) {
       if (chosen.has(entry.id)) continue;
       const open = [...this.children.values()].some((child) => child.parentId === entry.id && this.awaiting(child, now))
         || entries.some((item) => item.meta.kind === "child" && item.meta.parentId === entry.id && now - item.mtime <= RETAIN_MS);
-      if (open) chosen.set(entry.id, entry);
+      const parent = this.sessions.get(entry.id);
+      if (open || (parent && openTurn(parent) && now - entry.mtime <= EXEC_LIVE_MS)) chosen.set(entry.id, entry);
     }
     const agents = [];
     let lastPrompt = null;
     let busy = null; // the running child with the newest current turn: its fixed activity label and turn start
+    const runningChildren = new Map();
     for (const entry of chosen.values()) {
       const state = this.parentState(entry, project, now);
       this.readParent(state, entry);
@@ -282,12 +323,29 @@ export class CodexActivity {
         const snap = this.snapshot(cs, now);
         if (snap) agents.push(snap);
         const order = Math.max(cs.turnMs, cs.startMs);
+        if (snap?.state === "running") runningChildren.set(entry.id, Math.max(runningChildren.get(entry.id) ?? 0, child.meta.at));
         if (snap?.state === "running" && (!busy || order > busy.order)) {
           const turn = cs.tailTruncated ? cs.turnMs : order;
           busy = { order, turn, tool: cs.toolMs >= turn ? cs.toolName : null };
         }
       }
     }
+    // Sessions: the newest parent and exec rollouts of this project written within the recent window.
+    const sessions = [];
+    const recentSessions = entries.filter((entry) => (entry.meta.kind === "parent" || entry.meta.kind === "exec") && within(entry.meta.cwd) &&
+      now - entry.mtime <= SESSION_RECENT_MS).sort((a, b) => b.mtime - a.mtime);
+    const candidates = recentSessions.filter((entry, index) => {
+      if (index < MAX_SESSIONS) return true;
+      const parent = chosen.has(entry.id) && this.sessions.get(entry.id);
+      return parent && openTurn(parent) && now - entry.mtime <= EXEC_LIVE_MS;
+    });
+    for (const entry of candidates) {
+      const state = this.sessionState(entry, now);
+      this.readSession(state, entry);
+      const view = this.sessionView(state, now, activeMs, runningChildren.get(entry.id));
+      if (view) sessions.push(view);
+    }
+    for (const [id, state] of this.sessions) if (now - state.lastSeen > FILE_TTL_MS) this.sessions.delete(id);
     for (const [id, state] of this.parents) if (now - state.lastSeen > FILE_TTL_MS) this.parents.delete(id);
     for (const [id, state] of this.children) if (now - state.lastSeen > FILE_TTL_MS) this.children.delete(id);
     this.seenProjects.add(project);
@@ -297,7 +355,66 @@ export class CodexActivity {
       lastPrompt: lastPrompt ? { sessionId: "codex-" + lastPrompt.sessionId, promptId: "codex-" + lastPrompt.promptId, at: iso(lastPrompt.ms) } : null,
       // Present only while a child runs: a fixed label (never the tool name itself) and its current turn's start.
       ...(busy ? { activity: { label: codexActivity(busy.tool), ...(busy.turn > 0 ? { startedAt: iso(busy.turn) } : {}) } } : {}),
+      // Internal only (session-watch turns it into roles), including completion evidence for dispatch reconciliation.
+      sessions,
       ...(this.bad.size ? { partial: true } : {}),
+    };
+  }
+
+  sessionState(entry, now) {
+    let state = this.sessions.get(entry.id);
+    if (!state) {
+      state = { ...newState(entry), kind: entry.meta.kind, model: null, modelMs: 0, turnMs: 0, completeMs: 0, abortMs: 0, toolName: null, toolMs: 0, activityMs: 0 };
+      this.sessions.set(entry.id, state);
+    }
+    state.lastSeen = now;
+    return state;
+  }
+
+  readSession(state, entry) {
+    if (state.baselined && entry.size < state.offset) {
+      Object.assign(state, { model: null, modelMs: 0, turnMs: 0, completeMs: 0, abortMs: 0, activityMs: 0, toolMs: 0, toolName: null, offset: 0, baselined: false });
+    }
+    const { records, dropFirst } = readLines(entry.path, state, entry.size, SESSION_TOKENS, this.initialBytes);
+    // A skipped region can hide a turn boundary. Keep verified closure until a newer start is observed.
+    if (state.baselined && dropFirst) state.turnMs = 0;
+    state.baselined = true;
+    state.activityMs = Math.max(state.activityMs, entry.mtime);
+    for (const record of records) {
+      const p = record.payload ?? {};
+      const at = ms(record.timestamp);
+      if (at <= 0) continue;
+      if (record.type === "turn_context") {
+        const model = cleanModel(p.model);
+        if (model && at >= state.modelMs) { state.model = model; state.modelMs = at; }
+        continue;
+      }
+      const tool = toolName(record);
+      if (tool !== null) { if (at >= state.toolMs) { state.toolMs = at; state.toolName = tool; } continue; }
+      if (record.type !== "event_msg") continue;
+      if (p.type === "task_started") state.turnMs = Math.max(state.turnMs, at);
+      else if (p.type === "task_complete") state.completeMs = Math.max(state.completeMs, at);
+      else if (p.type === "turn_aborted") state.abortMs = Math.max(state.abortMs, at);
+    }
+  }
+
+  // running: an open turn written to within EXEC_LIVE_MS, or (no turn start in view) a write within activeMs with no turn
+  // end seen. recent: anything else written within SESSION_RECENT_MS. Older sessions are not reported.
+  sessionView(state, now, activeMs, spawnedMs = 0) {
+    const last = Math.max(state.activityMs, state.turnMs, state.toolMs, state.completeMs, state.abortMs);
+    if (last <= 0 || now - last > SESSION_RECENT_MS) return null;
+    const open = openTurn(state);
+    const covered = spawnedMs > 0 && (state.turnMs === 0 || spawnedMs >= state.turnMs);
+    const running = covered ? false : state.turnMs > 0 ? open && now - last <= EXEC_LIVE_MS
+      : state.completeMs === 0 && state.abortMs === 0 && now - last <= activeMs;
+    return {
+      kind: state.kind,
+      model: state.model,
+      running,
+      label: running ? codexActivity(state.toolMs >= state.turnMs ? state.toolName : null) : null,
+      startedMs: running && open ? state.turnMs : 0,
+      lastMs: last,
+      completeMs: state.completeMs,
     };
   }
 

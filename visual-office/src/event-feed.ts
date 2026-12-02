@@ -1,6 +1,6 @@
-import { rooms, type RoomConfig } from "./office-rooms.ts";
+import { roomsFor, type RoomConfig } from "./office-rooms.ts";
 import { boardRooms } from "./board-model.ts";
-import { AGENTS, flowMapModel, type AgentId, type FlowMap } from "./flow-map-model.ts";
+import { AGENTS, flowMapModel, isProjectLink, projectLinkId, type FlowMap } from "./flow-map-model.ts";
 import type { Connection, OfficeSnapshot } from "./office-snapshot.ts";
 
 /**
@@ -14,31 +14,40 @@ export const SEED_MAX = 4;
 /** `seed`: already true when the page connected (not a transition this page saw happen). */
 export type FeedEvent = { key: string; at: number; projectId: string; text: string; demo: boolean; seed?: true };
 
-type Seen = { running: Set<string>; delegations: Map<string, string>; dispatches: Map<string, string> };
+/** A running agent → project link, with what its event line needs once the link (or its lane) has gone. */
+type Running = { from: string; to: string; short: string; name: string };
+type Seen = { running: Map<string, Running>; delegations: Map<string, string>; dispatches: Map<string, string> };
 /** Per source, what a partial read could not verify this poll: running link ids, and project ids for delegations/dispatches. */
-type Held = { links: Set<string>; delegations: Set<string>; dispatches: Set<string> };
-const short = (id: AgentId) => AGENTS.find((agent) => agent.id === id)!.short;
+type Held = { links: Set<string>; workers: Set<string>; delegations: Set<string>; dispatches: Set<string> };
 const SETTLED: Record<string, string> = { completed: "giao việc hoàn tất", failed: "giao việc thất bại", killed: "giao việc bị dừng" };
 
 function seen(snapshot: OfficeSnapshot, list: readonly RoomConfig[]): { next: Seen; held: Held; map: FlowMap } {
   const map = flowMapModel("connected", snapshot, snapshot.at, {}, list);
-  // Agent → project links only; the Neon → Opus/Codex hubs are reported through their dispatch.
-  const running = new Set(map.links.filter((link) => link.state === "running" && link.to !== "claude" && link.to !== "codex").map((link) => link.id));
+  const agents = new Map(map.agents.map((agent) => [agent.id, agent]));
+  const names = new Map(map.projects.map((project) => [project.id, project.name]));
+  // Agent → project links only; the Neon → agent hubs are reported through their dispatch.
+  const running = new Map<string, Running>(map.links.filter((link) => link.state === "running" && isProjectLink(link) && AGENTS.some((agent) => agent.id === link.from))
+    .map((link) => [link.id, { from: link.from, to: link.to, short: agents.get(link.from)?.short ?? link.from, name: names.get(link.to) ?? link.to }]));
   const delegations = new Map<string, string>();
   const dispatches = new Map<string, string>();
-  const held: Held = { links: new Set(), delegations: new Set(), dispatches: new Set() };
+  const held: Held = { links: new Set(), workers: new Set(), delegations: new Set(), dispatches: new Set() };
   for (const room of boardRooms(list)) {
     const desk = snapshot.desks[room.watchKey!];
     const last = desk?.lastDelegation;
     if (last) delegations.set(room.id, `${last.cli}|${last.launchedAt}|${last.live ? "live" : last.outcome}`);
     const dispatch = desk?.roles?.neon.dispatch;
-    if (dispatch?.live) dispatches.set(room.id, `${dispatch.target}|${dispatch.launchedAt ?? ""}`);
+    const extras = desk?.roles?.extras ?? [];
+    for (const extra of extras) if (extra.active) {
+      running.set(projectLinkId(extra.id, room.id), { from: extra.id, to: room.id, short: extra.short, name: room.name });
+    }
+    const recipient = dispatch && (agents.get(dispatch.target) ?? extras.find((extra) => extra.id === dispatch.target));
+    if (dispatch?.live && recipient) dispatches.set(room.id, `${dispatch.target}|${dispatch.launchedAt ?? ""}|${recipient.short}`);
     if (desk?.partial?.agents || desk?.partial?.transcripts) {
-      for (const agent of ["claude", "codex"]) held.links.add(`${agent}-${room.id}`);
+      held.workers.add(room.id);
     }
     if (desk?.partial?.transcripts) held.delegations.add(room.id);
     if (!desk?.roles || desk.roles.neon.partial) {
-      held.links.add(`neon-${room.id}`);
+      held.links.add(projectLinkId("neon", room.id));
       held.dispatches.add(room.id);
     }
   }
@@ -51,13 +60,15 @@ function seen(snapshot: OfficeSnapshot, list: readonly RoomConfig[]): { next: Se
  */
 function seedEvents(snapshot: OfficeSnapshot, map: FlowMap, held: Held, list: readonly RoomConfig[]): FeedEvent[] {
   const rooms = new Map(boardRooms(list).map((room) => [room.id, room]));
+  const short = (id: string) => map.agents.find((agent) => agent.id === id)?.short ?? id;
   const seeds: FeedEvent[] = [];
   for (const link of map.links) {
     const room = rooms.get(link.to);
-    if (!room || link.state === "quiet" || held.links.has(link.id)) continue;
+    if (!room || !isProjectLink(link) || link.state === "quiet" || held.links.has(link.id)) continue;
     const desk = snapshot.desks[room.watchKey!];
     if (!desk || desk.partial || desk.roles?.neon.partial) continue;
-    const role = desk.roles?.[link.from];
+    const from = link.from;
+    const role = from === "neon" || from === "claude" || from === "codex" ? desk.roles?.[from] : desk.roles?.extras?.find((extra) => extra.id === from);
     const at = role?.lastActivityAt ?? (link.from === "claude" ? desk.lastActivityAt : undefined) ?? (link.state === "running" ? snapshot.at : undefined);
     if (at === undefined) continue;
     const text = `${short(link.from)} · ${room.name} · ${link.state === "running" ? "đang chạy" : "hoạt động gần đây"}`;
@@ -68,7 +79,9 @@ function seedEvents(snapshot: OfficeSnapshot, map: FlowMap, held: Held, list: re
 
 /** A source read as partial keeps its last observed state, so an unreadable poll is never a start or finish. */
 function carry(prev: Seen, next: Seen, held: Held): void {
-  for (const id of held.links) if (prev.running.has(id)) next.running.add(id); else next.running.delete(id);
+  for (const id of held.links) { const value = prev.running.get(id); if (value) next.running.set(id, value); else next.running.delete(id); }
+  for (const [id, link] of next.running) if (link.from !== "neon" && held.workers.has(link.to) && !prev.running.has(id)) next.running.delete(id);
+  for (const [id, link] of prev.running) if (link.from !== "neon" && held.workers.has(link.to)) next.running.set(id, link);
   const keep = (before: Map<string, string>, after: Map<string, string>, ids: Set<string>) => {
     for (const id of ids) { const value = before.get(id); if (value === undefined) after.delete(id); else after.set(id, value); }
   };
@@ -83,9 +96,9 @@ export type EventFeed = {
   events(): FeedEvent[];
 };
 
-export function createEventFeed(list: readonly RoomConfig[] = rooms): EventFeed {
-  const watched = boardRooms(list);
-  const names = new Map(watched.map((room) => [room.id, room.name]));
+/** `list` pins the rooms (tests); by default each snapshot's own rooms are used, discovered projects included. */
+export function createEventFeed(list?: readonly RoomConfig[]): EventFeed {
+  const names = new Map<string, string>();
   let prev: Seen | null = null;
   let unverified: Held | null = null;
   let events: FeedEvent[] = [];
@@ -99,28 +112,27 @@ export function createEventFeed(list: readonly RoomConfig[] = rooms): EventFeed 
   return {
     observe(connection, snapshot) {
       if (connection !== "connected" || !snapshot) return;
-      const { next, held, map } = seen(snapshot, list);
+      const current = list ?? roomsFor(snapshot);
+      for (const room of boardRooms(current)) names.set(room.id, room.name);
+      const { next, held, map } = seen(snapshot, current);
       if (!prev) {
-        events = seedEvents(snapshot, map, held, list);
+        events = seedEvents(snapshot, map, held, current);
         unverified = held;
       } else {
         // The first complete reading establishes the baseline for each initially missing or partial source.
         if (unverified) {
           carry(next, prev, unverified);
-          for (const source of ["links", "delegations", "dispatches"] as const) {
+          for (const source of ["links", "workers", "delegations", "dispatches"] as const) {
             for (const id of unverified[source]) if (!held[source].has(id)) unverified[source].delete(id);
           }
         }
         carry(prev, next, held);
         const at = snapshot.at;
-        const linkName = (id: string) => { const [from, ...rest] = id.split("-"); return { from: from as AgentId, to: rest.join("-") }; };
-        for (const id of next.running) if (!prev.running.has(id)) {
-          const { from, to } = linkName(id);
-          push(at, to, id + "|start", `${short(from)} · ${names.get(to)} · đang chạy`);
+        for (const [id, { to, short, name }] of next.running) if (!prev.running.has(id)) {
+          push(at, to, id + "|start", `${short} · ${names.get(to) ?? name} · đang chạy`);
         }
-        for (const id of prev.running) if (!next.running.has(id)) {
-          const { from, to } = linkName(id);
-          push(at, to, id + "|stop", `${short(from)} · ${names.get(to)} · vừa xong`);
+        for (const [id, { to, short, name }] of prev.running) if (!next.running.has(id)) {
+          push(at, to, id + "|stop", `${short} · ${names.get(to) ?? name} · vừa xong`);
         }
         for (const [projectId, value] of next.delegations) {
           const before = prev.delegations.get(projectId);
@@ -132,10 +144,10 @@ export function createEventFeed(list: readonly RoomConfig[] = rooms): EventFeed 
         }
         for (const [projectId, value] of next.dispatches) {
           if (prev.dispatches.get(projectId) === value) continue;
-          const [target, launchedAt] = value.split("|") as [AgentId, string];
-          const key = `${projectId}|dispatch|${value}`;
+          const [target, launchedAt, short] = value.split("|");
+          const key = `${projectId}|dispatch|${target}|${launchedAt}`;
           if (launchedAt && events.some((event) => event.key === key)) continue;
-          push(at, projectId, key, `Neon → ${short(target)} · ${names.get(projectId)} · giao việc mới`);
+          push(at, projectId, key, `Neon → ${short} · ${names.get(projectId)} · giao việc mới`);
         }
       }
       prev = next;
@@ -150,6 +162,7 @@ export function demoEvents(since: number): FeedEvent[] {
   const rows: [number, string, string][] = [
     [0, "izu", "Codex · Izu Office · đang chạy"],
     [1, "izu", "Neon → Codex · Izu Office · giao việc mới"],
+    [1, "ocr", "Astra · OCR · đang chạy"],
     [2, "hoc", "Opus · Hốc List · đang chạy"],
     [3, "hoc", "Neon → Opus · Hốc List · giao việc mới"],
     [6, "cotk", "Opus · COTK · vừa xong"],
@@ -163,7 +176,7 @@ export function visibleEvents(view: "board" | "map", demo: boolean, real: FeedEv
 }
 
 /** A dispatch with a known launch time already has a unique key. Other changes can recur at different poll times. */
-export const eventId = (event: FeedEvent) => /\|dispatch\|(?:claude|codex)\|-?\d+$/.test(event.key) ? event.key : `${event.key}@${event.at}`;
+export const eventId = (event: FeedEvent) => /\|dispatch\|[a-z0-9-]+\|-?\d+$/.test(event.key) ? event.key : `${event.key}@${event.at}`;
 
 export const SEEN_MAX = 32;
 

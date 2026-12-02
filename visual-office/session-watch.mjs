@@ -6,11 +6,12 @@
 import { execFileSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { defaultActivity, parseNotification } from "./agent-activity.mjs";
-import { createAntigravityActivity } from "./antigravity-activity.mjs";
-import { ACTIVITY_LABELS, CodexActivity } from "./codex-activity.mjs";
-import { createSharedBrainCache } from "./shared-brain-reader.mjs";
+import { createAntigravityActivity, segments, simpleCommandDispatch } from "./antigravity-activity.mjs";
+import { ACTIVITY_LABELS, CodexActivity, SESSION_RECENT_MS, cleanModel, isCoreCodexModel, modelLane } from "./codex-activity.mjs";
+import { BRAIN_PROJECTS, createBrainDiscovery, createSharedBrainCache, safeWorkspace } from "./shared-brain-reader.mjs";
 import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 const DEFAULT_READ_BYTES = 256 * 1024;
@@ -42,6 +43,7 @@ const AUDIT_TASK = /\b(?:audit|review)\b/i;
 export const claudeActivity = (name) => ACTIVITY_LABELS[CLAUDE_TOOLS.get(name) ?? "other"];
 
 const timestampMs = (value) => parseIsoTimestamp(value) || 0;
+const completionMs = (session) => session.completeMs ?? timestampMs(session.endedAt);
 const isoOrNull = (value) => {
   const ms = parseIsoTimestamp(value);
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
@@ -52,25 +54,133 @@ const isoOrNull = (value) => {
 // (`OC="...opencode-cli.exe"` then `"$OC" run`) are expanded for the command word only.
 const WRAPPERS = /^(?:(?:timeout|nohup|time|command|exec|start)\s+(?:\/\w+\s+)?(?:\d+[smh]?\s+)?)+/i;
 const DELEGATIONS = [
-  ["sol", /^"?(?:[^\s"']*[\\/])?codex(?:\.exe|\.cmd)?"?\s+exec(?:\s|$)/i],
   ["deepseek", /^"?(?:[^\s"']*[\\/])?opencode(?:-cli)?(?:\.exe)?"?\s+run(?:\s|$)/i],
   ["gemini", /^"?(?:[^\s"']*[\\/])?agy(?:\.exe|\.cmd)?"?(?:\s|$)/i],
 ];
 
-function detectTarget(command) {
-  let text = String(command);
-  const heredoc = text.search(/<<-?\s*['"]?\w+/);
-  if (heredoc >= 0) text = text.slice(0, heredoc);
+/** The simple commands of a command line, each with its command word's variable expanded (heredoc bodies dropped). */
+function simpleCommands(command) {
   const vars = new Map();
-  for (const segment of text.split(/&&|\|\||[;|\r\n]/)) {
+  const out = [];
+  for (const segment of segments(String(command))) {
     let cmd = segment.trim().replace(/^export\s+/i, "");
     const assign = cmd.match(/^\$?([A-Za-z_]\w*)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S*))$/);
     if (assign) { vars.set(assign[1], assign[2] ?? assign[3] ?? assign[4] ?? ""); continue; }
     cmd = cmd.replace(/^(?:[A-Za-z_]\w*=\S+\s+)+/, "").replace(/^&\s*/, "").replace(WRAPPERS, "");
-    cmd = cmd.replace(/^"?\$\{?(\w+)\}?"?/, (whole, name) => (vars.has(name) ? '"' + vars.get(name) + '"' : whole));
-    for (const [target, pattern] of DELEGATIONS) if (pattern.test(cmd)) return target;
+    out.push(cmd.replace(/^"?\$\{?(\w+)\}?"?/, (whole, name) => (vars.has(name) ? '"' + vars.get(name) + '"' : whole)));
   }
-  return null;
+  return out;
+}
+
+/** Claude's legacy delegations plus the first dynamic model or registry CLI launch in the same tool call. */
+function detectLaunches(command, agents) {
+  let target = null;
+  let external = null;
+  for (const cmd of simpleCommands(command)) {
+    const dispatch = simpleCommandDispatch(cmd);
+    if (dispatch?.target === "codex" && !dispatch.unidentifiedModel) target ??= "sol";
+    else if (dispatch?.agent?.model) external ??= { agent: dispatch.target, model: dispatch.agent.model };
+    target ??= DELEGATIONS.find(([, pattern]) => pattern.test(cmd))?.[0] ?? null;
+    const word = cmd.match(/^"([^"]*)"|^'([^']*)'|^(\S+)/);
+    const head = (word?.[1] ?? word?.[2] ?? word?.[3] ?? "").split(/[\\/]/).pop().toLowerCase().replace(/\.(?:exe|cmd|ps1|bat)$/, "");
+    const agent = head && agents.find((entry) => entry.commandMatch.includes(head));
+    if (agent) external ??= { agent: agent.id };
+  }
+  return { target, external };
+}
+
+// ---------- office-agents.json: optional external agents (read-only registry) ----------
+export const OFFICE_AGENTS_FILE = join(dirname(fileURLToPath(import.meta.url)), "office-agents.json");
+const AGENTS_MAX_BYTES = 16 * 1024;
+const AGENTS_MAX = 16;
+const AGENTS_TTL_MS = 8000;
+const AGENT_ID = /^[a-z0-9][a-z0-9-]{1,31}$/;
+const AGENT_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} ._·+()-]*$/u;
+const COMMAND_WORD = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const RESERVED_IDS = new Set(["neon", "claude", "codex", "constructor", "prototype"]);
+// Words that already have a meaning (core CLIs) or that would match ordinary shell use.
+const RESERVED_WORDS = new Set(["claude", "codex", "agy", "git", "node", "npm", "npx", "python", "py", "cmd", "powershell", "pwsh", "bash", "sh", "echo", "cd"]);
+const LOG_DIR = /^[A-Za-z]:[\\/][^<>:"|?*\x00-\x1f]{0,240}$/;
+
+/**
+ * Validated registry entries: { id, name, short, role, commandMatch, logDir }. Anything malformed is skipped; a malformed
+ * file gives []. Never throws.
+ */
+export function parseOfficeAgents(text) {
+  let data;
+  try { data = JSON.parse(String(text)); } catch { return []; }
+  const list = Array.isArray(data?.agents) ? data.agents : [];
+  const out = [];
+  const ids = new Set();
+  const words = new Set();
+  const label = (value, max) => {
+    const clean = typeof value === "string" ? value.trim() : "";
+    return clean && clean.length <= max && AGENT_TEXT.test(clean) ? clean : null;
+  };
+  for (const raw of list.slice(0, AGENTS_MAX)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const id = raw.id;
+    if (typeof id !== "string" || !AGENT_ID.test(id) || RESERVED_IDS.has(id) || id.startsWith("model-") || ids.has(id)) continue;
+    const name = label(raw.name, 32);
+    const short = label(raw.short ?? raw.name, 16);
+    const role = label(raw.role ?? "Tác nhân ngoài", 24);
+    if (!name || !short || !role) continue;
+    const commandMatch = (Array.isArray(raw.commandMatch) ? raw.commandMatch : []).slice(0, 8)
+      .filter((word) => typeof word === "string").map((word) => word.trim().toLowerCase())
+      .filter((word) => COMMAND_WORD.test(word) && !RESERVED_WORDS.has(word) && !words.has(word));
+    if (!commandMatch.length) continue; // without a command word the agent can never be attributed to a project
+    const logDir = typeof raw.logDir === "string" && LOG_DIR.test(raw.logDir) && !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(raw.logDir) ? raw.logDir : "";
+    for (const word of commandMatch) words.add(word);
+    ids.add(id);
+    out.push({ id, name, short, role, commandMatch: [...new Set(commandMatch)], logDir });
+  }
+  return out;
+}
+
+/** The registry, re-stat'ed at most every `ttlMs` and re-read only when its mtime or size changes. A missing, oversized or unreadable file is []. */
+export function createOfficeAgents({ file = OFFICE_AGENTS_FILE, ttlMs = AGENTS_TTL_MS } = {}) {
+  let checkedAt = -Infinity;
+  let stamp = "";
+  let value = [];
+  return (now = Date.now()) => {
+    if (now >= checkedAt && now - checkedAt < ttlMs) return value;
+    checkedAt = now;
+    let fd;
+    try {
+      fd = openSync(file, "r");
+      const { size, mtimeMs } = fstatSync(fd);
+      const next = `${size}:${mtimeMs}`;
+      if (next === stamp) return value;
+      stamp = next;
+      value = [];
+      if (size <= AGENTS_MAX_BYTES) {
+        const buf = Buffer.alloc(AGENTS_MAX_BYTES + 1);
+        const count = readSync(fd, buf, 0, buf.length, 0);
+        if (count <= AGENTS_MAX_BYTES) value = parseOfficeAgents(buf.toString("utf8", 0, count));
+      }
+    } catch {
+      stamp = "";
+      value = [];
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+    return value;
+  };
+}
+
+/** Newest mtime (ms) of a .jsonl/.log file directly in `dir` (bounded listing; contents are never read); 0 when none. */
+const logCache = new Map();
+function newestLog(dir, now) {
+  const hit = logCache.get(dir);
+  if (hit && now >= hit.at && now - hit.at < 3000) return hit.value;
+  let value = 0;
+  try {
+    const names = readdirSync(dir).filter((name) => /\.(?:jsonl|log)$/i.test(name)).slice(0, 256);
+    for (const name of names) { try { value = Math.max(value, statSync(join(dir, name)).mtimeMs); } catch { /* skipped */ } }
+  } catch { value = 0; }
+  logCache.set(dir, { at: now, value });
+  if (logCache.size > 32) logCache.delete(logCache.keys().next().value);
+  return value;
 }
 
 // Replace obvious secrets in a label; never leaves the module.
@@ -102,9 +212,14 @@ function delegationLabel(command) {
 // `type` "assistant" (tool_use starts) and "user" (tool_result ends) matter.
 // `lastTool` is the newest tool_use name (only its fixed label leaves the watcher). A run start is verified by the
 // start of the file or a visible gap longer than `gapMs`.
-export function parseTranscriptTail(text, { fromStart = false, gapMs = DEFAULT_ACTIVE_MS } = {}) {
+// `model` is the newest assistant message model that passes the allowlist (MODEL_PATTERN). `externals` are Bash/PowerShell
+// launches of an office-agents.json CLI (`agents`): agent id and times only, never the command.
+export function parseTranscriptTail(text, { fromStart = false, gapMs = DEFAULT_ACTIVE_MS, agents = [] } = {}) {
   const lines = String(text).split("\n");
   const delegations = new Map();
+  const externals = new Map(); // tool_use id -> { agent, startedAt, endedAt, background }
+  let model = null;
+  let modelMs = -Infinity;
   const byTask = new Map(); // backgroundTaskId -> delegation, within this one parent transcript
   const notifications = [];
   let lastTimestamp = null;
@@ -142,12 +257,15 @@ export function parseTranscriptTail(text, { fromStart = false, gapMs = DEFAULT_A
 
     const parts = Array.isArray(record.message?.content) ? record.message.content : [];
     if (type === "assistant") {
+      const seenModel = cleanModel(record.message?.model);
+      if (seenModel && (Number.isFinite(ms) ? ms : 0) >= modelMs) { model = seenModel; modelMs = Number.isFinite(ms) ? ms : 0; }
       for (const part of parts) {
         if (!part || part.type !== "tool_use") continue;
         if (typeof part.name === "string") lastTool = part.name;
         if (part.name !== "Bash" && part.name !== "PowerShell") continue;
         if (typeof part.input?.command !== "string") continue;
-        const target = detectTarget(part.input.command);
+        const { target, external } = detectLaunches(part.input.command, agents);
+        if (external && typeof part.id === "string") externals.set(part.id, { ...external, startedAt: stamp, endedAt: null, background: part.input.run_in_background === true });
         if (!target || typeof part.id !== "string") continue;
         const entry = {
           id: part.id,
@@ -170,6 +288,8 @@ export function parseTranscriptTail(text, { fromStart = false, gapMs = DEFAULT_A
       }
       for (const part of parts) {
         if (!part || part.type !== "tool_result") continue;
+        const external = externals.get(part.tool_use_id);
+        if (external && !external.background && !external.endedAt) external.endedAt = stamp ?? external.startedAt;
         const running = delegations.get(part.tool_use_id);
         if (!running || running.state !== "running") continue;
         if (running.background) {
@@ -204,6 +324,8 @@ export function parseTranscriptTail(text, { fromStart = false, gapMs = DEFAULT_A
     lastTool,
     runStartedAt,
     firstTimestampMs,
+    model,
+    externals: [...externals.values()],
   };
 }
 
@@ -415,7 +537,7 @@ function readTail(file, readBytes) {
   }
 }
 
-function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger, runStarts, activeStarts }) {
+function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger, runStarts, activeStarts, agents = [] }) {
   let extra = [];
   try { extra = listWorktrees(root, now); } catch { extra = []; }
   if (!Array.isArray(extra)) extra = [];
@@ -430,7 +552,8 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
   }
   const project = { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null };
   // Internal only (never sent as is): what projectRoles turns into fixed activity labels and run start times.
-  const run = { claude: null, codex: null, sol: null };
+  // `sessions`: Codex parent/exec sessions; `claudeModel`: newest transcript's model; `externals`: registry CLI launches.
+  const run = { claude: null, codex: null, sol: null, sessions: [], claudeModel: null, externals: [] };
   // Sources that could not be read. A missing transcript directory is a genuinely empty project, not a failure.
   const failed = new Set();
 
@@ -468,12 +591,13 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
   }
   try {
     // Codex Desktop threads (read-only, distinct "codex-" ids): merged into the same additive fields.
-    const seen = codex?.observe(id, [root, ...extra.filter((value) => typeof value === "string" && value)], now);
+    const seen = codex?.observe(id, [root, ...extra.filter((value) => typeof value === "string" && value)], now, activeMs);
     if (seen) {
       project.agents = [...project.agents, ...seen.agents].sort((a, b) => timestampMs(b.startedAt) - timestampMs(a.startedAt)).slice(0, 20);
       const later = (value) => timestampMs(value?.at);
       if (later(seen.lastPrompt) > later(project.lastPrompt)) project.lastPrompt = seen.lastPrompt;
       if (seen.activity) run.codex = seen.activity;
+      if (Array.isArray(seen.sessions)) run.sessions = seen.sessions;
       if (seen.partial) failed.add("agents");
     }
   } catch {
@@ -495,7 +619,16 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     let parsed;
     try {
       const { text, fromStart, size, identity } = readTail(file, readBytes);
-      const tail = parseTranscriptTail(text, { fromStart, gapMs: activeMs });
+      const tail = parseTranscriptTail(text, { fromStart, gapMs: activeMs, agents });
+      // Files are newest first: the first model seen names the current Claude model.
+      if (!run.claudeModel && tail.model) run.claudeModel = tail.model;
+      for (const launch of tail.externals) {
+        const startedMs = timestampMs(launch.startedAt);
+        const endedMs = timestampMs(launch.endedAt);
+        // A launch without an end runs while its session writes; a background launch is never more than "recent" after that.
+        if (startedMs > 0) run.externals.push({ agent: launch.agent, model: launch.model, running: sessionActive && !endedMs,
+          startedMs, endedMs, lastMs: Math.max(startedMs, endedMs, !endedMs && sessionActive ? mtime : 0) });
+      }
       if (sessionActive) {
         const key = `${id}\0${pathIdentity(file, caseInsensitive)}`;
         const previous = runStarts.get(key);
@@ -547,6 +680,8 @@ const defaultLedger = createDelegationLedger();
 const defaultRunStarts = new Map();
 const defaultSharedBrain = createSharedBrainCache();
 const defaultAntigravity = createAntigravityActivity();
+const defaultAgents = createOfficeAgents();
+const defaultDiscovery = createBrainDiscovery();
 
 /**
  * Additive per-project role summary for the flow map: Neon (Antigravity) from its own read-only source, Claude and Codex
@@ -554,36 +689,135 @@ const defaultAntigravity = createAntigravityActivity();
  * A running Claude or Codex role also carries `activity` (one of ACTIVITY_LABELS, never free text) and, when known,
  * `startedAt` (ISO) for the flow map's elapsed timer.
  */
-function projectRoles(project, neon, neonPartial, run = {}) {
+function projectRoles(project, neon, neonPartial, run = {}, { now = Date.now(), activeMs = DEFAULT_ACTIVE_MS, agents = [] } = {}) {
   const running = project.agents.filter((agent) => agent?.state === "running");
   const isCodex = (agent) => typeof agent?.agentId === "string" && agent.agentId.startsWith("codex-");
   const codexAgents = project.agents.filter(isCodex);
   const codexWorkers = running.filter(isCodex).length;
   const solLive = project.delegations.some((d) => d.target === "sol" && d.state === "running") ||
     (project.lastDelegation?.cli === CLI_LABELS.sol && project.lastDelegation.live === true);
+  // Codex parent and exec sessions: the default/sol model feeds the core Codex lane, any other model its own lane.
+  const sessions = Array.isArray(run.sessions) ? run.sessions : [];
+  const coreSessions = sessions.filter((session) => isCoreCodexModel(session.model));
+  const coreRunning = coreSessions.filter((session) => session.running).sort((a, b) => b.startedMs - a.startedMs);
   let codexLast = 0;
   for (const agent of codexAgents) codexLast = Math.max(codexLast, timestampMs(agent.lastActivityAt ?? agent.startedAt));
+  for (const session of coreSessions) codexLast = Math.max(codexLast, session.lastMs);
   const claudeLast = isoOrNull(project.claude.lastActivity);
   const claudeWorkers = running.length - codexWorkers;
   const claudeActive = project.claude.active === true;
-  const codexActive = codexWorkers > 0 || solLive;
+  const codexActive = codexWorkers > 0 || solLive || coreRunning.length > 0;
   // A running subagent can supply a fallback when there is no truncated parent run with an unknown start.
   const firstWorker = running.filter((agent) => !isCodex(agent)).map((agent) => isoOrNull(agent.startedAt)).filter(Boolean).sort()[0] ?? null;
   const claudeRun = claudeActive || claudeWorkers > 0
     ? timing(claudeActivity(run.claude?.tool), run.claude?.startedAt ?? (run.claude?.truncated ? null : firstWorker)) : {};
-  // A Codex Desktop child's own tool names win; a Claude-launched `codex exec` is an audit when read-only.
+  // A Codex Desktop child's own tool names win; a Claude-launched `codex exec` is an audit when read-only; otherwise the
+  // newest running parent/exec session's own tool names.
   const desktop = codexWorkers > 0 && run.codex ? run.codex : null;
+  const session = coreRunning[0];
   const codexRun = !codexActive ? {}
     : desktop ? timing(Object.values(ACTIVITY_LABELS).includes(desktop.label) ? desktop.label : ACTIVITY_LABELS.other, isoOrNull(desktop.startedAt))
-    : timing(run.sol?.audit ? ACTIVITY_LABELS.audit : ACTIVITY_LABELS.other, isoOrNull(run.sol?.startedAt) ?? (solLive ? isoOrNull(project.lastDelegation?.launchedAt) : null));
+    : solLive || !session ? timing(run.sol?.audit ? ACTIVITY_LABELS.audit : ACTIVITY_LABELS.other, isoOrNull(run.sol?.startedAt) ?? (solLive ? isoOrNull(project.lastDelegation?.launchedAt) : null))
+    : timing(Object.values(ACTIVITY_LABELS).includes(session.label) ? session.label : ACTIVITY_LABELS.other, session.startedMs > 0 ? new Date(session.startedMs).toISOString() : null);
+  const codexModel = [...coreSessions].sort((a, b) => b.lastMs - a.lastMs).find((item) => item.model)?.model;
+  const claudeModel = cleanModel(run.claudeModel);
+  // The dispatch's lane identity is internal: only its fixed target and label stay on roles.neon.
+  const neonRole = neon && typeof neon === "object" ? neon : { active: false };
+  const { agent: dispatchAgent, done: dispatchDone, ...dispatch } = neonRole.dispatch ?? {};
+  const launchMs = timestampMs(dispatch.launchedAt);
+  if (dispatch.live && launchMs > 0 && dispatchAgent?.model &&
+    sessions.some((session) => modelLane(session.model)?.id === dispatch.target && completionMs(session) >= launchMs)) dispatch.live = false;
+  if (dispatch.live && launchMs > 0 && dispatch.target === "codex") {
+    const completed = coreSessions.reduce((last, session) => Math.max(last, completionMs(session)), 0);
+    if (completed >= launchMs && !coreRunning.some((session) => (session.startedMs || session.lastMs) > completed)) dispatch.live = false;
+  }
+  const extras = extraRoles({ sessions, dispatch: neonRole.dispatch ? { ...dispatch, agent: dispatchAgent, done: dispatchDone } : null, externals: run.externals ?? [], agents, now, activeMs });
   return {
     // `partial`: the Antigravity home exists but could not be fully read, so a quiet Neon is unverified.
-    neon: { ...(neon && typeof neon === "object" ? neon : { active: false }), ...(neonPartial ? { partial: true } : {}) },
-    claude: { active: claudeActive, workers: claudeWorkers, ...(claudeLast ? { lastActivity: claudeLast } : {}), ...claudeRun },
-    codex: { active: codexActive, workers: codexWorkers, ...(codexLast > 0 ? { lastActivity: new Date(codexLast).toISOString() } : {}), ...codexRun },
+    neon: { ...neonRole, ...(neonRole.dispatch ? { dispatch } : {}), ...(neonPartial ? { partial: true } : {}) },
+    claude: { active: claudeActive, workers: claudeWorkers, ...(claudeLast ? { lastActivity: claudeLast } : {}), ...claudeRun, ...(claudeModel ? { model: claudeModel } : {}) },
+    codex: { active: codexActive, workers: codexWorkers, ...(codexLast > 0 ? { lastActivity: new Date(codexLast).toISOString() } : {}), ...codexRun, ...(codexModel ? { model: codexModel } : {}) },
+    // Additive dynamic lanes, omitted when none is running or recent: non-sol Codex models and office-agents.json CLIs.
+    ...(extras.length ? { extras } : {}),
   };
 }
 const timing = (activity, startedAt) => ({ activity, ...(startedAt ? { startedAt } : {}) });
+const MAX_EXTRAS = 8;
+
+/**
+ * Dynamic lanes of one project, running first and then by id. Sources: non-Sol Codex sessions (one lane per model),
+ * and Neon or Claude launches of those models or registry CLIs (with the optional logDir mtime as liveness). Every
+ * text comes from modelLane() or the validated registry; a lane idle for longer than SESSION_RECENT_MS is dropped.
+ */
+function extraRoles({ sessions, dispatch, externals, agents, now, activeMs }) {
+  const lanes = new Map();
+  const lane = (identity) => {
+    let entry = lanes.get(identity.id);
+    if (!entry) {
+      entry = { id: identity.id, name: identity.name, short: identity.short, role: identity.role, active: false, lastMs: 0, startedMs: 0,
+        launchMs: 0, completeMs: 0, activity: null, ...(identity.model ? { model: identity.model } : {}) };
+      lanes.set(identity.id, entry);
+    }
+    return entry;
+  };
+  const touch = (entry, { running, startedMs = 0, lastMs = 0, activity = null }) => {
+    entry.lastMs = Math.max(entry.lastMs, lastMs, startedMs);
+    if (!running) return;
+    // The newest running source names the activity and its start.
+    if (!entry.active || startedMs > entry.startedMs) { entry.startedMs = startedMs; entry.activity = activity ?? entry.activity; }
+    entry.active = true;
+    entry.activity ??= ACTIVITY_LABELS.other;
+  };
+  for (const session of sessions) {
+    if (isCoreCodexModel(session.model)) continue;
+    const identity = modelLane(session.model);
+    if (identity) {
+      const entry = lane(identity);
+      entry.completeMs = Math.max(entry.completeMs, completionMs(session));
+      touch(entry, { running: session.running, startedMs: session.startedMs, lastMs: session.lastMs, activity: session.label });
+    }
+  }
+  const registry = new Map(agents.map((agent) => [agent.id, agent]));
+  if (dispatch?.agent && typeof dispatch.agent.id === "string" && dispatch.agent.id === dispatch.target) {
+    const identity = registry.get(dispatch.target) ?? (dispatch.target.startsWith("model-") ? modelLane(dispatch.agent.model) : null);
+    const at = timestampMs(dispatch.launchedAt);
+    if (identity && identity.id === dispatch.target && at > 0) {
+      const entry = lane(identity);
+      entry.launchMs = at;
+      if (dispatch.done) entry.completeMs = Math.max(entry.completeMs, at);
+      touch(entry, { running: dispatch.live === true, startedMs: at, lastMs: at, activity: ACTIVITY_LABELS.other });
+    }
+  }
+  for (const launch of externals) {
+    const identity = registry.get(launch.agent) ?? modelLane(launch.model);
+    if (!identity) continue;
+    const entry = lane(identity);
+    entry.launchMs = Math.max(entry.launchMs, launch.startedMs);
+    if (launch.endedMs) entry.completeMs = Math.max(entry.completeMs, launch.endedMs);
+  }
+  for (const launch of externals) {
+    const entry = lanes.get(launch.agent);
+    if (entry) touch(entry, { running: launch.running && launch.startedMs > entry.completeMs,
+      startedMs: launch.startedMs, lastMs: launch.lastMs, activity: ACTIVITY_LABELS.run });
+  }
+  // A registry logDir only refines liveness of an agent already attributed to this project; its contents are never read.
+  for (const entry of lanes.values()) {
+    const dir = registry.get(entry.id)?.logDir;
+    if (!dir || entry.launchMs <= entry.completeMs) continue;
+    const written = newestLog(dir, now);
+    if (written >= entry.launchMs && now - written <= activeMs) touch(entry, { running: true, startedMs: entry.launchMs, lastMs: written, activity: entry.activity ?? ACTIVITY_LABELS.other });
+  }
+  const iso = (ms) => (ms > 0 ? new Date(ms).toISOString() : null);
+  return [...lanes.values()]
+    .filter((entry) => entry.active || (entry.lastMs > 0 && now - entry.lastMs <= SESSION_RECENT_MS))
+    .sort((a, b) => Number(b.active) - Number(a.active) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .slice(0, MAX_EXTRAS)
+    .map((entry) => ({ id: entry.id, name: entry.name, short: entry.short, role: entry.role, active: entry.active,
+      ...(entry.model ? { model: entry.model } : {}),
+      ...(entry.active && entry.activity ? { activity: entry.activity } : {}),
+      ...(entry.active && iso(entry.startedMs) ? { startedAt: iso(entry.startedMs) } : {}),
+      ...(iso(entry.lastMs) ? { lastActivity: iso(entry.lastMs) } : {}) }));
+}
 
 export const watchRoots = new Map([
   ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
@@ -612,18 +846,46 @@ export function watchProjects({
   sharedBrain = activity === defaultActivity ? defaultSharedBrain : undefined,
   // Read-only Antigravity (Neon) source: on for the shared default activity, off for injected test instances unless passed in.
   antigravity = activity === defaultActivity ? defaultAntigravity : undefined,
+  // office-agents.json registry ((now) => entries): on for the shared default activity, off for injected test instances.
+  agents = activity === defaultActivity ? defaultAgents : undefined,
+  // Shared Brain project discovery ((now) => [{ id, name, root, brain, core? }]): off unless passed in. The live
+  // /__izu/watch middleware passes it; discovered projects are watch-only and never runner targets (cli-bridge).
+  discover,
   since,
   epoch,
 } = {}) {
+  let registry = [];
+  try { const list = agents?.(now); if (Array.isArray(list)) registry = list; } catch { registry = []; }
+  // Discovered projects join the watched set after the given roots; a root already watched is never added twice.
+  const catalog = [];
+  let brainNames;
+  try {
+    // Only the default live roots grow: injected roots (tests, fixtures) are watched exactly as given.
+    const found = roots === watchRoots ? discover?.(now) : undefined;
+    if (Array.isArray(found)) {
+      const known = new Set([...roots.values()].map((root) => pathIdentity(root, caseInsensitive)));
+      const extra = [];
+      for (const item of found) {
+        if (!item || item.core || !safeWorkspace(item.root) || roots.has(item.id) || known.has(pathIdentity(item.root, caseInsensitive))) continue;
+        known.add(pathIdentity(item.root, caseInsensitive));
+        extra.push(item);
+        catalog.push({ id: item.id, name: item.name, brain: item.brain, root: item.root });
+      }
+      if (extra.length) {
+        roots = new Map([...roots, ...extra.map((item) => [item.id, item.root])]);
+        brainNames = new Map([...BRAIN_PROJECTS, ...extra.map((item) => [item.id, item.brain])]);
+      }
+    }
+  } catch { catalog.length = 0; }
   let brain;
-  try { brain = sharedBrain?.(now); } catch { brain = undefined; }
+  try { brain = sharedBrain?.(now, brainNames); } catch { brain = undefined; }
   const notes = brain?.available === true && brain.projects && typeof brain.projects === "object" ? brain.projects : {};
   let neon;
   try {
     if (antigravity) {
       // Each root plus its Git-registered worktrees (the same cached membership the Claude transcripts use).
       const worktrees = (root) => { try { const list = listWorktrees(root, now); return Array.isArray(list) ? list.filter((p) => typeof p === "string" && p) : []; } catch { return []; } };
-      neon = antigravity({ roots: new Map([...roots].map(([id, root]) => [id, [root, ...worktrees(root)]])), now, activeMs });
+      neon = antigravity({ roots: new Map([...roots].map(([id, root]) => [id, [root, ...worktrees(root)]])), now, activeMs, agents: registry });
     }
   } catch { neon = undefined; }
   const neonByProject = neon?.projects && typeof neon.projects === "object" ? neon.projects : {};
@@ -631,19 +893,21 @@ export function watchProjects({
   const projects = {};
   const activeStarts = new Map();
   for (const [id, root] of roots) {
-    const watched = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger, runStarts, activeStarts });
+    const watched = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger, runStarts, activeStarts, agents: registry });
     projects[id] = watched.project;
     // Additive only: the live claude/agents/delegations/lastDelegation fields never depend on it.
     const note = Object.hasOwn(notes, id) ? notes[id] : null;
     if (note && typeof note === "object") projects[id].sharedBrain = note;
     // Additive role summary for the flow map; derived after every other field, never feeding back into them.
-    projects[id].roles = projectRoles(projects[id], Object.hasOwn(neonByProject, id) ? neonByProject[id] : null, neonPartial, watched.run);
+    projects[id].roles = projectRoles(projects[id], Object.hasOwn(neonByProject, id) ? neonByProject[id] : null, neonPartial, watched.run, { now, activeMs, agents: registry });
   }
   // Only readable active sessions from this poll survive, at most MAX_SESSIONS per watched project.
   runStarts.clear();
   for (const [key, start] of activeStarts) runStarts.set(key, start);
   return {
     projects,
+    // Additive: the discovered (non-core) Shared Brain projects in index order; omitted when there are none.
+    ...(catalog.length ? { catalog } : {}),
     observedAt: new Date(now).toISOString(),
     // First load sends no `since`: current state only, no replayed events.
     activity: { epoch: activity.epoch, cursor: activity.cursor(), events: activity.eventsSince(since, epoch) },
@@ -674,7 +938,7 @@ export function sessionWatch(options = {}) {
         const query = new URLSearchParams((req.url || "").split("?")[1] || "");
         const since = /^[0-9]{1,9}$/.test(query.get("since") || "") ? Number(query.get("since")) : undefined;
         const epoch = /^[0-9a-f]{12}$/.test(query.get("epoch") || "") ? query.get("epoch") : undefined;
-        return reply(200, watchProjects({ runStarts, ...options, since, epoch }));
+        return reply(200, watchProjects({ runStarts, discover: defaultDiscovery, ...options, since, epoch }));
       });
     },
   };

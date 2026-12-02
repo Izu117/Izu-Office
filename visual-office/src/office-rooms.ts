@@ -14,3 +14,14 @@ export const rooms: readonly RoomConfig[] = [
 
 /** Watch keys the snapshot must contain, one per assigned room. */
 export const watchKeys: readonly string[] = rooms.flatMap((room) => room.watchKey ? [room.watchKey] : []);
+
+/**
+ * The fixed rooms, then one room per project the watcher discovered from the Shared Brain index (snapshot `catalog`, already
+ * validated), in index order and before the unassigned workshop. The six core rooms keep their positions.
+ */
+export function roomsFor(snapshot: { catalog?: readonly { id: string; name: string }[] } | null | undefined): readonly RoomConfig[] {
+  const extra = (snapshot?.catalog ?? []).filter((entry) => !rooms.some((room) => room.id === entry.id));
+  if (!extra.length) return rooms;
+  const assigned = rooms.filter((room) => room.watchKey);
+  return [...assigned, ...extra.map((entry) => ({ id: entry.id, name: entry.name, watchKey: entry.id })), ...rooms.filter((room) => !room.watchKey)];
+}

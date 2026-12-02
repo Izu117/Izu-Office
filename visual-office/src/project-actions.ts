@@ -16,12 +16,18 @@ const PROJECTS: Record<string, { root: string; brain: string }> = {
   izu: { root: "G:\\AI-Workstation\\Izu Office", brain: "Izu-Office" },
 };
 
-export const workspacePath = (projectId: string): string | null => PROJECTS[projectId]?.root ?? null;
-export const brainName = (projectId: string): string | null => PROJECTS[projectId]?.brain ?? null;
+/** A discovered project's metadata from the snapshot catalog (validated by office-snapshot.ts); `root` only when safe to show. */
+type Catalog = readonly { id: string; brain: string; root?: string }[] | undefined;
+const known = (projectId: string) => (Object.hasOwn(PROJECTS, projectId) ? PROJECTS[projectId] : undefined);
+const discovered = (projectId: string, catalog: Catalog) => (known(projectId) ? undefined : catalog?.find((entry) => entry.id === projectId));
+
+/** The six fixed projects first; a discovered one only from the catalog the watcher sent. */
+export const workspacePath = (projectId: string, catalog?: Catalog): string | null => known(projectId)?.root ?? discovered(projectId, catalog)?.root ?? null;
+export const brainName = (projectId: string, catalog?: Catalog): string | null => known(projectId)?.brain ?? discovered(projectId, catalog)?.brain ?? null;
 
 /** The three-line session opening from HANDOVER_PROTOCOL.md, for this project's Shared Brain records. */
-export function sessionStartPrompt(projectId: string): string | null {
-  const name = brainName(projectId);
+export function sessionStartPrompt(projectId: string, catalog?: Catalog): string | null {
+  const name = brainName(projectId, catalog);
   if (!name) return null;
   return [
     `Đọc ${BRAIN_INDEX}, sau đó GLOBAL_RULES.md nếu cần.`,

@@ -17,6 +17,24 @@
 .flow-link[data-from="neon"], .flow-pill[data-from="neon"] { --hue:var(--neon); --hue-hi:var(--neon-hi); --core:var(--neon-core); }
 .flow-link[data-from="claude"], .flow-pill[data-from="claude"] { --hue:var(--claude); --hue-hi:var(--claude-hi); --core:var(--claude-core); }
 .flow-link[data-from="codex"], .flow-pill[data-from="codex"] { --hue:var(--codex); --hue-hi:var(--codex-hi); --core:var(--codex-core); }
+/* Dynamic lanes (non-sol Codex models, office-agents.json CLIs): five fixed slots, sorted by lane id. Cyan, rose, lime, sky
+   and teal: distinct from brass, emerald and steel, and never purple. Light tones are the deeper -700/-600 steps for AA text
+   on paper; dark uses the bright -400 steps with a near-white core, like the core agents. */
+.office-board {
+  --cyan:#0e7490; --cyan-hi:#0891b2; --rose:#be123c; --rose-hi:#e11d48; --lime:#4d7c0f; --lime-hi:#65a30d;
+  --sky:#0369a1; --sky-hi:#0284c7; --teal:#0f766e; --teal-hi:#0d9488;
+}
+:root[data-theme="dark"] .office-board {
+  --cyan:#0891b2; --cyan-hi:#22d3ee; --rose:#e11d48; --rose-hi:#fb7185; --lime:#65a30d; --lime-hi:#a3e635;
+  --sky:#0284c7; --sky-hi:#38bdf8; --teal:#0d9488; --teal-hi:#2dd4bf;
+  --cyan-core:#e0fbff; --rose-core:#fff0f2; --lime-core:#f4ffe0; --sky-core:#e6f6ff; --teal-core:#e0fffa;
+}
+[data-slot="0"] { --lane:var(--cyan); --lane-hi:var(--cyan-hi); --lane-core:var(--cyan-core, var(--cyan-hi)); }
+[data-slot="1"] { --lane:var(--rose); --lane-hi:var(--rose-hi); --lane-core:var(--rose-core, var(--rose-hi)); }
+[data-slot="2"] { --lane:var(--lime); --lane-hi:var(--lime-hi); --lane-core:var(--lime-core, var(--lime-hi)); }
+[data-slot="3"] { --lane:var(--sky); --lane-hi:var(--sky-hi); --lane-core:var(--sky-core, var(--sky-hi)); }
+[data-slot="4"] { --lane:var(--teal); --lane-hi:var(--teal-hi); --lane-core:var(--teal-core, var(--teal-hi)); }
+.flow-link[data-slot], .flow-pill[data-slot] { --hue:var(--lane); --hue-hi:var(--lane-hi); --core:var(--lane-core); }
 
 /* Which layout shows. The detail panel is the same element in both. */
 .board-layout[data-view="board"] > .flow-map { display:none; }
@@ -80,7 +98,8 @@
 .flow-svg[data-connection="connected"] .flow-link[data-state="running"] .flow-port,
 .flow-svg[data-connection="demo"] .flow-link[data-state="running"] .flow-port { display:inline; }
 .flow-svg[data-motion="on"] .flow-link[data-state="running"] .flow-beam { animation:flow-beam 2.2s linear infinite; }
-.flow-svg[data-motion="on"] .flow-link[data-to="claude"] .flow-beam, .flow-svg[data-motion="on"] .flow-link[data-to="codex"] .flow-beam { animation-duration:1.5s; }
+.flow-svg[data-motion="on"] .flow-link[data-to="claude"] .flow-beam, .flow-svg[data-motion="on"] .flow-link[data-to="codex"] .flow-beam,
+.flow-svg[data-motion="on"] .flow-link[data-hub="true"] .flow-beam { animation-duration:1.5s; }
 .flow-svg[data-motion="on"] .flow-link[data-state="running"] .flow-port-end { animation:flow-port 2.2s ease-in-out infinite; }
 .flow-svg[data-motion="on"] .flow-node[data-tone="running"] .flow-node-halo { animation:flow-halo 3.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {
@@ -109,6 +128,7 @@
 .flow-node-halo { fill:none; stroke:var(--claude-hi); stroke-width:2; opacity:0; pointer-events:none; }
 .flow-node[data-id="neon"] .flow-node-halo { stroke:var(--neon-hi); }
 .flow-node[data-id="codex"] .flow-node-halo { stroke:var(--codex-hi); }
+.flow-node[data-slot] .flow-node-halo { stroke:var(--lane-hi); }
 .flow-node[data-tone="running"] .flow-node-halo { opacity:.45; }
 .flow-node-name { fill:var(--ink); font-size:16px; font-weight:650; }
 .flow-node-role { fill:var(--quiet); font-size:11.5px; font-weight:650; letter-spacing:.08em; text-transform:uppercase; }
@@ -119,10 +139,14 @@
 .flow-node[data-id="neon"] .flow-node-bar { fill:var(--neon); }
 .flow-node[data-id="claude"] .flow-node-bar { fill:var(--claude); }
 .flow-node[data-id="codex"] .flow-node-bar { fill:var(--codex); }
+.flow-node[data-slot] .flow-node-bar { fill:var(--lane); }
 .flow-node[data-kind="agent"][data-tone="quiet"] .flow-node-bar, .flow-node[data-kind="agent"][data-tone="unknown"] .flow-node-bar { opacity:.35; }
 .flow-node[data-id="neon"][data-tone="running"] .flow-node-status { fill:var(--neon-ink); }
 .flow-node[data-id="claude"][data-tone="running"] .flow-node-status, .flow-node[data-kind="project"][data-tone="running"] .flow-node-status { fill:var(--claude-ink); }
 .flow-node[data-id="codex"][data-tone="running"] .flow-node-status { fill:var(--codex-ink); }
+/* Light: the deep lane tone reads on paper; dark: the bright one (same rule as the core inks). */
+.flow-node[data-slot][data-tone="running"] .flow-node-status { fill:var(--lane); }
+:root[data-theme="dark"] .flow-node[data-slot][data-tone="running"] .flow-node-status { fill:var(--lane-hi); }
 .flow-node-lamp { fill:transparent; stroke:var(--dot); stroke-width:1; }
 .flow-node[data-tone="running"] .flow-node-lamp { fill:var(--claude); stroke:var(--claude); }
 .flow-node[data-tone="recent"] .flow-node-lamp { fill:var(--recent); stroke:var(--recent-rule); }
@@ -137,6 +161,7 @@
 .flow-chip[data-agent="neon"] { border-left-color:var(--neon); }
 .flow-chip[data-agent="claude"] { border-left-color:var(--claude); }
 .flow-chip[data-agent="codex"] { border-left-color:var(--codex); }
+.flow-chip[data-slot] { border-left-color:var(--lane); }
 .flow-chip-role, .flow-chip-status { color:var(--quiet); font-size:14px; }
 .flow-chip[data-tone="running"] .flow-chip-status { color:var(--claude-ink); font-weight:600; }
 .flow-chip-focus { font-size:14px; overflow-wrap:anywhere; }

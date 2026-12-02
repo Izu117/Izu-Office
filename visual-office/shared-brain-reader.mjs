@@ -2,7 +2,7 @@
 // ACTIVE_HANDOFF.md and a few bounded sections of its handoffs/<Project>.md. Nothing is written, no model is called,
 // and every string is sanitized before it leaves this module. Any failure returns { available: false } or a null
 // project entry; it never throws, so /__izu/watch keeps serving the live watcher fields.
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export const DEFAULT_ROOT = "G:\\AI-Workstation\\SHARED_BRAIN";
@@ -284,14 +284,95 @@ export function readSharedBrain({ root = process.env.IZU_SHARED_BRAIN_ROOT || DE
   }
 }
 
-/** A short-lived cache so the 3-second watch poll does not reread the files every time. */
+/**
+ * A short-lived cache so the 3-second watch poll does not reread the files every time. `projects` (optional, board key ->
+ * Shared Brain name) widens the read to discovered projects; a different set is a cache miss.
+ */
 export function createSharedBrainCache({ ttlMs = CACHE_MS, read = readSharedBrain, ...options } = {}) {
+  let hit = null;
+  return (now = Date.now(), projects) => {
+    const key = projects ? JSON.stringify([...projects]) : "";
+    if (hit && hit.key === key && now >= hit.at && now - hit.at < ttlMs) return hit.value;
+    let value;
+    try { value = read(projects ? { ...options, projects } : options); } catch { value = { available: false, projects: {} }; }
+    hit = { at: now, key, value };
+    return value;
+  };
+}
+
+// ---------- Project discovery from BRAIN_INDEX.md (watch-only; never a runner target) ----------
+export const DEFAULT_PROJECTS_ROOT = "G:\\AI-Workstation\\Projects";
+export const MAX_DISCOVERED = 12;
+const PROJECT_ID = /^[a-z0-9][a-z0-9-]{1,31}$/;
+const BRAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const DISPLAY_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,47}$/u;
+/** A workspace path that may leave the server: an absolute drive path with plain characters, never under a user profile. */
+export const safeWorkspace = (path) => typeof path === "string" && /^[A-Za-z]:\\[A-Za-z0-9 ._()\\-]{1,200}$/.test(path) &&
+  !/^[A-Za-z]:\\users(?:\\|$)/i.test(path) && !/\\\\|[. ](?:\\|$)/.test(path);
+const CORE_BY_BRAIN = new Map([...BRAIN_PROJECTS].map(([key, name]) => [name.toLowerCase(), key]));
+const isDirectory = (path) => { try { return statSync(path).isDirectory(); } catch { return false; } };
+
+/**
+ * Pure parser of the BRAIN_INDEX.md workspace table: one { id, name, root, brain } per row with a snapshot link
+ * (handoffs/<Name>.md), in table order. The workspace is the first `code` span of the first cell: an absolute drive path
+ * as is, or a folder name under `projectsRoot`. Known core projects keep their board key (hoc, cotk...). Existence is not
+ * checked here. Rows that fail any allowlist are dropped.
+ */
+export function parseBrainIndex(markdown, projectsRoot = DEFAULT_PROJECTS_ROOT) {
+  const out = [];
+  const ids = new Set();
+  for (const line of rawLines(markdown)) {
+    if (!/^\s*\|/.test(line)) continue;
+    const cells = line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
+    if (cells.length < 2) continue;
+    const brain = cells[1].match(/\(handoffs\/([^)/\\]{1,80})\.md\)/)?.[1];
+    const workspace = cells[0].match(/`([^`]{1,200})`/)?.[1]?.trim();
+    if (!brain || !workspace || !BRAIN_NAME.test(brain)) continue;
+    const core = CORE_BY_BRAIN.get(brain.toLowerCase());
+    const absolute = /^[A-Za-z]:[\\/]/.test(workspace);
+    if (!absolute && (/^[~\\/]|^[A-Za-z]:/.test(workspace) || (!core && /[\\/]/.test(workspace)))) continue;
+    const root = (absolute ? workspace : projectsRoot + "\\" + workspace).replace(/\//g, "\\").replace(/\\+$/, "");
+    if (!safeWorkspace(root)) continue;
+    // A core row keeps its board name and root (session-watch's watchRoots); only its key is taken from here.
+    const name = core ? brain : absolute ? root.slice(root.lastIndexOf("\\") + 1) : workspace;
+    const id = core ?? brain.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!PROJECT_ID.test(id) || id === "constructor" || id === "prototype" || ids.has(id) || !DISPLAY_NAME.test(name)) continue;
+    ids.add(id);
+    out.push({ id, name, root, brain, ...(core ? { core: true } : {}) });
+  }
+  return out;
+}
+
+/**
+ * Active Shared Brain projects: rows of BRAIN_INDEX.md whose workspace folder exists on disk (a deleted workspace drops
+ * out on its own), at most MAX_DISCOVERED. Core projects are listed with their board key. Never throws: an unreadable
+ * index gives [].
+ */
+export function discoverBrainProjects({ root = process.env.IZU_SHARED_BRAIN_ROOT || DEFAULT_ROOT, projectsRoot = DEFAULT_PROJECTS_ROOT, exists = isDirectory } = {}) {
+  try {
+    const { text } = readBounded(join(root, "BRAIN_INDEX.md"));
+    const projects = parseBrainIndex(text, projectsRoot);
+    let statuses = new Map();
+    try {
+      const { text: router } = readBounded(join(root, "ACTIVE_HANDOFF.md"));
+      statuses = new Map([...parseRouter(router, projects.map((project) => project.brain))]
+        .map(([name, status]) => [name.toLowerCase(), status]));
+    } catch { /* A missing router leaves discovery based on the index and workspace. */ }
+    return projects.filter((project) => !/đã hủy|retired/i.test(statuses.get(project.brain.toLowerCase()) ?? "") &&
+      (project.core || exists(project.root))).slice(0, MAX_DISCOVERED);
+  } catch {
+    return [];
+  }
+}
+
+/** The discovery with the same short TTL as the notes, so the 3-second poll rereads BRAIN_INDEX.md at most every 8 s. */
+export function createBrainDiscovery({ ttlMs = CACHE_MS, discover = discoverBrainProjects, ...options } = {}) {
   let hit = null;
   return (now = Date.now()) => {
     if (hit && now >= hit.at && now - hit.at < ttlMs) return hit.value;
     let value;
-    try { value = read(options); } catch { value = { available: false, projects: {} }; }
-    hit = { at: now, value };
-    return value;
+    try { value = discover(options); } catch { value = []; }
+    hit = { at: now, value: Array.isArray(value) ? value : [] };
+    return hit.value;
   };
 }

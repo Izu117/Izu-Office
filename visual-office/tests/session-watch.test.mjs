@@ -186,11 +186,11 @@ test("A2: delegation targets, running/ended, TASK labels, redaction and length c
   const secret = "sk-live-0123456789abcdef0123456789abcdef";
   const longLabel = "word ".repeat(60).trim();
 
-  const solCommand = 'codex exec --json -m gpt-6.1-sol "\\nTASK: Xây dựng trainer COTK\\nCANARY_PROMPT_BODY token=' + secret + '"';
+  const solCommand = 'codex exec --json -m gpt-6.2-sol "\\nTASK: Xây dựng trainer COTK\\nCANARY_PROMPT_BODY token=' + secret + '"';
   const ds1Command = 'opencode run --standalone --agent build "\nTASK: Chạy DeepSeek\nđọc code"';
   const gem1Command = 'agy "\nTASK: Vẽ hình minh hoạ\nmột con diều xanh"';
   const ds2Command = '& "C:\\apps\\opencode-cli.exe" run "\nTASK: Chạy Pro\ndeepseek pro task"';
-  const longCommand = 'codex exec -m gpt-6.1-sol "\nTASK: ' + longLabel + '\nbody"';
+  const longCommand = 'codex exec -m gpt-6.2-sol "\nTASK: ' + longLabel + '\nbody"';
   const redactCommand = 'opencode run "\nTASK: dùng secret ' + secret + '\nbody"';
 
   const records = [

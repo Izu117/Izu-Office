@@ -9,18 +9,24 @@ $items = 'package.json', 'package-lock.json', 'tsconfig.json', 'index.html', 'sr
     'vite.config.mjs', 'cli-bridge.mjs', 'Test-ClaudeProcess.ps1',
     'runner-host.py', 'background-runner.mjs', 'session-watch.mjs', 'agent-activity.mjs', 'codex-activity.mjs',
     'shared-brain-reader.mjs', 'antigravity-activity.mjs'
+$optionalItems = @('office-agents.json')
 # Exit codes: 0 launched or already running with a matching lab; 1 any failure (throw); 3 already running, but the
 # lab differs from this checkout (read-only report, nothing was touched).
 $labDriftExit = 3
 # Staged files that differ from, or are missing in, the lab. Contents are compared (SHA-256), so a partial manual
 # sync shows up. Tests, dependencies, generated output and logs are not part of the runtime and are skipped.
 function Get-LabDrift {
-    param([string]$Source, [string]$Lab, [string[]]$Items)
+    param([string]$Source, [string]$Lab, [string[]]$Items, [string[]]$OptionalItems)
     $skip = 'node_modules', 'dist', 'logs', 'tests'
     $drift = [System.Collections.Generic.List[string]]::new()
-    foreach ($item in ($Items | Where-Object { $_ -ne 'tests' })) {
+    foreach ($item in (($Items + $OptionalItems) | Where-Object { $_ -ne 'tests' })) {
         $from = Join-Path $Source $item
-        if (-not (Test-Path -LiteralPath $from)) { continue }
+        if (-not (Test-Path -LiteralPath $from)) {
+            if ($item -in $OptionalItems -and (Test-Path -LiteralPath (Join-Path $Lab $item) -PathType Leaf)) {
+                $drift.Add($item)
+            }
+            continue
+        }
         $files = if ((Get-Item -LiteralPath $from).PSIsContainer) {
             Get-ChildItem -LiteralPath $from -Recurse -File | Where-Object {
                 $parts = $_.FullName.Substring($Source.TrimEnd('\', '/').Length).TrimStart('\', '/') -split '[\\/]'
@@ -57,7 +63,7 @@ if ($listener) {
     if ($isLab -and -not ($Install -or $RunnerFixture -or $RealRunnerSmoke)) {
         Write-Host "Izu Office is already running (PID $($listener.OwningProcess)): http://127.0.0.1:$port/"
         # Launch-time check only: read-only, the running process and the lab are left as they are.
-        $drift = Get-LabDrift -Source $PSScriptRoot -Lab $app -Items $items
+        $drift = Get-LabDrift -Source $PSScriptRoot -Lab $app -Items $items -OptionalItems $optionalItems
         if ($drift.Count) {
             Write-Host "The running lab differs from this checkout in $($drift.Count) file(s):"
             $drift | ForEach-Object { Write-Host "  $_" }
@@ -88,6 +94,15 @@ foreach ($file in $retired) {
 }
 foreach ($item in $items) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination $app -Recurse -Force
+}
+foreach ($item in $optionalItems) {
+    $from = Join-Path $PSScriptRoot $item
+    $copy = Join-Path $app $item
+    if (Test-Path -LiteralPath $from -PathType Leaf) {
+        Copy-Item -LiteralPath $from -Destination $copy -Force
+    } elseif (Test-Path -LiteralPath $copy -PathType Leaf) {
+        Remove-Item -LiteralPath $copy -Force
+    }
 }
 
 Push-Location -LiteralPath $app

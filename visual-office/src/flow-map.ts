@@ -1,13 +1,15 @@
-import { AGENTS, DEMO_BANNER, flowMapModel, linkIds, timedText, formatElapsed, type AgentId, type FlowMap } from "./flow-map-model.ts";
+import { AGENTS, DEMO_BANNER, flowMapModel, isProjectLink, linkIds, timedText, formatElapsed, type AgentId, type AgentSpec, type FlowMap } from "./flow-map-model.ts";
 import { boardRooms } from "./board-model.ts";
+import { focusIndex } from "./event-feed.ts";
 import type { Connection, OfficeSnapshot } from "./office-snapshot.ts";
 
 /**
- * The signal flow map (/?view=map): one SVG built once, then updated by attribute only, so a 3-second poll never restarts
- * a running beam. Motion is pure CSS: three stacked copies of each trace (glow, body, core, pathLength 100) carry one
- * travelling dash from A to B; no SMIL, no per-frame script. They move only while the link runs on connected (or
- * preview) data, the map is shown (`data-motion="on"`) and motion is allowed by system preference or explicit opt-in.
- * Glow is optical only: wide translucent strokes, never an SVG blur filter.
+ * The signal flow map (/?view=map): one SVG whose topology (agent lanes, projects, links) is built once per set of agent and
+ * project ids, then updated by attribute only, so a 3-second poll never restarts a running beam. A new dynamic lane or a
+ * newly discovered project rebuilds the topology and resizes the viewBox. Motion is pure CSS: three stacked copies of each
+ * trace (glow, body, core, pathLength 100) carry one travelling dash from A to B; no SMIL, no per-frame script. They move
+ * only while the link runs on connected (or preview) data, the map is shown (`data-motion="on"`) and motion is allowed by
+ * system preference or explicit opt-in. Glow is optical only: wide translucent strokes, never an SVG blur filter.
  * Every dynamic string goes through textContent; this module never assigns markup. A narrow screen gets the same data as
  * a stacked HTML list (flow-map.css switches between the two).
  */
@@ -15,7 +17,7 @@ const SVG = "http://www.w3.org/2000/svg";
 const W = 1180, H = 620;
 type Box = { x: number; y: number; w: number; h: number };
 type Point = [number, number];
-const AGENT_BOX: Record<AgentId, Box> = {
+const AGENT_BOX: Record<string, Box> = {
   neon: { x: 24, y: 262, w: 200, h: 112 },
   claude: { x: 330, y: 124, w: 220, h: 112 },
   codex: { x: 330, y: 384, w: 220, h: 112 },
@@ -23,9 +25,17 @@ const AGENT_BOX: Record<AgentId, Box> = {
 // Trunks sit well left of the project column, so every agent → project link ends in a long straight run (~300 px) that
 // holds its pill; the three agents enter a project 24 px apart, one pill height plus a gap.
 const PROJECT = { x: 956, w: 200, h: 76, top: 60, step: 100 };
-const TRUNK: Record<AgentId, number> = { neon: 660, claude: 600, codex: 630 };
-const ENTRY: Record<AgentId, number> = { neon: -24, claude: 0, codex: 24 };
+const TRUNK: Record<string, number> = { neon: 660, claude: 600, codex: 630 };
+const ENTRY: Record<string, number> = { neon: -24, claude: 0, codex: 24 };
 const HUB_X = 270;
+// Dynamic lanes stack under Codex in the agent column. Neon reaches them from its bottom edge, the lowest lane on the
+// leftmost riser, so no riser crosses another lane's run. Their project trunks sit between the agent column and the core
+// trunks (left of every project pill), and they enter a project below Codex, 24 px apart, with the pill under the rail.
+const LANE = { x: 330, w: 220, h: 112, top: 524, step: 136 };
+const LANE_RISER = (slot: number) => 140 - 24 * slot;
+const LANE_TRUNK = (slot: number) => 558 + 8 * slot;
+const LANE_ENTRY = (slot: number) => 48 + 24 * slot;
+const LANE_GAP = 24;
 // Pill sizing for Segoe UI Semibold: a generous per-character width plus padding, so the text always fits its box.
 const MAX_PILL = 28;
 const PILL_CHAR = 8.2;
@@ -54,21 +64,54 @@ export function orthoPath(points: Point[], radius = 12): string {
 }
 
 /**
- * Trace geometry for one link id: path data, its exact start (A) and end (B), and the pill anchor. Hub pills start at
- * the anchor (between the agent boxes); project pills end at it (just before the card), so they never reach a trunk.
+ * The canvas for `lanes` dynamic lanes and `projects` projects: each lane adds one 24 px entry to every project card (so the
+ * project step and card height grow with it), and the height covers both columns. 0 lanes and up to 6 projects give the
+ * original 1180 × 620 map.
  */
-export function linkGeometry(from: AgentId, to: string, projectIndex: number): { d: string; start: Point; end: Point; label: Point; align: "start" | "end" } {
-  const a = AGENT_BOX[from];
+export type FlowLayout = { lanes: number; step: number; cardH: number; height: number };
+export function flowLayout(lanes: number, projects: number): FlowLayout {
+  const step = PROJECT.step + LANE_GAP * lanes;
+  const cardH = PROJECT.h + LANE_GAP * lanes;
+  const projectBottom = PROJECT.top + Math.max(0, projects - 1) * step - PROJECT.h / 2 + cardH;
+  const laneBottom = lanes ? LANE.top + (lanes - 1) * LANE.step + LANE.h : 0;
+  return { lanes, step, cardH, height: Math.max(H, projectBottom + 22, laneBottom + 24) };
+}
+const CORE_LAYOUT = flowLayout(0, 6);
+
+/** A core agent's fixed box, or a dynamic lane's box in its slot. */
+export const agentBox = (id: AgentId, slot?: number): Box => Object.hasOwn(AGENT_BOX, id) ? AGENT_BOX[id]
+  : { x: LANE.x, y: LANE.top + (slot ?? 0) * LANE.step, w: LANE.w, h: LANE.h };
+
+/**
+ * Trace geometry for one link id: path data, its exact start (A) and end (B), and the pill anchor. Hub pills start at
+ * the anchor (between the agent boxes); project pills end at it (just before the card), so they never reach a trunk. A hub
+ * to a dynamic lane has no pill (`align: "none"`): its label still reaches the Neon focus line and the node's title.
+ */
+export function linkGeometry(from: AgentId, to: string, projectIndex: number, layout: FlowLayout = CORE_LAYOUT, slots: ReadonlyMap<string, number> = new Map()):
+  { d: string; start: Point; end: Point; label: Point; align: "start" | "end" | "none" } {
+  const fromSlot = slots.get(from);
+  const a = agentBox(from, fromSlot);
   const sy = a.y + a.h / 2;
   const hub = (target: Box, dy: number, labelY: number) => {
     const points: Point[] = [[a.x + a.w, sy + dy], [HUB_X, sy + dy], [HUB_X, target.y + target.h / 2], [target.x, target.y + target.h / 2]];
     return { d: orthoPath(points), start: points[0], end: points[3], label: [HUB_X + 12, labelY] as Point, align: "start" as const };
   };
-  if (to === "claude") return hub(AGENT_BOX.claude, -18, 268);
-  if (to === "codex") return hub(AGENT_BOX.codex, 18, 362);
-  const cy = PROJECT.top + projectIndex * PROJECT.step + ENTRY[from];
-  const points: Point[] = [[a.x + a.w, sy], [TRUNK[from], sy], [TRUNK[from], cy], [PROJECT.x, cy]];
-  const pillY = cy + (from === "codex" ? 1 : -1) * (PILL_H / 2 + PILL_RAIL_GAP);
+  if (projectIndex < 0 && to === "claude") return hub(AGENT_BOX.claude, -18, 268);
+  if (projectIndex < 0 && to === "codex") return hub(AGENT_BOX.codex, 18, 362);
+  const toSlot = projectIndex < 0 ? slots.get(to) : undefined;
+  if (toSlot !== undefined) {
+    const target = agentBox(to, toSlot);
+    const x = LANE_RISER(toSlot), ty = target.y + target.h / 2;
+    const points: Point[] = [[x, a.y + a.h], [x, ty], [target.x, ty]];
+    return { d: orthoPath(points), start: points[0], end: points[2], label: [x, ty], align: "none" };
+  }
+  const offset = fromSlot === undefined && Object.hasOwn(ENTRY, from) ? ENTRY[from] : LANE_ENTRY(fromSlot ?? 0);
+  const trunk = fromSlot === undefined && Object.hasOwn(TRUNK, from) ? TRUNK[from] : LANE_TRUNK(fromSlot ?? 0);
+  const cy = PROJECT.top + projectIndex * layout.step + offset;
+  const points: Point[] = [[a.x + a.w, sy], [trunk, sy], [trunk, cy], [PROJECT.x, cy]];
+  // Neon and Claude pills sit above their rail; Codex and every dynamic lane below theirs.
+  const below = from === "codex" || fromSlot !== undefined;
+  const pillY = cy + (below ? 1 : -1) * (PILL_H / 2 + PILL_RAIL_GAP);
   return { d: orthoPath(points), start: points[0], end: points[3], label: [PROJECT.x - PILL_GAP, pillY], align: "end" };
 }
 
@@ -94,6 +137,8 @@ export type FlowMapOptions = {
   onMotionOverrideChange?: (on: boolean) => void;
 };
 
+type ProjectSpec = { id: string; name: string };
+
 export function createFlowMap(onSelectProject: (id: string) => void, doc: Document = document, onDemoChange?: (demo: boolean) => void, onOpenNeon?: () => void,
   { initialMotionOverride = false, onMotionOverrideChange }: FlowMapOptions = {}): FlowMapHandle {
   const svg = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, ...children: Node[]): SVGElementTagNameMap[K] => {
@@ -112,6 +157,8 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   const setText = (node: Element, text: string) => { if (node.textContent !== text) node.textContent = text; };
   const setAttr = (node: Element, name: string, value: string) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value); };
   const setHidden = (node: Element, hidden: boolean) => { if (hidden) setAttr(node, "hidden", ""); else node.removeAttribute("hidden"); };
+  // Empties a container (no markup is parsed: an empty textContent only removes the children).
+  const clear = (node: Element) => { node.textContent = ""; };
 
   let demo = false;
   let focusAgent: AgentId | null = null;
@@ -132,81 +179,34 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   const demoButton = html("button", { type: "button", class: "flow-demo", "aria-pressed": "false" }, "Xem thử luồng");
   const banner = html("p", { class: "flow-banner", role: "note", hidden: "" }, DEMO_BANNER);
 
-  // SVG topology.
-  const projects = boardRooms();
+  // SVG shell: kept across topology changes, so the motion and focus attributes on it persist.
   const canvas = svg("svg", { class: "flow-svg", viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": "Sơ đồ luồng: 3 agent và 6 dự án", "data-connection": "connecting", "data-motion": "off" });
   const defs = svg("defs", {}, svg("pattern", { id: "flow-grid", width: 20, height: 20, patternUnits: "userSpaceOnUse" },
     svg("path", { d: "M20,0 L0,0 0,20", class: "flow-grid-line" }), svg("circle", { cx: 0, cy: 0, r: 1.1, class: "flow-grid-dot" })));
-  canvas.append(defs, svg("rect", { x: 0, y: 0, width: W, height: H, fill: "url(#flow-grid)", class: "flow-grid" }));
+  const grid = svg("rect", { x: 0, y: 0, width: W, height: H, fill: "url(#flow-grid)", class: "flow-grid" });
+  canvas.append(defs, grid);
 
   const conduitLayer = svg("g", { class: "flow-conduits" });
   const beamLayer = svg("g", { class: "flow-beams" });
   const labelLayer = svg("g", { class: "flow-labels" });
   const nodeLayer = svg("g", { class: "flow-nodes" });
   // Neither a later conduit bed nor a pill can cover a running beam, including its widest glow.
-  canvas.append(conduitLayer, labelLayer, beamLayer, nodeLayer);
+  canvas.append(conduitLayer, beamLayer, nodeLayer, labelLayer);
 
-  type LinkView = { from: AgentId; to: string; groups: readonly SVGGElement[]; label: SVGGElement; labelText: SVGTextElement; labelBox: SVGRectElement; anchor: Point; align: "start" | "end" };
+  type LinkView = { fromKey: string; toKey: string; groups: readonly SVGGElement[]; label: SVGGElement; labelText: SVGTextElement; labelBox: SVGRectElement; anchor: Point; align: "start" | "end" | "none" };
   const setLinkFlag = ({ groups }: LinkView, name: string, on: boolean) => {
     for (const group of groups) if (on) setAttr(group, name, "true"); else group.removeAttribute(name);
   };
+  type NodeView = { group: SVGGElement; status: SVGTextElement; name: SVGTextElement; title: SVGTitleElement; focus?: SVGTextElement; extra?: { badge: SVGGElement; text: SVGTextElement } };
   const links = new Map<string, LinkView>();
-  for (const { id, from, to } of linkIds()) {
-    const index = projects.findIndex((room) => room.id === to);
-    const { d, start, end, label: anchor, align } = linkGeometry(from, to, index);
-    // Both groups use the same state attributes, and all paths stay mounted across polls.
-    const attrs = { class: "flow-link", "data-from": from, "data-to": to, "data-state": "quiet" };
-    const conduit = svg("g", attrs, svg("path", { d, class: "flow-bed" }), svg("path", { d, class: "flow-trace" }));
-    const beam = svg("g", attrs, svg("path", { d, class: "flow-halo" }),
-      ...BEAM_LAYERS.map((layer) => svg("path", { d, class: "flow-beam " + layer, pathLength: 100 })),
-      svg("circle", { class: "flow-port flow-port-start", cx: start[0], cy: start[1], r: 3.5 }),
-      svg("circle", { class: "flow-port flow-port-end", cx: end[0], cy: end[1], r: 4.5 }));
-    conduitLayer.append(conduit);
-    beamLayer.append(beam);
-    const labelBox = svg("rect", { x: anchor[0], y: anchor[1] - PILL_H / 2, width: 0, height: PILL_H, rx: PILL_H / 2 });
-    const labelText = svg("text", { x: anchor[0] + PILL_PAD / 2, y: anchor[1] + 4 });
-    const label = svg("g", { class: "flow-pill", "data-from": from, "data-to": to, hidden: "" }, labelBox, labelText);
-    labelLayer.append(label);
-    links.set(id, { from, to, groups: [conduit, beam], label, labelText, labelBox, anchor, align });
-  }
-
-  type NodeView = { group: SVGGElement; status: SVGTextElement; title?: SVGTitleElement; focus?: SVGTextElement; extra?: { badge: SVGGElement; text: SVGTextElement } };
   const nodes = new Map<string, NodeView>();
-  const connected = (id: string) => [...links.values()].filter((link) => link.from === id || link.to === id);
-  // The halo ring always exists (only its opacity changes), so a running node never changes its bounding box.
-  const nodeGroup = (kind: "agent" | "project", id: string, box: Box, label: string) =>
-    svg("g", { class: "flow-node", "data-kind": kind, "data-id": id, "data-tone": "unknown", tabindex: 0, role: "button", "aria-pressed": "false", "aria-label": label },
-      svg("rect", { class: "flow-node-halo", x: box.x - 4, y: box.y - 4, width: box.w + 8, height: box.h + 8, rx: 9, "aria-hidden": "true" }),
-      svg("rect", { class: "flow-node-box", x: box.x, y: box.y, width: box.w, height: box.h, rx: 6 }));
-  for (const agent of AGENTS) {
-    const box = AGENT_BOX[agent.id];
-    const group = nodeGroup("agent", agent.id, box, agent.name);
-    const status = svg("text", { class: "flow-node-status", x: box.x + 22, y: box.y + 76 });
-    // What the agent is doing: a fixed watcher label, capped to the box, so the box never resizes.
-    const focus = svg("text", { class: "flow-node-focus", x: box.x + 22, y: box.y + 98 });
-    const title = svg("title");
-    group.append(
-      title,
-      svg("rect", { class: "flow-node-bar", x: box.x, y: box.y, width: 6, height: box.h, rx: 3 }),
-      svg("text", { class: "flow-node-role", x: box.x + 22, y: box.y + 26 }, doc.createTextNode(agent.role)),
-      svg("text", { class: "flow-node-name", x: box.x + 22, y: box.y + 52 }, doc.createTextNode(agent.name)),
-      status, focus);
-    nodeLayer.append(group);
-    nodes.set(agent.id, { group, status, title, focus });
-  }
-  projects.forEach((room, i) => {
-    const box = { x: PROJECT.x, y: PROJECT.top + i * PROJECT.step - PROJECT.h / 2, w: PROJECT.w, h: PROJECT.h };
-    const group = nodeGroup("project", room.id, box, room.name);
-    const status = svg("text", { class: "flow-node-status", x: box.x + 30, y: box.y + 56 });
-    const badgeText = svg("text", { x: box.x + box.w - 34, y: box.y + 24, "text-anchor": "middle" });
-    const badge = svg("g", { class: "flow-gate", hidden: "" }, svg("rect", { x: box.x + box.w - 60, y: box.y + 10, width: 52, height: 20, rx: 4 }), badgeText);
-    group.append(
-      svg("circle", { class: "flow-node-lamp", cx: box.x + 16, cy: box.y + 25, r: 5 }),
-      svg("text", { class: "flow-node-name", x: box.x + 30, y: box.y + 30 }, doc.createTextNode(room.name)),
-      status, badge);
-    nodeLayer.append(group);
-    nodes.set(room.id, { group, status, extra: { badge, text: badgeText } });
-  });
+  let agentIds: AgentId[] = [];
+
+  // Narrow screens: agent strip, then one card per project (same data, plain HTML).
+  const strip = html("ul", { class: "flow-strip", "aria-label": "Agent" });
+  const chips = new Map<AgentId, { item: HTMLLIElement; title: HTMLElement; status: HTMLSpanElement; focus: HTMLSpanElement }>();
+  const cards = html("div", { class: "flow-cards" });
+  const cardViews = new Map<string, { button: HTMLButtonElement; name: HTMLElement; route: HTMLSpanElement; status: HTMLSpanElement; gate: HTMLSpanElement }>();
 
   // Hover, keyboard focus and agent focus only flip attributes: no node moves or resizes.
   const openNeon = (trigger: SVGElement | HTMLButtonElement) => {
@@ -217,65 +217,151 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   const activate = (kind: string | null, id: string, trigger: SVGGElement) => {
     if (kind === "project") onSelectProject(id);
     else if (kind === "agent") {
-      focusAgent = focusAgent === id ? null : (id as AgentId);
+      focusAgent = focusAgent === id ? null : id;
       paintFocus();
       if (id === "neon") openNeon(trigger);
     }
   };
-  for (const [id, view] of nodes) {
-    const kind = view.group.getAttribute("data-kind");
-    if (id === "neon" && onOpenNeon) view.group.setAttribute("aria-haspopup", "dialog");
-    const touching = connected(id);
-    const enter = () => { for (const link of touching) setLinkFlag(link, "data-hot", true); hoverId = id; paintFocus(); };
-    const leave = () => { for (const link of touching) setLinkFlag(link, "data-hot", false); if (hoverId === id) hoverId = null; paintFocus(); };
-    view.group.addEventListener("pointerenter", enter);
-    view.group.addEventListener("pointerleave", leave);
-    view.group.addEventListener("focus", enter);
-    view.group.addEventListener("blur", leave);
-    view.group.addEventListener("click", () => activate(kind, id, view.group));
-    view.group.addEventListener("keydown", (event) => {
-      const key = (event as KeyboardEvent).key;
-      if (key === "Enter" || key === " ") { event.preventDefault(); activate(kind, id, view.group); }
-    });
-  }
   // Spotlight: the hovered (or keyboard-focused) node wins over the clicked agent; unrelated traces dim.
   function paintFocus(): void {
-    const focus = hoverId ?? focusAgent;
-    if (focus) setAttr(canvas, "data-focus", focus); else canvas.removeAttribute("data-focus");
+    const focus = hoverId ?? (focusAgent && "agent:" + focusAgent);
+    if (focus) setAttr(canvas, "data-focus", focus.slice(focus.indexOf(":") + 1)); else canvas.removeAttribute("data-focus");
     for (const link of links.values()) {
-      setLinkFlag(link, "data-lit", Boolean(focus && (link.from === focus || link.to === focus)));
+      setLinkFlag(link, "data-lit", Boolean(focus && (link.fromKey === focus || link.toKey === focus)));
     }
-    for (const agent of AGENTS) setAttr(nodes.get(agent.id)!.group, "aria-pressed", String(agent.id === focusAgent));
+    for (const id of agentIds) setAttr(nodes.get("agent:" + id)!.group, "aria-pressed", String(id === focusAgent));
   }
 
-  // Narrow screens: agent strip, then one card per project (same data, plain HTML).
-  const strip = html("ul", { class: "flow-strip", "aria-label": "Agent" });
-  const chips = new Map<AgentId, { item: HTMLLIElement; status: HTMLSpanElement; focus: HTMLSpanElement }>();
-  for (const agent of AGENTS) {
-    const status = html("span", { class: "flow-chip-status" });
-    const focus = html("span", { class: "flow-chip-focus", hidden: "" });
-    let title: HTMLElement = html("strong", {}, agent.name);
-    if (agent.id === "neon" && onOpenNeon) {
-      const button = html("button", { type: "button", class: "neon-composer-chip", "aria-haspopup": "dialog" }, agent.name);
-      button.addEventListener("click", () => openNeon(button));
-      title = button;
+  let topology = "";
+  /** (Re)builds every lane, project, link, chip and card; only called when the set of agent or project ids changes. */
+  function build(agents: readonly AgentSpec[], projects: readonly ProjectSpec[]): void {
+    topology = agents.map((agent) => agent.id).join(",") + "|" + projects.map((project) => project.id).join(",");
+    const active = doc.activeElement;
+    const oldNodes = [...nodes.keys()];
+    const oldCards = [...cardViews.keys()];
+    const nodeAt = oldNodes.findIndex((key) => nodes.get(key)!.group === active);
+    const cardAt = oldCards.findIndex((key) => cardViews.get(key)!.button === active);
+    const chipFocused = chips.get("neon")?.title === active && Boolean(active);
+    for (const layer of [conduitLayer, beamLayer, labelLayer, nodeLayer, strip, cards]) clear(layer);
+    links.clear(); nodes.clear(); chips.clear(); cardViews.clear();
+    agentIds = agents.map((agent) => agent.id);
+    if (focusAgent && !agentIds.includes(focusAgent)) focusAgent = null;
+    hoverId = null;
+    const slots = new Map(agents.flatMap((agent) => (agent.slot === undefined ? [] : [[agent.id, agent.slot] as [string, number]])));
+    const layout = flowLayout(slots.size, projects.length);
+    const slotAttr = (id: string): Record<string, string> => (slots.has(id) ? { "data-slot": String(slots.get(id)) } : {});
+    setAttr(canvas, "viewBox", `0 0 ${W} ${layout.height}`);
+    setAttr(grid, "height", String(layout.height));
+    setAttr(canvas, "aria-label", `Sơ đồ luồng: ${agents.length} agent và ${projects.length} dự án`);
+
+    for (const link of linkIds(projects.map((project) => ({ ...project, watchKey: project.id })), agents)) {
+      const { id, from, to } = link;
+      const project = isProjectLink(link);
+      const index = project ? projects.findIndex((room) => room.id === to) : -1;
+      const { d, start, end, label: anchor, align } = linkGeometry(from, to, index, layout, slots);
+      // Both groups use the same state attributes, and all paths stay mounted across polls.
+      const attrs = { class: "flow-link", "data-from": from, "data-to": to, "data-state": "quiet", ...slotAttr(from), ...(!project && slots.has(to) ? { "data-hub": "true" } : {}) };
+      const conduit = svg("g", attrs, svg("path", { d, class: "flow-bed" }), svg("path", { d, class: "flow-trace" }));
+      const beam = svg("g", attrs, svg("path", { d, class: "flow-halo" }),
+        ...BEAM_LAYERS.map((layer) => svg("path", { d, class: "flow-beam " + layer, pathLength: 100 })),
+        svg("circle", { class: "flow-port flow-port-start", cx: start[0], cy: start[1], r: 3.5 }),
+        svg("circle", { class: "flow-port flow-port-end", cx: end[0], cy: end[1], r: 4.5 }));
+      conduitLayer.append(conduit);
+      beamLayer.append(beam);
+      const labelBox = svg("rect", { x: anchor[0], y: anchor[1] - PILL_H / 2, width: 0, height: PILL_H, rx: PILL_H / 2 });
+      const labelText = svg("text", { x: anchor[0] + PILL_PAD / 2, y: anchor[1] + 4 });
+      const label = svg("g", { class: "flow-pill", "data-from": from, "data-to": to, hidden: "", ...slotAttr(from) }, labelBox, labelText);
+      labelLayer.append(label);
+      links.set(id, { fromKey: "agent:" + from, toKey: (project ? "project:" : "agent:") + to, groups: [conduit, beam], label, labelText, labelBox, anchor, align });
     }
-    const item = html("li", { class: "flow-chip", "data-agent": agent.id, "data-tone": "unknown" }, undefined, title, html("span", { class: "flow-chip-role" }, agent.role), status, focus);
-    strip.append(item);
-    chips.set(agent.id, { item, status, focus });
+
+    // The halo ring always exists (only its opacity changes), so a running node never changes its bounding box.
+    const nodeGroup = (kind: "agent" | "project", id: string, box: Box, label: string) =>
+      svg("g", { class: "flow-node", "data-kind": kind, "data-id": id, "data-tone": "unknown", tabindex: 0, role: "button", "aria-pressed": "false", "aria-label": label, ...(kind === "agent" ? slotAttr(id) : {}) },
+        svg("rect", { class: "flow-node-halo", x: box.x - 4, y: box.y - 4, width: box.w + 8, height: box.h + 8, rx: 9, "aria-hidden": "true" }),
+        svg("rect", { class: "flow-node-box", x: box.x, y: box.y, width: box.w, height: box.h, rx: 6 }));
+    for (const agent of agents) {
+      const box = agentBox(agent.id, agent.slot);
+      const group = nodeGroup("agent", agent.id, box, agent.name);
+      const status = svg("text", { class: "flow-node-status", x: box.x + 22, y: box.y + 76 });
+      // What the agent is doing: a fixed watcher label, capped to the box, so the box never resizes.
+      const focus = svg("text", { class: "flow-node-focus", x: box.x + 22, y: box.y + 98 });
+      const name = svg("text", { class: "flow-node-name", x: box.x + 22, y: box.y + 52 });
+      const title = svg("title");
+      group.append(
+        title,
+        svg("rect", { class: "flow-node-bar", x: box.x, y: box.y, width: 6, height: box.h, rx: 3 }),
+        svg("text", { class: "flow-node-role", x: box.x + 22, y: box.y + 26 }, doc.createTextNode(agent.role)),
+        name, status, focus);
+      nodeLayer.append(group);
+      nodes.set("agent:" + agent.id, { group, status, name, title, focus });
+    }
+    projects.forEach((room, i) => {
+      const box = { x: PROJECT.x, y: PROJECT.top + i * layout.step - PROJECT.h / 2, w: PROJECT.w, h: layout.cardH };
+      const group = nodeGroup("project", room.id, box, room.name);
+      const status = svg("text", { class: "flow-node-status", x: box.x + 30, y: box.y + 56 });
+      const name = svg("text", { class: "flow-node-name", x: box.x + 30, y: box.y + 30 });
+      const title = svg("title");
+      const badgeText = svg("text", { x: box.x + box.w - 34, y: box.y + 24, "text-anchor": "middle" });
+      const badge = svg("g", { class: "flow-gate", hidden: "" }, svg("rect", { x: box.x + box.w - 60, y: box.y + 10, width: 52, height: 20, rx: 4 }), badgeText);
+      group.append(title, svg("circle", { class: "flow-node-lamp", cx: box.x + 16, cy: box.y + 25, r: 5 }), name, status, badge);
+      nodeLayer.append(group);
+      nodes.set("project:" + room.id, { group, status, name, title, extra: { badge, text: badgeText } });
+    });
+    for (const [key, view] of nodes) {
+      const kind = view.group.getAttribute("data-kind");
+      const id = view.group.getAttribute("data-id")!;
+      if (key === "agent:neon" && onOpenNeon) view.group.setAttribute("aria-haspopup", "dialog");
+      const touching = [...links.values()].filter((link) => link.fromKey === key || link.toKey === key);
+      const enter = () => { for (const link of touching) setLinkFlag(link, "data-hot", true); hoverId = key; paintFocus(); };
+      const leave = () => { for (const link of touching) setLinkFlag(link, "data-hot", false); if (hoverId === key) hoverId = null; paintFocus(); };
+      view.group.addEventListener("pointerenter", enter);
+      view.group.addEventListener("pointerleave", leave);
+      view.group.addEventListener("focus", enter);
+      view.group.addEventListener("blur", leave);
+      view.group.addEventListener("click", () => activate(kind, id, view.group));
+      view.group.addEventListener("keydown", (event) => {
+        const key = (event as KeyboardEvent).key;
+        if (key === "Enter" || key === " ") { event.preventDefault(); activate(kind, id, view.group); }
+      });
+    }
+
+    for (const agent of agents) {
+      const status = html("span", { class: "flow-chip-status" });
+      const focus = html("span", { class: "flow-chip-focus", hidden: "" });
+      let title: HTMLElement = html("strong", {}, agent.name);
+      if (agent.id === "neon" && onOpenNeon) {
+        const button = html("button", { type: "button", class: "neon-composer-chip", "aria-haspopup": "dialog" }, agent.name);
+        button.addEventListener("click", () => openNeon(button));
+        title = button;
+      }
+      const item = html("li", { class: "flow-chip", "data-agent": agent.id, "data-tone": "unknown", ...slotAttr(agent.id) }, undefined, title, html("span", { class: "flow-chip-role" }, agent.role), status, focus);
+      strip.append(item);
+      chips.set(agent.id, { item, title, status, focus });
+    }
+    for (const room of projects) {
+      const route = html("span", { class: "flow-card-route" });
+      const status = html("span", { class: "flow-card-status" });
+      const gate = html("span", { class: "flow-card-gate", hidden: "" });
+      const name = html("strong", {}, room.name);
+      const button = html("button", { type: "button", class: "flow-card", "data-project": room.id, "data-tone": "unknown", "aria-pressed": "false" }, undefined,
+        html("span", { class: "flow-card-lamp", "aria-hidden": "true" }), name, status, route, gate);
+      button.addEventListener("click", () => onSelectProject(room.id));
+      cards.append(button);
+      cardViews.set(room.id, { button, name, route, status, gate });
+    }
+    paintFocus();
+    if (nodeAt >= 0) {
+      const keys = [...nodes.keys()];
+      (nodes.get(keys[focusIndex(keys, oldNodes[nodeAt], nodeAt)])?.group ?? demoButton).focus({ preventScroll: true });
+    } else if (cardAt >= 0) {
+      const keys = [...cardViews.keys()];
+      (cardViews.get(keys[focusIndex(keys, oldCards[cardAt], cardAt)])?.button ?? demoButton).focus({ preventScroll: true });
+    } else if (chipFocused) {
+      (chips.get("neon")?.title ?? demoButton).focus({ preventScroll: true });
+    }
   }
-  const cards = html("div", { class: "flow-cards" });
-  const cardViews = new Map<string, { button: HTMLButtonElement; route: HTMLSpanElement; status: HTMLSpanElement; gate: HTMLSpanElement }>();
-  for (const room of projects) {
-    const route = html("span", { class: "flow-card-route" });
-    const status = html("span", { class: "flow-card-status" });
-    const gate = html("span", { class: "flow-card-gate", hidden: "" });
-    const button = html("button", { type: "button", class: "flow-card", "data-project": room.id, "data-tone": "unknown", "aria-pressed": "false" }, undefined,
-      html("span", { class: "flow-card-lamp", "aria-hidden": "true" }), html("strong", {}, room.name), status, route, gate);
-    button.addEventListener("click", () => onSelectProject(room.id));
-    cards.append(button);
-    cardViews.set(room.id, { button, route, status, gate });
-  }
+  build(AGENTS, boardRooms());
 
   const root = html("div", { class: "flow-map-body" }, undefined,
     html("div", { class: "flow-toolbar" }, undefined, pill, motionControls, demoButton), banner,
@@ -314,6 +400,8 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   });
 
   function paint(map: FlowMap, selected: string): void {
+    const next = map.agents.map((agent) => agent.id).join(",") + "|" + map.projects.map((project) => project.id).join(",");
+    if (next !== topology) build(map.agents, map.projects);
     setAttr(canvas, "data-connection", map.isDemo ? "demo" : map.connection);
     setAttr(pill, "data-state", map.isDemo ? "demo" : map.connection);
     setText(summary, map.summary);
@@ -322,7 +410,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       const view = links.get(link.id);
       if (!view) continue;
       for (const group of view.groups) setAttr(group, "data-state", link.state);
-      const text = link.state === "running" && link.label ? timedCap(link.label, link.elapsedMs, MAX_PILL) : "";
+      const text = view.align !== "none" && link.state === "running" && link.label ? timedCap(link.label, link.elapsedMs, MAX_PILL) : "";
       setText(view.labelText, text);
       setHidden(view.label, !text);
       setAttr(view.label, "data-watchdog", String(Boolean(text && link.watchdog)));
@@ -335,41 +423,60 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       }
     }
     for (const agent of map.agents) {
-      const view = nodes.get(agent.id)!;
+      const view = nodes.get("agent:" + agent.id)!;
       const focus = agent.focus ? timedCap(agent.focus, agent.elapsedMs, MAX_FOCUS) : "";
       const watchdog = String(Boolean(focus && agent.watchdog));
       setAttr(view.group, "data-tone", agent.tone);
       setAttr(view.group, "data-watchdog", watchdog);
       const described = [`${agent.name}, ${agent.role}: ${agent.statusText}`, focus].filter(Boolean).join(". ");
       setAttr(view.group, "aria-label", described);
-      setText(view.title!, described);
+      setText(view.title, described);
+      // A core agent's name follows the observed model; the box size never depends on it.
+      paintName(view.name, cap(agent.name, 22), agentBox(agent.id).w - 36);
       setText(view.status, agent.statusText);
       setText(view.focus!, focus);
       const chip = chips.get(agent.id)!;
+      setText(chip.title, agent.name);
       setAttr(chip.item, "data-tone", agent.tone);
       setAttr(chip.item, "data-watchdog", watchdog);
       setText(chip.status, agent.statusText);
       setText(chip.focus, focus);
       setHidden(chip.focus, !focus);
     }
+    const shortName = new Map(map.agents.map((agent) => [agent.id, agent.short]));
     for (const project of map.projects) {
-      const view = nodes.get(project.id)!;
+      const view = nodes.get("project:" + project.id)!;
       const isSelected = String(project.id === selected);
       setAttr(view.group, "data-tone", project.tone);
       setAttr(view.group, "aria-pressed", isSelected);
       const gates = project.gateCount ? `${project.gateCount} cổng chờ` : "";
-      setAttr(view.group, "aria-label", [project.name, project.shortStatus, gates].filter(Boolean).join(", "));
+      const described = [project.name, project.shortStatus, gates].filter(Boolean).join(", ");
+      setAttr(view.group, "aria-label", described);
+      setText(view.title, described);
+      paintName(view.name, cap(project.name, 20), PROJECT.w - 42);
       setText(view.status, project.shortStatus);
       setText(view.extra!.text, project.gateCount ? `${project.gateCount} cổng` : "");
       setHidden(view.extra!.badge, !gates);
       const card = cardViews.get(project.id)!;
+      setText(card.name, project.name);
       setAttr(card.button, "data-tone", project.tone);
       setAttr(card.button, "aria-pressed", isSelected);
       setText(card.status, project.shortStatus);
-      const route = project.activeAgents.map((id) => AGENTS.find((agent) => agent.id === id)!.short);
+      const route = project.activeAgents.map((id) => shortName.get(id) ?? id);
       setText(card.route, route.length ? route.join(" + ") + " → " + project.name : "");
       setText(card.gate, gates);
       setHidden(card.gate, !gates);
+    }
+  }
+
+  function paintName(node: SVGTextElement, text: string, width: number): void {
+    if (node.textContent === text) return;
+    setText(node, text);
+    node.removeAttribute("textLength");
+    const natural = node.getComputedTextLength?.() || text.length * 16;
+    if (natural > width) {
+      setAttr(node, "textLength", String(width));
+      setAttr(node, "lengthAdjust", "spacingAndGlyphs");
     }
   }
 

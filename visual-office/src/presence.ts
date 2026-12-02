@@ -48,10 +48,20 @@ export function feedRows(payload: WatchPayload, limit = 12): FeedRow[] {
     .slice(0, limit);
 }
 
+export function watchProjectsOf(value: unknown): Record<string, unknown> | null {
+  const projects = (value as { projects?: unknown } | null)?.projects;
+  return projects && typeof projects === "object" && !Array.isArray(projects) ? projects as Record<string, unknown> : null;
+}
+
+export function isWatchProject(value: unknown): value is WatchPayload["projects"][string] {
+  const project = value as WatchPayload["projects"][string] | null;
+  return Boolean(project && typeof project === "object" && !Array.isArray(project) &&
+    typeof project.claude?.active === "boolean" && Array.isArray(project.delegations));
+}
+
 export function isWatchPayload(value: unknown): value is WatchPayload {
-  const projects = (value as WatchPayload | null)?.projects;
-  return Boolean(projects) && typeof projects === "object" && Object.values(projects).every((project) =>
-    typeof project?.claude?.active === "boolean" && Array.isArray(project.delegations));
+  const projects = watchProjectsOf(value);
+  return projects !== null && Object.values(projects).every(isWatchProject);
 }
 
 // Spec 006a: subagent status board and one-shot cues from the additive `agents` / `activity` fields.
