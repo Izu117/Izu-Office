@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -57,10 +57,70 @@ test("a claude -p dispatch: fixed labels only, never the TASK line, toolSummary 
   ], NOW - 4000);
   const out = read(root);
   assert.deepEqual(Object.keys(out.projects), ["hoc"], "USER_INPUT paths (OCR) are never read");
-  assert.deepEqual(out, { projects: { hoc: { active: true, lastActivity: at(NOW - 5000), focus: "Đang điều phối", dispatch: { target: "claude", label: "Giao việc Claude", live: true, launchedAt: at(NOW - 5000) } } } });
+  assert.deepEqual(out, { projects: { hoc: { active: true, lastActivity: at(NOW - 5000), startedAt: at(NOW - 5000), focus: "Đang điều phối", dispatch: { target: "claude", label: "Giao việc Claude", live: true, launchedAt: at(NOW - 5000) } } } });
   const text = JSON.stringify(out);
   for (const sentinel of [PROMPT_SENTINEL, THINKING_SENTINEL, "chi tiết", "Sửa UI", "Giao Opus", "Review"]) assert.equal(text.includes(sentinel), false, sentinel + " never leaves the module");
   assertFixedStrings(out);
+});
+
+test("Neon's run starts at the first project touch after a gap and expires with that project", () => {
+  const root = home();
+  const view = (project) => [{ name: "view_file", args: { Path: project + "\\fixture.txt" } }];
+  conversation(root, "timing", [
+    planner(NOW - 600_000, view(HOC)),
+    planner(NOW - 60_000, view(HOC)),
+    planner(NOW - 20_000, view(OCR)),
+    planner(NOW - 1_000, view(HOC)),
+  ], NOW - 1_000);
+  const { hoc, ocr } = read(root).projects;
+  assert.equal(hoc.startedAt, at(NOW - 60_000));
+  assert.equal(hoc.lastActivity, at(NOW - 1_000));
+  assert.equal(ocr.startedAt, at(NOW - 20_000));
+  const idle = read(root, { now: NOW + 600_000 }).projects.hoc;
+  assert.equal(idle.active, false);
+  assert.equal("startedAt" in idle, false);
+});
+
+test("Neon uses only strict timestamp evidence and emits canonical UTC times", () => {
+  const root = home();
+  const dispatch = run('claude -p "fixture"', { Cwd: HOC });
+  for (const created_at of ["0", "Wed, 02 Dec 2026 08:00:00 GMT (STAMP_MARKER)"]) {
+    conversation(root, "strict", [planner(NOW, [dispatch], { created_at })], NOW);
+    assert.deepEqual(read(root), { projects: {} });
+  }
+  conversation(root, "strict", [planner(NOW, [dispatch], { created_at: "2026-12-02T15:00:00.123456789+07:00" })], NOW + 123);
+  const out = read(root, { now: NOW + 123 });
+  const role = out.projects.hoc;
+  assert.deepEqual([role.lastActivity, role.startedAt, role.dispatch.launchedAt], Array(3).fill(at(NOW + 123)));
+  assertFixedStrings(out);
+});
+
+test("Neon retains a verified start across the 64 KiB tail cutoff and forgets it after inactivity", () => {
+  const root = home();
+  const touch = (ms) => planner(ms, [{ name: "view_file", args: { Path: HOC } }]);
+  const file = conversation(root, "tail", [touch(NOW)], NOW);
+  const reader = createAntigravityActivity({ root });
+  const poll = (now) => reader({ roots: ROOTS, now }).projects.hoc;
+  const append = (ms) => {
+    appendFileSync(file, "x".repeat(64 * 1024) + "\n" + jsonl([touch(ms)]));
+    utimesSync(file, new Date(ms), new Date(ms));
+  };
+  assert.equal(poll(NOW).startedAt, at(NOW));
+  const ongoing = NOW + 90_000;
+  append(ongoing);
+  assert.equal(poll(ongoing).startedAt, at(NOW));
+  assert.equal(poll(ongoing + 1000).startedAt, at(NOW));
+  const cold = read(root, { now: ongoing }).projects.hoc;
+  assert.equal(cold.active, true);
+  assert.equal(cold.startedAt, undefined);
+  assert.equal(poll(ongoing + 120_001).active, false);
+  const restart = ongoing + 121_000;
+  append(restart);
+  assert.equal(poll(restart).startedAt, undefined);
+  const later = restart + 120_001;
+  appendFileSync(file, jsonl([touch(later)]));
+  utimesSync(file, new Date(later), new Date(later));
+  assert.equal(poll(later).startedAt, at(later), "a visible gap verifies a new start");
 });
 
 test("secrets in update_focus, toolSummary and TASK lines never leave: the focus is a fixed category", () => {
@@ -283,8 +343,8 @@ test("watcher roles: Neon from the injected source, Claude and Codex workers spl
   const base = { roots: ROOTS, claudeHome, now: NOW, activity: new AgentActivity(), codex, listWorktrees: () => [], sharedBrain: null };
   const out = watchProjects({ ...base, antigravity: () => ({ projects: neon }) });
   assert.deepEqual(out.projects.hoc.roles.neon, neon.hoc);
-  assert.deepEqual(out.projects.izu.roles.codex, { active: true, workers: 1, lastActivity: at(NOW - 1000) });
-  assert.deepEqual(out.projects.izu.roles.claude, { active: false, workers: 1 });
+  assert.deepEqual(out.projects.izu.roles.codex, { active: true, workers: 1, lastActivity: at(NOW - 1000), activity: "Đang xử lý" });
+  assert.deepEqual(out.projects.izu.roles.claude, { active: false, workers: 1, activity: "Đang xử lý", startedAt: at(NOW - 4000) });
   assert.deepEqual(out.projects.ocr.roles, { neon: { active: false }, claude: { active: false, workers: 0 }, codex: { active: false, workers: 0 } });
   const failing = watchProjects({ ...base, antigravity: () => { throw new Error("boom"); } });
   assert.deepEqual(failing.projects.hoc.roles.neon, { active: false });

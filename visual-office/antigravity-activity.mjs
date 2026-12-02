@@ -6,6 +6,7 @@
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
+import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 export const DEFAULT_ANTIGRAVITY_ROOT = join(homedir(), ".gemini", "antigravity");
 const MAX_FILES = 8;
@@ -229,7 +230,7 @@ function focusLabel(name) {
  * later record shows it finished (a SYSTEM_MESSAGE, or any PLANNER_RESPONSE after a Blocking command). USER_INPUT lines
  * are skipped whole.
  */
-export function parseAntigravityTail(text, roots, { fromStart = false } = {}) {
+export function parseAntigravityTail(text, roots, { fromStart = false, gapMs = DEFAULT_ACTIVE_MS } = {}) {
   const lines = String(text).split("\n");
   const projects = {};
   const dispatches = {};
@@ -244,12 +245,12 @@ export function parseAntigravityTail(text, roots, { fromStart = false } = {}) {
     try { record = JSON.parse(line); } catch { continue; }
     if (!record || typeof record !== "object" || record.type === "USER_INPUT") continue;
     seq += 1;
-    const parsed = typeof record.created_at === "string" ? Date.parse(record.created_at) : NaN;
+    const parsed = parseIsoTimestamp(record.created_at);
     const at = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
     if (at > newest) newest = at;
     if (record.type === "SYSTEM_MESSAGE") lastSystem = seq;
     else if (record.type === "PLANNER_RESPONSE") lastPlanner = seq;
-    if (!Array.isArray(record.tool_calls)) continue;
+    if ((record.created_at !== undefined && !at) || !Array.isArray(record.tool_calls)) continue;
     for (const call of record.tool_calls) {
       const args = call?.args;
       if (!args || typeof args !== "object") continue;
@@ -272,8 +273,13 @@ export function parseAntigravityTail(text, roots, { fromStart = false } = {}) {
         }
       } else if (typeof args.CommandLine === "string") touch(matchRoots(args.CommandLine, roots));
       for (const [key, label] of labels) {
-        const entry = (projects[key] ??= { last: 0, focus: null });
-        if (at > entry.last) entry.last = at;
+        const entry = (projects[key] ??= { first: 0, last: 0, focus: null, start: 0 });
+        // A partial first run has no verified start. A later gap does establish the start of that new run.
+        if (at > 0) {
+          if (!entry.first) entry.first = at;
+          if ((!entry.last && fromStart) || (entry.last && at - entry.last > gapMs)) entry.start = at;
+          if (at > entry.last) entry.last = at;
+        }
         entry.focus = label;
       }
     }
@@ -330,21 +336,22 @@ function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS 
   const current = [];
   for (const file of state.discovery.files) {
     try {
-      const { mtimeMs, size } = io.stat(file);
-      current.push({ file, mtime: mtimeMs, size });
+      const { mtimeMs, size, ino, birthtimeMs } = io.stat(file);
+      current.push({ file, mtime: mtimeMs, size, identity: `${ino}:${birthtimeMs}` });
     } catch (error) {
       if (!absent(error)) partial = true;
     }
   }
   current.sort((a, b) => b.mtime - a.mtime);
   const keep = new Map();
-  for (const { file, mtime, size } of current) {
+  const activeStarts = new Map();
+  for (const { file, mtime, size, identity } of current) {
     // A transcript is parsed again only when its (mtime, size) or the watched roots change.
     let hit = state.parsed.get(file);
-    if (!hit || hit.mtime !== mtime || hit.size !== size || hit.rootsKey !== rootsKey) {
+    if (!hit || hit.mtime !== mtime || hit.size !== size || hit.identity !== identity || hit.rootsKey !== rootsKey || hit.gapMs !== activeMs) {
       try {
         const { text, fromStart } = io.readTail(file);
-        hit = { mtime, size, rootsKey, value: parseAntigravityTail(text, roots, { fromStart }) };
+        hit = { mtime, size, identity, rootsKey, gapMs: activeMs, value: parseAntigravityTail(text, roots, { fromStart, gapMs: activeMs }) };
         state.parses += 1;
       } catch (error) {
         if (!absent(error)) partial = true;
@@ -353,13 +360,24 @@ function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS 
     }
     keep.set(file, hit);
     const parsed = hit.value;
-    for (const [key, { last: seen, focus }] of Object.entries(parsed.projects)) {
-      if (result.projects[key]) continue; // newest conversation first
+    for (const [key, { first, last: seen, focus, start: tailStart }] of Object.entries(parsed.projects)) {
       const last = seen > 0 ? seen : Number.isFinite(mtime) && mtime > 0 ? mtime : parsed.newest;
+      const active = last > 0 && now - last <= activeMs;
+      const runKey = `${file}\0${key}`;
+      const previous = state.runStarts.get(runKey);
+      let start = tailStart;
+      if (!start && previous?.identity === identity && previous.rootsKey === rootsKey && size >= previous.size &&
+          first > 0 && first - previous.last <= activeMs && seen >= previous.last) {
+        start = previous.start;
+      }
+      if (active && start) activeStarts.set(runKey, { start, last: seen, size, identity, rootsKey });
+      if (result.projects[key]) continue; // newest conversation first
       const dispatch = Object.hasOwn(parsed.dispatches, key) ? parsed.dispatches[key] : null;
       result.projects[key] = {
-        active: last > 0 && now - last <= activeMs,
+        active,
         ...(last > 0 ? { lastActivity: new Date(last).toISOString() } : {}),
+        // Only while active: when the current run of touches on this project began (for the flow map's timer).
+        ...(active && start > 0 && start <= last ? { startedAt: new Date(start).toISOString() } : {}),
         ...(focus ? { focus } : {}),
         // Live only by the dispatch's own time, and never once a later record shows it finished. `launchedAt` (the
         // record's created_at) tells two consecutive dispatches to the same target apart.
@@ -370,14 +388,16 @@ function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS 
     }
   }
   state.parsed = keep;
+  // The map contains only active projects in the bounded set of readable conversations from this poll.
+  state.runStarts = activeStarts;
   if (partial) result.partial = true;
   return result;
 }
 
-const newState = (root, ttlMs, io) => ({ root, ttlMs, io: { ...HOST_IO, ...io }, discovery: null, discoveredAt: 0, parsed: new Map(), parses: 0 });
+const newState = (root, ttlMs, io) => ({ root, ttlMs, io: { ...HOST_IO, ...io }, discovery: null, discoveredAt: 0, parsed: new Map(), runStarts: new Map(), parses: 0 });
 
 /**
- * One uncached read: { projects: { key: { active, lastActivity?, focus?, dispatch?: { target, label, live, launchedAt? } } }, partial? }. A key no recent
+ * One uncached read: { projects: { key: { active, lastActivity?, startedAt?, focus?, dispatch?: { target, label, live, launchedAt? } } }, partial? }. A key no recent
  * conversation touched is absent. A missing folder gives no projects; one that exists but cannot be read (EACCES...)
  * also sets `partial: true`. This never throws. There is no default root here: an omitted or null root reads nothing, so
  * a unit test can never reach the host home. `io` replaces the file-system calls (readdir, stat, readTail) for tests.

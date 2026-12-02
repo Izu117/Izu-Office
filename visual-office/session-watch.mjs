@@ -9,8 +9,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { defaultActivity, parseNotification } from "./agent-activity.mjs";
 import { createAntigravityActivity } from "./antigravity-activity.mjs";
-import { CodexActivity } from "./codex-activity.mjs";
+import { ACTIVITY_LABELS, CodexActivity } from "./codex-activity.mjs";
 import { createSharedBrainCache } from "./shared-brain-reader.mjs";
+import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 const DEFAULT_READ_BYTES = 256 * 1024;
 const DEFAULT_ACTIVE_MS = 120000;
@@ -26,11 +27,24 @@ const TASK_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const LEDGER_MAX = 64;
 const LEDGER_TTL_MS = 24 * 60 * 60 * 1000;
 const CLI_LABELS = { sol: "Codex CLI", deepseek: "OpenCode CLI", gemini: "Antigravity CLI" };
+// Claude tool name -> fixed activity label key (ACTIVITY_LABELS). Any other tool is "other".
+const CLAUDE_TOOLS = new Map([
+  ...["Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch"].map((name) => [name, "read"]),
+  ...["Edit", "Write", "MultiEdit", "NotebookEdit"].map((name) => [name, "edit"]),
+  ...["Bash", "PowerShell"].map((name) => [name, "run"]),
+  ...["Agent", "Task"].map((name) => [name, "agent"]),
+]);
+// `codex exec` in a read-only sandbox (or a TASK line naming a review/audit) is shown as an audit; only this boolean is kept.
+const READ_ONLY = /(?:^|\s)(?:-s|--sandbox)(?:\s+|=)["']?read-only\b/;
+const AUDIT_TASK = /\b(?:audit|review)\b/i;
 
-const timestampMs = (value) => {
-  if (typeof value !== "string") return 0;
-  const ms = Date.parse(value);
-  return Number.isNaN(ms) ? 0 : ms;
+/** A fixed activity label from a Claude tool name alone; null/unknown names are "Đang xử lý". */
+export const claudeActivity = (name) => ACTIVITY_LABELS[CLAUDE_TOOLS.get(name) ?? "other"];
+
+const timestampMs = (value) => parseIsoTimestamp(value) || 0;
+const isoOrNull = (value) => {
+  const ms = parseIsoTimestamp(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 };
 
 // Delegation detection. The command is split into simple commands; a heredoc body is
@@ -86,13 +100,19 @@ function delegationLabel(command) {
 
 // Pure parser over the last 256 KiB of a transcript .jsonl. Only top-level
 // `type` "assistant" (tool_use starts) and "user" (tool_result ends) matter.
-export function parseTranscriptTail(text, { fromStart = false } = {}) {
+// `lastTool` is the newest tool_use name (only its fixed label leaves the watcher). A run start is verified by the
+// start of the file or a visible gap longer than `gapMs`.
+export function parseTranscriptTail(text, { fromStart = false, gapMs = DEFAULT_ACTIVE_MS } = {}) {
   const lines = String(text).split("\n");
   const delegations = new Map();
   const byTask = new Map(); // backgroundTaskId -> delegation, within this one parent transcript
   const notifications = [];
   let lastTimestamp = null;
-  let lastTimestampMs = -1;
+  let lastTimestampMs = -Infinity;
+  let lastTool = null;
+  let runStartedAt = null;
+  let firstTimestampMs = 0;
+  let runPrevMs = 0;
 
   for (let i = fromStart ? 0 : 1; i < lines.length; i++) {
     const line = lines[i];
@@ -103,11 +123,20 @@ export function parseTranscriptTail(text, { fromStart = false } = {}) {
     const type = record.type;
     if (type !== "assistant" && type !== "user") continue;
 
-    if (typeof record.timestamp === "string") {
-      const ms = timestampMs(record.timestamp);
+    const ms = parseIsoTimestamp(record.timestamp);
+    const stamp = Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+    if (stamp !== null) {
       if (ms > lastTimestampMs) {
         lastTimestampMs = ms;
-        lastTimestamp = record.timestamp;
+        lastTimestamp = stamp;
+      }
+      if (ms > 0) {
+        if (!firstTimestampMs) firstTimestampMs = ms;
+        if ((fromStart && !runPrevMs) || (runPrevMs && ms - runPrevMs > gapMs)) {
+          runStartedAt = stamp;
+          lastTool = null;
+        }
+        runPrevMs = Math.max(runPrevMs, ms);
       }
     }
 
@@ -115,6 +144,7 @@ export function parseTranscriptTail(text, { fromStart = false } = {}) {
     if (type === "assistant") {
       for (const part of parts) {
         if (!part || part.type !== "tool_use") continue;
+        if (typeof part.name === "string") lastTool = part.name;
         if (part.name !== "Bash" && part.name !== "PowerShell") continue;
         if (typeof part.input?.command !== "string") continue;
         const target = detectTarget(part.input.command);
@@ -124,15 +154,15 @@ export function parseTranscriptTail(text, { fromStart = false } = {}) {
           target,
           label: delegationLabel(part.input.command),
           state: "running",
-          startedAt: typeof record.timestamp === "string" ? record.timestamp : null,
+          startedAt: stamp,
         };
+        if (target === "sol" && (READ_ONLY.test(part.input.command) || AUDIT_TASK.test(entry.label))) entry.audit = true;
         if (part.input.run_in_background === true) { entry.background = true; entry.outcome = "pending"; entry.evidenceMs = timestampMs(entry.startedAt); }
         delegations.set(part.id, entry);
       }
     } else {
       const interrupted = Boolean(record.toolUseResult?.interrupted);
-      const stamp = typeof record.timestamp === "string" ? record.timestamp : null;
-      const notice = taskNotification(record);
+      const notice = taskNotification(record, stamp);
       if (notice) {
         notifications.push(notice);
         const launch = byTask.get(notice.taskId);
@@ -171,17 +201,20 @@ export function parseTranscriptTail(text, { fromStart = false } = {}) {
       .slice(0, MAX_DELEGATIONS),
     lastTimestamp,
     notifications,
+    lastTool,
+    runStartedAt,
+    firstTimestampMs,
   };
 }
 
 /** A `<task-notification>` of any status (ids and status word only; the summary and output file are never read). */
-function taskNotification(record) {
+function taskNotification(record, at) {
   if (record.origin?.kind !== "task-notification") return null;
   const content = record.message?.content;
   const text = typeof content === "string" ? content : Array.isArray(content) ? (content.find((part) => typeof part?.text === "string")?.text ?? "") : "";
   const parsed = parseNotification(text);
   if (!parsed || !parsed.taskId || !parsed.status) return null;
-  return { taskId: parsed.taskId, toolUseId: parsed.toolUseId, status: parsed.status, at: typeof record.timestamp === "string" ? record.timestamp : null };
+  return { taskId: parsed.taskId, toolUseId: parsed.toolUseId, status: parsed.status, at };
 }
 
 /**
@@ -234,7 +267,7 @@ export function createDelegationLedger({ max = LEDGER_MAX, ttlMs = LEDGER_TTL_MS
         entries.set(key, { project, file, id: delegation.id, target: delegation.target, label: delegation.label, startedAt: delegation.startedAt,
           acknowledgedAt: delegation.acknowledgedAt ?? null, taskId: delegation.taskId, outcome: delegation.outcome, ok: delegation.ok,
           notifiedAt: delegation.notifiedAt ?? null, startedMs: timestampMs(delegation.startedAt), firstSeenMs: known?.firstSeenMs ?? now,
-          evidenceMs: Math.max(known?.evidenceMs ?? 0, delegation.evidenceMs ?? 0) });
+          evidenceMs: Math.max(known?.evidenceMs ?? 0, delegation.evidenceMs ?? 0), ...(delegation.audit ? { audit: true } : {}) });
       }
       for (const notice of parsed.notifications ?? []) {
         const entry = entries.get(keyOf(project, file, notice.taskId));
@@ -245,6 +278,7 @@ export function createDelegationLedger({ max = LEDGER_MAX, ttlMs = LEDGER_TTL_MS
         if (entry.project !== project || pathIdentity(entry.file) !== pathIdentity(file) || inTail.has(entry.id)) continue;
         extra.push({ id: entry.id, target: entry.target, label: entry.label, state: entry.outcome === "pending" ? "running" : "ended", startedAt: entry.startedAt,
           background: true, outcome: entry.outcome, acknowledgedAt: entry.acknowledgedAt, evidenceMs: entry.evidenceMs,
+          ...(entry.audit ? { audit: true } : {}),
           ...(entry.outcome === "pending" ? {} : { ok: entry.ok, notifiedAt: entry.notifiedAt }) });
       }
       prune(now);
@@ -369,19 +403,19 @@ function cachedWorktrees(root, now) {
 function readTail(file, readBytes) {
   const fd = openSync(file, "r");
   try {
-    const size = fstatSync(fd).size;
+    const { size, ino, birthtimeMs } = fstatSync(fd);
     const fromStart = size <= readBytes;
     const offset = fromStart ? 0 : size - readBytes;
     const length = fromStart ? size : readBytes;
     const buffer = Buffer.alloc(length);
     const count = readSync(fd, buffer, 0, length, offset);
-    return { text: buffer.toString("utf8", 0, count), fromStart };
+    return { text: buffer.toString("utf8", 0, count), fromStart, size, identity: `${ino}:${birthtimeMs}` };
   } finally {
     closeSync(fd);
   }
 }
 
-function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger }) {
+function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger, runStarts, activeStarts }) {
   let extra = [];
   try { extra = listWorktrees(root, now); } catch { extra = []; }
   if (!Array.isArray(extra)) extra = [];
@@ -395,6 +429,8 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     directories.push(directory);
   }
   const project = { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null };
+  // Internal only (never sent as is): what projectRoles turns into fixed activity labels and run start times.
+  const run = { claude: null, codex: null, sol: null };
   // Sources that could not be read. A missing transcript directory is a genuinely empty project, not a failure.
   const failed = new Set();
 
@@ -434,9 +470,10 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     // Codex Desktop threads (read-only, distinct "codex-" ids): merged into the same additive fields.
     const seen = codex?.observe(id, [root, ...extra.filter((value) => typeof value === "string" && value)], now);
     if (seen) {
-      project.agents = [...project.agents, ...seen.agents].sort((a, b) => Date.parse(b.startedAt ?? "") - Date.parse(a.startedAt ?? "")).slice(0, 20);
-      const later = (value) => Date.parse(value?.at ?? "") || 0;
+      project.agents = [...project.agents, ...seen.agents].sort((a, b) => timestampMs(b.startedAt) - timestampMs(a.startedAt)).slice(0, 20);
+      const later = (value) => timestampMs(value?.at);
       if (later(seen.lastPrompt) > later(project.lastPrompt)) project.lastPrompt = seen.lastPrompt;
+      if (seen.activity) run.codex = seen.activity;
       if (seen.partial) failed.add("agents");
     }
   } catch {
@@ -457,8 +494,23 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     const sessionActive = now - mtime <= activeMs;
     let parsed;
     try {
-      const { text, fromStart } = readTail(file, readBytes);
-      parsed = ledger.reconcile(id, file, parseTranscriptTail(text, { fromStart }), now).delegations;
+      const { text, fromStart, size, identity } = readTail(file, readBytes);
+      const tail = parseTranscriptTail(text, { fromStart, gapMs: activeMs });
+      if (sessionActive) {
+        const key = `${id}\0${pathIdentity(file, caseInsensitive)}`;
+        const previous = runStarts.get(key);
+        const last = timestampMs(tail.lastTimestamp);
+        let startedAt = tail.runStartedAt;
+        // Join a truncated tail to previously verified evidence only when it still overlaps or follows within the run gap.
+        if (!startedAt && !fromStart && previous?.identity === identity && size >= previous.size &&
+            tail.firstTimestampMs > 0 && tail.firstTimestampMs - previous.last <= activeMs && last >= previous.last && now - last <= activeMs) {
+          startedAt = previous.startedAt;
+        }
+        if (startedAt) activeStarts.set(key, { startedAt, last, size, identity });
+        // Files are newest first, so the first active session is the one the activity label describes.
+        if (!run.claude) run.claude = { tool: tail.lastTool, startedAt, truncated: !fromStart };
+      }
+      parsed = ledger.reconcile(id, file, tail, now).delegations;
     } catch {
       failed.add("transcripts"); // Unreadable file never throws, but its delegations were not seen.
       continue;
@@ -467,7 +519,10 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
       // A dangling foreground tool_use whose session stopped updating is not "running" anymore; a background launch
       // is judged by its own evidence and kept as "launched, outcome unknown" (see settleLiveness).
       const effective = settleLiveness(delegation, now, activeMs, sessionActive);
-      const { taskId: _taskId, evidenceMs: _evidenceMs, ...visible } = effective;
+      const { taskId: _taskId, evidenceMs: _evidenceMs, audit: _audit, ...visible } = effective;
+      if (effective.target === "sol" && effective.state === "running" && timestampMs(effective.startedAt) >= timestampMs(run.sol?.startedAt)) {
+        run.sol = { startedAt: effective.startedAt, audit: effective.audit === true };
+      }
       if (sessionActive || effective !== delegation) collected.push(visible);
       everySeen.push({ file, delegation: effective });
     }
@@ -481,7 +536,7 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     .slice(0, MAX_DELEGATIONS);
   // Additive and omitted when every source was read, so a healthy payload is unchanged.
   if (failed.size) project.partial = [...failed].sort();
-  return project;
+  return { project, run };
 }
 
 // Watch-only roots: the six board projects, in room order. Kept apart from cli-bridge's projectRoots
@@ -489,16 +544,17 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
 // A root that is not a Git checkout (davinci) is watched as a plain folder: its worktree lookup returns [] and is not partial.
 const defaultCodex = new CodexActivity(defaultActivity);
 const defaultLedger = createDelegationLedger();
+const defaultRunStarts = new Map();
 const defaultSharedBrain = createSharedBrainCache();
 const defaultAntigravity = createAntigravityActivity();
-
-const isoOrNull = (value) => (typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null);
 
 /**
  * Additive per-project role summary for the flow map: Neon (Antigravity) from its own read-only source, Claude and Codex
  * from fields this watcher already computed. Claude workers are running non-"codex-" agents, Codex workers the "codex-" ones.
+ * A running Claude or Codex role also carries `activity` (one of ACTIVITY_LABELS, never free text) and, when known,
+ * `startedAt` (ISO) for the flow map's elapsed timer.
  */
-function projectRoles(project, neon, neonPartial) {
+function projectRoles(project, neon, neonPartial, run = {}) {
   const running = project.agents.filter((agent) => agent?.state === "running");
   const isCodex = (agent) => typeof agent?.agentId === "string" && agent.agentId.startsWith("codex-");
   const codexAgents = project.agents.filter(isCodex);
@@ -506,15 +562,28 @@ function projectRoles(project, neon, neonPartial) {
   const solLive = project.delegations.some((d) => d.target === "sol" && d.state === "running") ||
     (project.lastDelegation?.cli === CLI_LABELS.sol && project.lastDelegation.live === true);
   let codexLast = 0;
-  for (const agent of codexAgents) codexLast = Math.max(codexLast, Date.parse(agent.lastActivityAt ?? agent.startedAt ?? "") || 0);
+  for (const agent of codexAgents) codexLast = Math.max(codexLast, timestampMs(agent.lastActivityAt ?? agent.startedAt));
   const claudeLast = isoOrNull(project.claude.lastActivity);
+  const claudeWorkers = running.length - codexWorkers;
+  const claudeActive = project.claude.active === true;
+  const codexActive = codexWorkers > 0 || solLive;
+  // A running subagent can supply a fallback when there is no truncated parent run with an unknown start.
+  const firstWorker = running.filter((agent) => !isCodex(agent)).map((agent) => isoOrNull(agent.startedAt)).filter(Boolean).sort()[0] ?? null;
+  const claudeRun = claudeActive || claudeWorkers > 0
+    ? timing(claudeActivity(run.claude?.tool), run.claude?.startedAt ?? (run.claude?.truncated ? null : firstWorker)) : {};
+  // A Codex Desktop child's own tool names win; a Claude-launched `codex exec` is an audit when read-only.
+  const desktop = codexWorkers > 0 && run.codex ? run.codex : null;
+  const codexRun = !codexActive ? {}
+    : desktop ? timing(Object.values(ACTIVITY_LABELS).includes(desktop.label) ? desktop.label : ACTIVITY_LABELS.other, isoOrNull(desktop.startedAt))
+    : timing(run.sol?.audit ? ACTIVITY_LABELS.audit : ACTIVITY_LABELS.other, isoOrNull(run.sol?.startedAt) ?? (solLive ? isoOrNull(project.lastDelegation?.launchedAt) : null));
   return {
     // `partial`: the Antigravity home exists but could not be fully read, so a quiet Neon is unverified.
     neon: { ...(neon && typeof neon === "object" ? neon : { active: false }), ...(neonPartial ? { partial: true } : {}) },
-    claude: { active: project.claude.active === true, workers: running.length - codexWorkers, ...(claudeLast ? { lastActivity: claudeLast } : {}) },
-    codex: { active: codexWorkers > 0 || solLive, workers: codexWorkers, ...(codexLast > 0 ? { lastActivity: new Date(codexLast).toISOString() } : {}) },
+    claude: { active: claudeActive, workers: claudeWorkers, ...(claudeLast ? { lastActivity: claudeLast } : {}), ...claudeRun },
+    codex: { active: codexActive, workers: codexWorkers, ...(codexLast > 0 ? { lastActivity: new Date(codexLast).toISOString() } : {}), ...codexRun },
   };
 }
+const timing = (activity, startedAt) => ({ activity, ...(startedAt ? { startedAt } : {}) });
 
 export const watchRoots = new Map([
   ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
@@ -538,6 +607,7 @@ export function watchProjects({
   codex = activity === defaultActivity ? defaultCodex : undefined,
   // Background-launch memory: shared for the live default activity, private to the call for injected test instances.
   ledger = activity === defaultActivity ? defaultLedger : createDelegationLedger(),
+  runStarts = activity === defaultActivity ? defaultRunStarts : new Map(),
   // Read-only Shared Brain notes (cached briefly): on for the shared default activity, off for injected test instances unless passed in.
   sharedBrain = activity === defaultActivity ? defaultSharedBrain : undefined,
   // Read-only Antigravity (Neon) source: on for the shared default activity, off for injected test instances unless passed in.
@@ -559,14 +629,19 @@ export function watchProjects({
   const neonByProject = neon?.projects && typeof neon.projects === "object" ? neon.projects : {};
   const neonPartial = neon?.partial === true;
   const projects = {};
+  const activeStarts = new Map();
   for (const [id, root] of roots) {
-    projects[id] = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger });
+    const watched = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger, runStarts, activeStarts });
+    projects[id] = watched.project;
     // Additive only: the live claude/agents/delegations/lastDelegation fields never depend on it.
     const note = Object.hasOwn(notes, id) ? notes[id] : null;
     if (note && typeof note === "object") projects[id].sharedBrain = note;
     // Additive role summary for the flow map; derived after every other field, never feeding back into them.
-    projects[id].roles = projectRoles(projects[id], Object.hasOwn(neonByProject, id) ? neonByProject[id] : null, neonPartial);
+    projects[id].roles = projectRoles(projects[id], Object.hasOwn(neonByProject, id) ? neonByProject[id] : null, neonPartial, watched.run);
   }
+  // Only readable active sessions from this poll survive, at most MAX_SESSIONS per watched project.
+  runStarts.clear();
+  for (const [key, start] of activeStarts) runStarts.set(key, start);
   return {
     projects,
     observedAt: new Date(now).toISOString(),
@@ -576,6 +651,7 @@ export function watchProjects({
 }
 
 export function sessionWatch(options = {}) {
+  const runStarts = new Map();
   return {
     name: "izu-session-watch",
     configureServer(server) {
@@ -598,7 +674,7 @@ export function sessionWatch(options = {}) {
         const query = new URLSearchParams((req.url || "").split("?")[1] || "");
         const since = /^[0-9]{1,9}$/.test(query.get("since") || "") ? Number(query.get("since")) : undefined;
         const epoch = /^[0-9a-f]{12}$/.test(query.get("epoch") || "") ? query.get("epoch") : undefined;
-        return reply(200, watchProjects({ ...options, since, epoch }));
+        return reply(200, watchProjects({ runStarts, ...options, since, epoch }));
       });
     },
   };

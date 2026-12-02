@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { officeSnapshot } from "../src/office-snapshot.ts";
 import { rooms, watchKeys } from "../src/office-rooms.ts";
-import { createEventFeed, demoEvents, eventId, FEED_MAX, focusIndex, visibleEvents } from "../src/event-feed.ts";
+import { createEventFeed, demoEvents, eventId, FEED_MAX, SEED_MAX, focusIndex, visibleEvents } from "../src/event-feed.ts";
 import { brainName, gatePillEnabled, nextPendingGateProject, pendingGateProjects, sessionStartPrompt, workspacePath } from "../src/project-actions.ts";
 import { resolveTheme, searchForTheme, THEME_KEY } from "../src/theme.ts";
-import { COMET, createFlowMap } from "../src/flow-map.ts";
+import { BEAM_LAYERS, createFlowMap } from "../src/flow-map.ts";
+import { flowMapModel } from "../src/flow-map-model.ts";
+import { tabTitle } from "../src/tab-title.ts";
 
 const NOW = Date.parse("2026-12-02T05:41:00Z"); // 12:41 GMT+7
 const at = (ms) => new Date(ms).toISOString();
@@ -17,22 +19,54 @@ const snap = (patch = {}, observed = NOW) => {
   return officeSnapshot({ observedAt: at(observed), projects }, observed);
 };
 const running = (who) => ({ roles: { ...quietRoles(), [who]: who === "neon" ? { active: true } : { active: true, workers: 1 } } });
-const delegation = (outcome, live, launched = NOW - 60000, cli = "codex") => ({ lastDelegation: { caller: "claude", cli, mode: "background", launchedAt: at(launched), outcome, live } });
+const delegation = (outcome, live, launched = NOW - 60000, cli = "Codex CLI") => ({ lastDelegation: { caller: "claude", cli, mode: "background", launchedAt: at(launched), outcome, live } });
 
 // ---------- event-feed.ts ----------
 test("event feed: the first connected snapshot is a baseline; start and finish transitions are recorded newest first", () => {
   const feed = createEventFeed();
   feed.observe("connected", snap({ hoc: running("claude") }));
-  assert.deepEqual(feed.events(), [], "no events from the baseline");
+  const seed = { key: "seed|claude-hoc", at: NOW, projectId: "hoc", text: "Opus · Hốc List · đang chạy", demo: false, seed: true };
+  assert.deepEqual(feed.events(), [seed]);
   feed.observe("connected", snap({ hoc: running("claude"), izu: running("codex") }, NOW + 3000));
   feed.observe("connected", snap({ izu: running("codex") }, NOW + 60000));
   const events = feed.events();
-  assert.deepEqual(events.map((e) => e.text), ["Opus · Hốc List · vừa xong", "Codex · Izu Office · đang chạy"]);
-  assert.deepEqual(events.map((e) => e.projectId), ["hoc", "izu"]);
+  assert.deepEqual(events.map((e) => e.text), ["Opus · Hốc List · vừa xong", "Codex · Izu Office · đang chạy", seed.text]);
+  assert.deepEqual(events.map((e) => e.projectId), ["hoc", "izu", "hoc"]);
+  assert.deepEqual(events.map((e) => e.seed), [undefined, undefined, true]);
   assert.equal(events[0].at, NOW + 60000, "stamped with the snapshot's observed time");
   assert.ok(events.every((e) => e.demo === false));
   feed.observe("connected", snap({ izu: running("codex"), hoc: running("neon") }, NOW + 63000));
   assert.equal(feed.events()[0].text, "Neon · Hốc List · đang chạy");
+});
+
+test("event feed: only the first connected poll seeds the four newest fully read running or recent routes", () => {
+  const role = (active, age) => ({ active, workers: Number(active), lastActivity: at(NOW - age) });
+  const live = {
+    hoc: { roles: { neon: { active: true, lastActivity: at(NOW - 1000) }, claude: role(false, 3000), codex: role(true, 5000) } },
+    izu: { roles: { ...quietRoles(), codex: role(true, 2000), claude: role(false, 4000) } },
+    cotk: { roles: { ...quietRoles(), claude: role(false, 900_001) } },
+    auto: { ...running("claude"), partial: ["transcripts"] },
+    ocr: { ...running("codex"), partial: ["agents"] },
+    davinci: { roles: { ...quietRoles(), neon: { active: true, partial: true }, claude: role(true, 100) } },
+  };
+  const feed = createEventFeed();
+  for (const connection of ["connecting", "stale", "unavailable"]) feed.observe(connection, snap(live));
+  assert.deepEqual(feed.events(), []);
+  feed.observe("connected", snap(live));
+  const seeds = feed.events();
+  assert.equal(SEED_MAX, 4);
+  assert.deepEqual(seeds.map(({ key, at, text, seed, demo }) => [key, at, text, seed, demo]), [
+    ["seed|neon-hoc", NOW - 1000, "Neon · Hốc List · đang chạy", true, false],
+    ["seed|codex-izu", NOW - 2000, "Codex · Izu Office · đang chạy", true, false],
+    ["seed|claude-hoc", NOW - 3000, "Opus · Hốc List · hoạt động gần đây", true, false],
+    ["seed|claude-izu", NOW - 4000, "Opus · Izu Office · hoạt động gần đây", true, false],
+  ]);
+  feed.observe("connected", snap(live, NOW + 3000));
+  assert.deepEqual(feed.events(), seeds);
+
+  const empty = createEventFeed();
+  empty.observe("connected", snap({ ...live, hoc: {}, izu: {} }));
+  assert.deepEqual(empty.events(), [], "partial sources, quiet links and activity outside the recency window never seed");
 });
 
 test("event feed: unchanged polls add nothing, and stale or unavailable reads never add events", () => {
@@ -57,16 +91,16 @@ test("event feed: delegations (new live, completed, failed) and Neon dispatches 
   feed.observe("connected", snap({ cotk: delegation("pending", true) }, NOW + 6000));
   feed.observe("connected", snap({ cotk: delegation("completed", false) }, NOW + 9000));
   feed.observe("connected", snap({ cotk: delegation("failed", false, NOW + 8000) }, NOW + 12000));
-  const dispatch = { roles: { ...quietRoles(), neon: { active: true, dispatch: { target: "claude", label: "Sửa UI", live: true } } } };
+  const dispatch = { roles: { ...quietRoles(), neon: { active: true, dispatch: { target: "claude", label: "Giao việc Claude", live: true } } } };
   feed.observe("connected", snap({ cotk: delegation("failed", false, NOW + 8000), davinci: dispatch }, NOW + 15000));
   feed.observe("connected", snap({ cotk: delegation("failed", false, NOW + 8000), davinci: dispatch }, NOW + 18000));
   const texts = feed.events().map((e) => e.text);
   assert.deepEqual(texts, [
     "Neon → Opus · Davinci-Edit · giao việc mới",
     "Neon · Davinci-Edit · đang chạy",
-    "Claude → codex · COTK · giao việc thất bại",
-    "Claude → codex · COTK · giao việc hoàn tất",
-    "Claude → codex · COTK · giao việc mới",
+    "Claude → Codex CLI · COTK · giao việc thất bại",
+    "Claude → Codex CLI · COTK · giao việc hoàn tất",
+    "Claude → Codex CLI · COTK · giao việc mới",
   ]);
 });
 
@@ -96,12 +130,28 @@ test("event feed: preview events are flagged demo, fixed, and never touch the re
   assert.deepEqual(feed.events(), before, "callers get a copy");
 });
 
-test("event feed: hostile watcher text stays literal text in the event", () => {
+test("unallowlisted watcher labels never reach the flow map or event feed", () => {
   const feed = createEventFeed();
-  const hostile = "<img src=x onerror=1>";
+  const marker = "<img src=x onerror=1>";
   feed.observe("connected", snap());
-  feed.observe("connected", snap({ izu: delegation("pending", true, NOW, hostile) }, NOW + 3000));
-  assert.equal(feed.events()[0].text, `Claude → ${hostile} · Izu Office · giao việc mới`);
+  const snapshot = snap({ izu: {
+    ...delegation("pending", true, NOW, marker),
+    roles: {
+      neon: { active: true, focus: marker, dispatch: { target: "codex", label: marker, live: true, launchedAt: at(NOW) } },
+      claude: { active: true, workers: 1, activity: marker },
+      codex: { active: true, workers: 1, activity: marker },
+    },
+  } }, NOW + 3000);
+  assert.deepEqual(snapshot.desks.izu.roles, {
+    neon: { active: true }, claude: { active: true, workers: 1 }, codex: { active: true, workers: 1 },
+  });
+  assert.equal(snapshot.desks.izu.lastDelegation, undefined);
+  const map = flowMapModel("connected", snapshot, snapshot.at);
+  assert.ok(map.agents.every((agent) => agent.focus === undefined));
+  assert.ok(map.links.every((link) => link.label === undefined));
+  feed.observe("connected", snapshot);
+  assert.deepEqual(feed.events().map((event) => event.key), ["codex-izu|start", "claude-izu|start", "neon-izu|start"]);
+  assert.ok(feed.events().every((event) => !JSON.stringify(event).includes(marker) && !eventId(event).includes(marker)));
 });
 
 test("event feed: a partial source keeps its last observed state, so connected -> partial -> connected adds no event", () => {
@@ -115,19 +165,73 @@ test("event feed: a partial source keeps its last observed state, so connected -
   };
   const feed = createEventFeed();
   feed.observe("connected", snap(live));
+  const seeds = feed.events();
+  assert.equal(seeds.length, 3);
   // Agents unreadable for Hốc List and OCR, transcripts for COTK, the Antigravity home for Izu: everything reads as gone.
   feed.observe("connected", snap({ hoc: { partial: ["agents"] }, ocr: { partial: ["agents"] }, cotk: { partial: ["transcripts"] }, izu: neonPartial }, NOW + 3000));
   feed.observe("connected", snap({ hoc: { partial: ["agents", "transcripts"] }, ocr: { partial: ["agents"] }, cotk: { partial: ["transcripts"] }, izu: neonPartial }, NOW + 6000));
   feed.observe("connected", snap(live, NOW + 9000));
-  assert.deepEqual(feed.events(), [], "no spurious vừa xong / đang chạy / giao việc mới");
+  assert.deepEqual(feed.events(), seeds, "no spurious vừa xong / đang chạy / giao việc mới");
   // A healthy poll that really shows the change still records it.
   feed.observe("connected", snap({ ...live, hoc: {} }, NOW + 12000));
-  assert.deepEqual(feed.events().map((e) => e.text), ["Opus · Hốc List · vừa xong"]);
+  assert.deepEqual(feed.events().map((e) => e.text), ["Opus · Hốc List · vừa xong", ...seeds.map((e) => e.text)]);
   // A positive reading under a partial source is held too, then recorded once the source is healthy.
   feed.observe("connected", snap({ ...live, hoc: { ...running("claude"), partial: ["agents"] } }, NOW + 15000));
-  assert.equal(feed.events().length, 1);
+  assert.equal(feed.events().length, seeds.length + 1);
   feed.observe("connected", snap({ ...live, hoc: running("claude") }, NOW + 18000));
   assert.equal(feed.events()[0].text, "Opus · Hốc List · đang chạy");
+});
+
+test("event feed: transcript gaps hold worker state and the first complete read establishes a baseline for a source", () => {
+  const feed = createEventFeed();
+  const partial = { partial: ["transcripts"] };
+  const live = { hoc: running("claude"), izu: running("codex") };
+  feed.observe("connected", snap({
+    hoc: { ...live.hoc, ...partial },
+    izu: partial,
+  }));
+  feed.observe("connected", snap({ hoc: partial, izu: { ...live.izu, ...partial } }, NOW + 3000));
+  feed.observe("connected", snap({ izu: live.izu }, NOW + 6000));
+  assert.deepEqual(feed.events(), [], "neither a start nor a finish can be inferred across the initial gap");
+  feed.observe("connected", snap(live, NOW + 9000));
+  const observed = feed.events();
+  assert.deepEqual(observed.map(({ key }) => key), ["claude-hoc|start"]);
+  feed.observe("connected", snap({ hoc: partial, izu: partial }, NOW + 12000));
+  feed.observe("connected", snap(live, NOW + 15000));
+  assert.deepEqual(feed.events(), observed, "a transcript failure holds the established state through recovery");
+  feed.observe("connected", snap({}, NOW + 18000));
+  assert.deepEqual(feed.events().map(({ key }) => key), ["codex-izu|stop", "claude-hoc|stop", "claude-hoc|start"]);
+});
+
+test("event feed: missing or malformed roles hold Neon activity and the current dispatch until recovery", () => {
+  const feed = createEventFeed();
+  const live = { roles: { ...quietRoles(), neon: { active: true, dispatch: { target: "codex", label: "Giao việc Codex", live: true, launchedAt: at(NOW) } } } };
+  feed.observe("connected", snap({ izu: live }));
+  const baseline = feed.events();
+  assert.deepEqual(baseline.map((event) => event.key), ["seed|neon-izu"]);
+  const missing = { roles: undefined, partial: ["transcripts"] };
+  const malformed = { roles: { ...quietRoles(), neon: { active: "unknown" } } };
+  for (const [i, izu] of [missing, malformed, missing, live].entries()) {
+    feed.observe("connected", snap({ izu }, NOW + (i + 1) * 3000));
+    assert.deepEqual(feed.events(), baseline);
+  }
+  feed.observe("connected", snap({}, NOW + 15_000));
+  assert.deepEqual(feed.events().map((event) => event.key), ["neon-izu|stop", "seed|neon-izu"]);
+});
+
+test("event feed: a project's first Neon reading baselines existing work after roles were missing", () => {
+  const feed = createEventFeed();
+  const neon = (launchedAt) => ({
+    roles: { ...quietRoles(), neon: { active: true, dispatch: { target: "codex", label: "Giao việc Codex", live: true, launchedAt: at(launchedAt) } } },
+  });
+  feed.observe("connected", snap({ izu: { roles: undefined } }));
+  feed.observe("connected", snap({ izu: neon(NOW - 1000) }, NOW + 3000));
+  assert.deepEqual(feed.events(), [], "the pre-existing link and dispatch emit no events when first observed");
+  feed.observe("connected", snap({}, NOW + 6000));
+  feed.observe("connected", snap({ izu: neon(NOW + 9000) }, NOW + 9000));
+  assert.deepEqual(feed.events().map(({ key }) => key), [
+    `izu|dispatch|codex|${NOW + 9000}`, "neon-izu|start", "neon-izu|stop",
+  ]);
 });
 
 test("event feed: two consecutive live Neon dispatches with different launch times are two events", () => {
@@ -135,19 +239,50 @@ test("event feed: two consecutive live Neon dispatches with different launch tim
   const feed = createEventFeed();
   feed.observe("connected", snap());
   feed.observe("connected", snap({ izu: neon(NOW) }, NOW + 3000));
-  feed.observe("connected", snap({ izu: neon(NOW) }, NOW + 6000));
+  const changedLabel = snap({ izu: neon(NOW) }, NOW + 6000);
+  changedLabel.desks.izu.roles.neon.dispatch.label = "fixture label changed after validation";
+  feed.observe("connected", changedLabel);
   feed.observe("connected", snap({ izu: neon(NOW + 5000) }, NOW + 9000));
   const dispatches = feed.events().filter((e) => e.text === "Neon → Codex · Izu Office · giao việc mới");
   assert.equal(dispatches.length, 2);
   assert.deepEqual(dispatches.map((e) => e.at), [NOW + 9000, NOW + 3000]);
-  assert.notEqual(dispatches[0].key, dispatches[1].key);
+  const keys = [`izu|dispatch|codex|${NOW + 5000}`, `izu|dispatch|codex|${NOW}`];
+  assert.deepEqual(dispatches.map((event) => event.key), keys);
+  assert.deepEqual(dispatches.map(eventId), keys);
+  feed.observe("connected", snap({}, NOW + 12000));
+  feed.observe("connected", snap({ izu: neon(NOW + 5000) }, NOW + 15000));
+  assert.deepEqual(feed.events().filter((event) => event.key.includes("|dispatch|")).map(eventId), keys);
 });
 
-test("office snapshot: a Neon dispatch's launchedAt becomes epoch ms; a malformed one drops only the Neon role", () => {
+test("office snapshot: a Neon dispatch's launchedAt becomes epoch ms and a malformed one drops only the dispatch", () => {
   const withDispatch = (launchedAt) => snap({ izu: { roles: { ...quietRoles(), neon: { active: true, dispatch: { target: "codex", label: "Giao việc Codex", live: true, launchedAt } } } } });
   assert.equal(withDispatch(at(NOW)).desks.izu.roles.neon.dispatch.launchedAt, NOW);
   assert.equal("launchedAt" in withDispatch(undefined).desks.izu.roles.neon.dispatch, false, "absent stays absent");
-  for (const bad of ["not a date", 42]) assert.equal(withDispatch(bad).desks.izu.roles, undefined, String(bad));
+  for (const bad of ["not a date", 42, "0", "Wed, 02 Dec 2026 09:00:00 GMT (STAMP_MARKER)"]) {
+    assert.deepEqual(withDispatch(bad).desks.izu.roles.neon, { active: true }, String(bad));
+  }
+});
+
+test("tab title counts real running projects before gates, and falls back to the current view", () => {
+  const view = "Sơ đồ luồng";
+  const note = (gates) => ({ sharedBrain: { status: "Chờ", gates } });
+  const gates = { hoc: note(["A", "B"]), izu: note(["C"]) };
+  const live = snap({
+    hoc: { ...gates.hoc, roles: { ...quietRoles(), claude: { active: true, workers: 3 }, codex: { active: true, workers: 1 } } },
+    izu: { ...gates.izu, ...running("neon") },
+  });
+  const title = (connection, snapshot, viewTitle = view) => tabTitle(connection, snapshot, NOW, viewTitle);
+  assert.equal(title("connected", live), "● 2 chạy · Izu Office");
+  assert.equal(title("connected", snap(gates)), "▲ 3 cổng · Izu Office");
+  assert.equal(title("connected", snap(), "Bảng giao việc"), "Izu Office · Bảng giao việc");
+  for (const connection of ["stale", "unavailable", "connecting"]) assert.equal(title(connection, live), `Izu Office · ${view}`);
+  assert.equal(title("connected", null), `Izu Office · ${view}`);
+  const preview = flowMapModel("connected", snap(), NOW, { demo: true });
+  assert.ok(preview.projects.some((project) => project.tone === "running" || project.gateCount));
+  assert.equal(title("connected", snap()), `Izu Office · ${view}`);
+  const board = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");
+  assert.match(board, /tabTitle\(feed\.connection, feed\.snapshot, Date\.now\(\), VIEW_TITLES\[view\]\)/);
+  assert.equal((board.match(/\bpaintTitle\(\);/g) ?? []).length, 2, "changing views and receiving a poll both refresh the title");
 });
 
 test("event feed: the preview list shows only on the map with the preview on; focus follows the same event", () => {
@@ -279,76 +414,171 @@ function fakeDom() {
     created.push(node);
     return node;
   };
-  const doc = { createElement: (tag) => make(tag), createElementNS: (ns, tag) => make(tag, ns), createTextNode: (text) => ({ nodeType: 3, textContent: String(text), parent: null }) };
+  const doc = {
+    hidden: false,
+    listeners: {},
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    createElement: (tag) => make(tag),
+    createElementNS: (ns, tag) => make(tag, ns),
+    createTextNode: (text) => ({ nodeType: 3, textContent: String(text), parent: null }),
+  };
   const find = (pred, root) => { const out = []; const walk = (n) => { if (pred(n)) out.push(n); for (const kid of n.children ?? []) walk(kid); }; walk(root); return out; };
   return { doc, created, find };
 }
 const LIVE = { hoc: running("claude"), izu: running("codex") };
 
-test("flow map: every link has a halo path with the trace's own geometry, under the trace, with no blur filter", () => {
+test("flow map: every conduit bed paints below every luminous path, including shared segments", () => {
   const { doc, created, find } = fakeDom();
   const map = createFlowMap(() => {}, doc);
-  const groups = find((n) => n.attrs?.class === "flow-link", map.root);
-  assert.equal(groups.length, 20);
-  for (const group of groups) {
-    const classes = group.children.map((kid) => kid.attrs.class);
-    assert.deepEqual(classes.slice(0, 3), ["flow-bed", "flow-halo", "flow-trace"]);
-    assert.equal(group.children[1].attrs.d, group.children[2].attrs.d);
+  const [svg] = find((n) => n.tag === "svg", map.root);
+  const [conduits, pills, beams] = ["flow-conduits", "flow-labels", "flow-beams"].map((name) => svg.children.find((n) => n.attrs?.class === name));
+  assert.ok(svg.children.indexOf(beams) > svg.children.indexOf(conduits));
+  assert.ok(svg.children.indexOf(beams) > svg.children.indexOf(pills), "pill fills cannot cover the glow");
+  assert.equal(conduits.children.length, 20);
+  assert.equal(beams.children.length, 20);
+  for (const [i, conduit] of conduits.children.entries()) {
+    const beam = beams.children[i];
+    assert.deepEqual(conduit.attrs, beam.attrs);
+    assert.deepEqual(conduit.children.map((kid) => kid.attrs.class), ["flow-bed", "flow-trace"]);
+    assert.equal(beam.children[0].attrs.class, "flow-halo");
+    assert.equal(beam.children[0].attrs.d, conduit.children[1].attrs.d);
+    assert.ok(beam.children.every((kid) => !["flow-bed", "flow-trace"].includes(kid.attrs.class)));
   }
   assert.equal(created.some((n) => /filter|feGaussianBlur/i.test(n.tag)), false);
   const css = readFileSync(new URL("../src/flow-map.css", import.meta.url), "utf8");
-  assert.match(css, /\.flow-halo \{[^}]*stroke-width:7;[^}]*stroke-linecap:round/);
+  assert.match(css, /\.flow-halo \{[^}]*stroke-width:8;[^}]*stroke-linecap:round/);
   assert.doesNotMatch(css + readFileSync(new URL("../src/flow-map.ts", import.meta.url), "utf8"), /feGaussianBlur|filter\s*:|blur\(/);
   assert.match(css, /--halo:\.15/);
 });
 
-test("flow map: a running link on connected data carries a 3-bead tapered comet; stale and reduced motion carry none", () => {
-  const { doc, find } = fakeDom();
-  const query = { matches: false, listeners: [], addEventListener(type, fn) { if (type === "change") this.listeners.push(fn); } };
-  doc.defaultView = { matchMedia: () => query };
+test("flow map: every trace has a fixed three-layer CSS beam and exact endpoint ports", () => {
+  const { doc, created, find } = fakeDom();
   const map = createFlowMap(() => {}, doc);
-  const group = (id) => find((n) => n.attrs?.class === "flow-link" && n.attrs["data-from"] + "-" + n.attrs["data-to"] === id, map.root)[0];
-  const motion = () => find((n) => n.tag === "animateMotion" || n.attrs?.class === "flow-pulse" || n.attrs?.class === "flow-bead", map.root);
+  const [svg] = find((n) => n.tag === "svg", map.root);
+  const groups = svg.children.find((n) => n.attrs?.class === "flow-beams").children;
+  const group = (id) => groups.find((n) => n.attrs["data-from"] + "-" + n.attrs["data-to"] === id);
+  assert.deepEqual(BEAM_LAYERS, ["flow-beam-glow", "flow-beam-mid", "flow-beam-core"]);
+  const layers = groups.map(({ children }) => children.slice(1));
+  groups.forEach(({ children }, i) => {
+    const trace = children[0].attrs.d;
+    const [glow, mid, core, start, end] = layers[i];
+    assert.equal(layers[i].length, 5);
+    assert.deepEqual([glow, mid, core].map(({ tag, attrs }) => [tag, attrs.class, attrs.pathLength, attrs.d]),
+      BEAM_LAYERS.map((layer) => ["path", "flow-beam " + layer, "100", trace]));
+    assert.deepEqual([start.tag, start.attrs.class, start.attrs.cx + "," + start.attrs.cy], ["circle", "flow-port flow-port-start", trace.match(/^M([^ ]+)/)[1]]);
+    assert.deepEqual([end.tag, end.attrs.class, end.attrs.cx + "," + end.attrs.cy], ["circle", "flow-port flow-port-end", trace.match(/ L([^ ]+)$/)[1]]);
+  });
+  assert.equal(created.some((n) => /^(animate.*|mpath|feGaussianBlur)$/i.test(n.tag)), false);
 
   map.render("connected", snap(LIVE), NOW, "hoc");
-  const beads = find((n) => n.attrs?.class === "flow-bead", group("claude-hoc"));
-  assert.deepEqual(beads.map((b) => [Number(b.attrs.r), Number(b.attrs.opacity)]), [[3.4, 1], [2.5, 0.58], [1.7, 0.26]]);
-  const anim = beads.map((b) => b.children[0]);
-  assert.deepEqual(anim.map((a) => a.attrs.begin), ["0s", "0.06s", "0.12s"]);
-  assert.ok(anim.every((a) => a.tag === "animateMotion" && a.attrs.dur === anim[0].attrs.dur && a.children[0].attrs.href === "#flow-path-claude-hoc"));
-  assert.deepEqual(COMET.map((b) => b.lag), ["0s", "0.06s", "0.12s"]);
-  assert.equal(find((n) => n.attrs?.class === "flow-bead", group("claude-ocr")).length, 0, "quiet links carry none");
+  assert.equal(group("claude-hoc").attrs["data-state"], "running");
+  assert.equal(group("claude-ocr").attrs["data-state"], "quiet");
   map.render("connected", snap(LIVE), NOW + 3000, "hoc");
-  assert.equal(find((n) => n.attrs?.class === "flow-bead", group("claude-hoc")).length, 3, "a poll never duplicates beads");
-
   for (const connection of ["stale", "unavailable"]) {
     map.render(connection, snap(LIVE), NOW, "hoc");
-    assert.equal(motion().length, 0, connection + ": no comet, no animateMotion");
+    assert.equal(svg.attrs["data-connection"], connection);
+    assert.ok(groups.every((n) => n.attrs["data-state"] !== "running"));
   }
-  map.render("connected", snap(LIVE), NOW, "hoc");
-  assert.ok(motion().length > 0);
-  for (const fn of query.listeners) fn({ matches: true });
-  assert.equal(motion().length, 0, "reduced motion removes every bead at once");
-  map.render("connected", snap(LIVE), NOW + 3000, "hoc");
-  assert.equal(motion().length, 0, "and later polls create none");
+  groups.forEach(({ children }, i) => {
+    assert.equal(children.length, 6);
+    layers[i].forEach((layer, j) => assert.equal(children[1 + j], layer, "polls keep beam and port nodes by identity"));
+  });
+  const css = readFileSync(new URL("../src/flow-map.css", import.meta.url), "utf8");
+  assert.match(css, /\.flow-beam \{[^}]*stroke-dasharray:18 200;[^}]*display:none/);
+  assert.match(css, /\.flow-svg\[data-motion="on"\]\[data-connection="connected"\] \.flow-link\[data-state="running"\] \.flow-beam,\s*\.flow-svg\[data-motion="on"\]\[data-connection="demo"\] \.flow-link\[data-state="running"\] \.flow-beam \{ display:inline; \}/);
+  assert.match(css, /\.flow-svg\[data-connection="connected"\] \.flow-link\[data-state="running"\] \.flow-port,\s*\.flow-svg\[data-connection="demo"\] \.flow-link\[data-state="running"\] \.flow-port \{ display:inline; \}/);
+  assert.match(css, /@keyframes flow-beam \{ from \{ stroke-dashoffset:20; \} to \{ stroke-dashoffset:-102; \} \}/);
+  assert.match(css, /\.flow-svg\[data-motion="on"\] \.flow-link\[data-state="running"\] \.flow-beam \{ animation:flow-beam [^}]+linear infinite; \}/);
 });
 
-test("flow map: stopMotion removes every comet while hidden and keeps them off until the next render", () => {
+test("flow map: all project and hub pills clear their horizontal beams and adjacent project pills", () => {
   const { doc, find } = fakeDom();
-  const query = { matches: false, listeners: [], addEventListener(type, fn) { if (type === "change") this.listeners.push(fn); } };
+  const map = createFlowMap(() => {}, doc);
+  const projects = Object.fromEntries(watchKeys.map((id, i) => {
+    const target = i ? "codex" : "claude";
+    return [id, { roles: {
+      neon: { active: true, focus: "Đang điều phối", dispatch: { target, label: i ? "Giao việc Codex" : "Giao việc Claude", live: true, launchedAt: at(NOW) } },
+      claude: { active: true, workers: 1, activity: "Đang chạy lệnh", startedAt: at(NOW) },
+      codex: { active: true, workers: 1, activity: "Đang sửa mã", startedAt: at(NOW) },
+    } }];
+  }));
+  map.render("connected", snap(projects), NOW, "hoc");
+  const [beamLayer] = find((n) => n.attrs?.class === "flow-beams", map.root);
+  const pills = find((n) => n.attrs?.class === "flow-pill" && !("hidden" in n.attrs), map.root);
+  assert.equal(pills.length, 20);
+  const bounds = new Map();
+  for (const pill of pills) {
+    const { "data-from": from, "data-to": to } = pill.attrs;
+    const [box] = pill.children;
+    const [x, y, height] = ["x", "y", "height"].map((attr) => Number(box.attrs[attr]));
+    const bottom = y + height;
+    const group = beamLayer.children.find(({ attrs }) => attrs["data-from"] === from && attrs["data-to"] === to);
+    const [start, end] = group.children.slice(-2);
+    const railY = Number(end.attrs.cy);
+    assert.equal(height, 18);
+    assert.ok(railY < y || railY > bottom, `${from} → ${to} clears its destination rail`);
+    if (to === "claude" || to === "codex") {
+      const startY = Number(start.attrs.cy);
+      assert.ok(startY < y || startY > bottom, `hub ${to} clears its departure rail`);
+      assert.ok(x >= 282, `hub ${to} clears the bend at x=270`);
+    } else {
+      assert.equal(y, from === "codex" ? railY + 4 : railY - 22);
+      bounds.set(`${from}-${to}`, [y, bottom]);
+    }
+  }
+  assert.deepEqual(["neon-hoc", "claude-hoc", "codex-hoc", "neon-cotk"].map((id) => bounds.get(id)), [[14, 32], [38, 56], [88, 106], [114, 132]]);
+  const ordered = [...bounds.values()].sort(([a], [b]) => a - b);
+  assert.ok(ordered.every(([y], i) => !i || ordered[i - 1][1] < y));
+});
+
+test("flow map: parked views, hidden tabs and stale data stop opted-in beams", () => {
+  const { doc, find } = fakeDom();
+  const query = { matches: true, listeners: [], addEventListener(type, fn) { if (type === "change") this.listeners.push(fn); } };
   doc.defaultView = { matchMedia: () => query };
   const map = createFlowMap(() => {}, doc);
-  const motion = () => find((n) => n.tag === "animateMotion" || n.attrs?.class === "flow-pulse", map.root);
+  const [svg] = find((n) => n.tag === "svg", map.root);
+  const [toggle] = find((n) => n.attrs?.class === "flow-motion-toggle", map.root);
   map.render("connected", snap(LIVE), NOW, "hoc");
-  assert.ok(motion().length > 0);
+  toggle.listeners.click();
+  assert.equal(svg.attrs["data-motion"], "on");
   map.stopMotion();
-  assert.equal(motion().length, 0, "leaving the map (or stale data while hidden) removes every animateMotion");
-  for (const fn of query.listeners) fn({ matches: false });
-  assert.equal(motion().length, 0, "a motion-preference change while hidden creates none");
+  assert.equal(svg.attrs["data-motion"], "off");
+  assert.equal(svg.attrs["data-motion-override"], "true");
+  for (const matches of [false, true]) {
+    for (const fn of query.listeners) fn({ matches });
+    assert.equal(svg.attrs["data-motion"], "off", "a preference change while parked never restarts motion");
+  }
   map.render("connected", snap(LIVE), NOW + 3000, "hoc");
-  assert.ok(motion().length > 0, "back on the map with connected data: comets return");
+  assert.equal(svg.attrs["data-motion"], "on");
+  doc.hidden = true;
+  doc.listeners.visibilitychange();
+  assert.equal(svg.attrs["data-motion"], "off");
+  map.render("connected", snap(LIVE), NOW + 6000, "hoc");
+  assert.equal(svg.attrs["data-motion"], "off", "a hidden tab stays static across polls");
+  doc.hidden = false;
+  doc.listeners.visibilitychange();
+  assert.equal(svg.attrs["data-motion"], "on");
+  for (const connection of ["stale", "unavailable"]) {
+    map.render(connection, snap(LIVE), NOW + 9000, "hoc");
+    assert.equal(svg.attrs["data-motion"], "off");
+    assert.equal(svg.attrs["data-motion-override"], "true");
+  }
+  const [demo] = find((n) => n.attrs?.class === "flow-demo", map.root);
+  demo.listeners.click();
+  assert.equal(svg.attrs["data-motion"], "on", "preview has its own current data");
+  demo.listeners.click();
+  assert.equal(svg.attrs["data-motion"], "off");
   const source = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");
   assert.match(source, /if \(view === "map"\) flowMap\.render\(.*\);\r?\n  else flowMap\.stopMotion\(\);/);
+  const renderer = readFileSync(new URL("../src/flow-map.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(renderer, /localStorage|sessionStorage/);
+});
+
+test("package declares no PixiJS dependencies", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  for (const field of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+    assert.equal(Object.hasOwn(pkg[field] ?? {}, "pixi.js"), false, field);
+  }
 });
 
 test("theme: dark completed text keeps >= 4.5:1 on paper and surface, even faded for stale data", () => {
@@ -376,7 +606,7 @@ test("flow map: running nodes have a fixed halo ring; hover spotlights connected
   map.render("connected", snap(LIVE), NOW, "hoc");
   const svg = find((n) => n.tag === "svg", map.root)[0];
   const node = (id) => find((n) => n.attrs?.class === "flow-node" && n.attrs["data-id"] === id, svg)[0];
-  const group = (id) => find((n) => n.attrs?.class === "flow-link" && n.attrs["data-from"] + "-" + n.attrs["data-to"] === id, svg)[0];
+  const groups = (id) => find((n) => n.attrs?.class === "flow-link" && n.attrs["data-from"] + "-" + n.attrs["data-to"] === id, svg);
   for (const id of ["neon", "claude", "codex", "hoc", "izu"]) {
     const [halo, box] = node(id).children;
     assert.equal(halo.attrs.class, "flow-node-halo");
@@ -386,12 +616,13 @@ test("flow map: running nodes have a fixed halo ring; hover spotlights connected
   const before = JSON.stringify(find((n) => n.attrs?.class === "flow-node", svg).map((n) => n.children.map((kid) => [kid.attrs.x, kid.attrs.y, kid.attrs.width, kid.attrs.height])));
   node("izu").listeners.pointerenter();
   assert.equal(svg.attrs["data-focus"], "izu");
-  assert.equal(group("codex-izu").attrs["data-lit"], "true");
-  assert.equal(group("claude-hoc").attrs["data-lit"], undefined);
+  assert.deepEqual(groups("codex-izu").map(({ attrs: a }) => [a["data-state"], a["data-lit"], a["data-hot"]]), [["running", "true", "true"], ["running", "true", "true"]]);
+  assert.deepEqual(groups("claude-hoc").map(({ attrs: a }) => [a["data-state"], a["data-lit"], a["data-hot"]]), [["running", undefined, undefined], ["running", undefined, undefined]]);
   const after = JSON.stringify(find((n) => n.attrs?.class === "flow-node", svg).map((n) => n.children.map((kid) => [kid.attrs.x, kid.attrs.y, kid.attrs.width, kid.attrs.height])));
   assert.equal(after, before, "hover changes no geometry");
   node("izu").listeners.pointerleave();
   assert.equal(svg.attrs["data-focus"], undefined);
+  assert.ok(groups("codex-izu").every(({ attrs }) => attrs["data-lit"] === undefined && attrs["data-hot"] === undefined));
   node("claude").listeners.focus();
   assert.equal(svg.attrs["data-focus"], "claude", "keyboard focus spotlights too");
   node("claude").listeners.blur();
@@ -419,6 +650,7 @@ test("board page: events, gate pill and copy actions render through textContent,
   assert.equal(source.match(/\.innerHTML\s*=/g).length, 1, "still only the static shell");
   const events = source.slice(source.indexOf("function paintEvents"), source.indexOf("// One page, two layouts"));
   assert.match(events, /el\("span", \{ class: "board-event-text", text: row\.text \}\)/);
+  assert.match(events, /row\.seed \? \[el\("span", \{ class: "board-event-tag", data: \{ kind: "seed" \}, text: "Gần đây" \}\)\]/);
   assert.doesNotMatch(events, /innerHTML|insertAdjacentHTML/);
   assert.match(source, /setText\(gatesPill,/);
   assert.match(source, /navigator\.clipboard\.writeText\(text\)/);

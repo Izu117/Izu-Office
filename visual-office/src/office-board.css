@@ -135,6 +135,8 @@ main[data-connection="stale"] .board-latest, main[data-connection="stale"] .boar
 .board-event-list time { color:var(--quiet); font-size:15px; font-variant-numeric:tabular-nums; }
 .board-event-text { overflow-wrap:anywhere; }
 .board-event-tag { padding:0 8px; border:1px solid var(--warn-rule); border-radius:4px; background:var(--warn-bg); color:var(--amber); font-size:13px; font-weight:650; }
+/* A neutral chip for activity already present on connect. Preview entries use amber. */
+.board-event-tag[data-kind="seed"] { border-color:var(--rule); background:transparent; color:var(--quiet); }
 .flow-map .board-events { margin-top:34px; }
 
 @media (max-width:1400px) {

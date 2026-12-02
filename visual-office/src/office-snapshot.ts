@@ -1,5 +1,6 @@
 import { isWatchPayload } from "./presence.ts";
 import { watchKeys } from "./office-rooms.ts";
+import { parseIsoTimestamp } from "./telemetry-time.mjs";
 
 /** The source names a watch payload may mark as failed; anything else is treated as every source failing. */
 const SOURCES: readonly unknown[] = ["agents", "transcripts"];
@@ -30,18 +31,28 @@ export type Desk = {
  * Times are epoch ms. `dispatch` is Neon's latest Claude/Codex launch seen in its own transcript. `partial`: the
  * Antigravity home exists but could not be fully read, so a quiet Neon is unverified.
  */
-export type NeonRole = { active: boolean; lastActivityAt?: number; focus?: string; dispatch?: { target: "claude" | "codex"; label: string; live: boolean; launchedAt?: number }; partial?: true };
-export type WorkerRole = { active: boolean; workers: number; lastActivityAt?: number };
+export type NeonRole = { active: boolean; lastActivityAt?: number; startedAt?: number; focus?: string; dispatch?: { target: "claude" | "codex"; label: string; live: boolean; launchedAt?: number }; partial?: true };
+/** `activity` is one of WORKER_ACTIVITIES; `startedAt` (epoch ms) is when the current run began. Both optional. */
+export type WorkerRole = { active: boolean; workers: number; lastActivityAt?: number; activity?: string; startedAt?: number };
 export type Roles = { neon: NeonRole; claude: WorkerRole; codex: WorkerRole };
-const MAX_ROLE_TEXT = 80;
 const MAX_ROLE_WORKERS = 999;
+/** The only activity texts accepted for Claude and Codex (the watcher's fixed enum); anything else is dropped. */
+export const WORKER_ACTIVITIES: readonly string[] = ["Đang đọc mã", "Đang sửa mã", "Đang chạy lệnh", "Đang gọi tác nhân", "Đang audit", "Đang xử lý"];
+const NEON_FOCUS: readonly unknown[] = ["Đang điều phối", "Đang kiểm chứng", "Đang khảo sát", "Đang soạn thảo", "Đang xử lý"];
+const DISPATCH_LABELS = { claude: "Giao việc Claude", codex: "Giao việc Codex" } as const;
 
-const roleText = (value: unknown): string | null | undefined =>
-  value === undefined ? null : typeof value === "string" && value.trim() && value.length <= MAX_ROLE_TEXT ? value.trim() : undefined;
+/** Optional fields added later: a malformed value is dropped on its own and never invalidates its role. */
+const optionalTime = (value: unknown): { startedAt?: number } => {
+  const ms = roleTime(value);
+  return typeof ms === "number" ? { startedAt: ms } : {};
+};
+const optionalActivity = (value: unknown): { activity?: string } =>
+  typeof value === "string" && WORKER_ACTIVITIES.includes(value) ? { activity: value } : {};
+
 /** null = absent; undefined = malformed. */
 const roleTime = (value: unknown): number | null | undefined => {
   if (value === undefined) return null;
-  const ms = typeof value === "string" ? Date.parse(value) : NaN;
+  const ms = parseIsoTimestamp(value);
   return Number.isFinite(ms) ? ms : undefined;
 };
 function workerRole(value: unknown): WorkerRole | null {
@@ -50,23 +61,21 @@ function workerRole(value: unknown): WorkerRole | null {
   if (!Number.isInteger(v.workers) || (v.workers as number) < 0 || (v.workers as number) > MAX_ROLE_WORKERS) return null;
   const last = roleTime(v.lastActivity);
   if (last === undefined) return null;
-  return { active: v.active, workers: v.workers as number, ...(last !== null ? { lastActivityAt: last } : {}) };
+  return { active: v.active, workers: v.workers as number, ...(last !== null ? { lastActivityAt: last } : {}), ...optionalActivity(v.activity), ...optionalTime(v.startedAt) };
 }
 function neonRole(value: unknown): NeonRole | null {
   const v = value as Record<string, unknown> | null;
   if (!v || typeof v !== "object" || typeof v.active !== "boolean") return null;
   const last = roleTime(v.lastActivity);
-  const focus = roleText(v.focus);
-  if (last === undefined || focus === undefined) return null;
+  if (last === undefined) return null;
+  const focus = typeof v.focus === "string" && NEON_FOCUS.includes(v.focus) ? v.focus : undefined;
   let dispatch: NeonRole["dispatch"];
-  if (v.dispatch !== undefined) {
-    const d = v.dispatch as Record<string, unknown> | null;
-    const label = roleText(d?.label);
-    const launchedAt = roleTime(d?.launchedAt);
-    if (!d || typeof d !== "object" || (d.target !== "claude" && d.target !== "codex") || typeof label !== "string" || typeof d.live !== "boolean" || launchedAt === undefined) return null;
-    dispatch = { target: d.target, label, live: d.live, ...(launchedAt !== null ? { launchedAt } : {}) };
+  const d = v.dispatch as Record<string, unknown> | null | undefined;
+  if (d && typeof d === "object" && (d.target === "claude" || d.target === "codex") && d.label === DISPATCH_LABELS[d.target] && typeof d.live === "boolean") {
+    const launchedAt = roleTime(d.launchedAt);
+    if (launchedAt !== undefined) dispatch = { target: d.target, label: DISPATCH_LABELS[d.target], live: d.live, ...(launchedAt !== null ? { launchedAt } : {}) };
   }
-  return { active: v.active, ...(last !== null ? { lastActivityAt: last } : {}), ...(focus ? { focus } : {}), ...(dispatch ? { dispatch } : {}),
+  return { active: v.active, ...(last !== null ? { lastActivityAt: last } : {}), ...optionalTime(v.startedAt), ...(focus ? { focus } : {}), ...(dispatch ? { dispatch } : {}),
     ...(v.partial === true ? { partial: true as const } : {}) };
 }
 /** Only what the flow map shows. Malformed roles are dropped on their own and never invalidate the snapshot. */
@@ -113,15 +122,15 @@ function brainNote(value: unknown): BrainNote | null {
 export type HandoffOutcome = "pending" | "completed" | "failed" | "killed" | "unknown";
 export type Handoff = { cli: string; mode: "foreground" | "background"; launchedAt: number; live: boolean; outcome: HandoffOutcome };
 const HANDOFF_OUTCOMES: readonly unknown[] = ["pending", "completed", "failed", "killed", "unknown"];
-const MAX_CLI = 40;
+const CLI_LABELS: readonly unknown[] = ["Codex CLI", "OpenCode CLI", "Antigravity CLI"];
 
 /** Only what the strip shows. A malformed summary is dropped on its own and never invalidates the snapshot. */
 function handoff(value: unknown): Handoff | null {
   const v = value as Record<string, unknown> | null;
   if (!v || typeof v !== "object" || v.caller !== "claude") return null;
-  const cli = typeof v.cli === "string" ? v.cli.trim() : "";
-  const launchedAt = typeof v.launchedAt === "string" ? Date.parse(v.launchedAt) : NaN;
-  if (!cli || cli.length > MAX_CLI || !Number.isFinite(launchedAt)) return null;
+  const cli = v.cli;
+  const launchedAt = roleTime(v.launchedAt);
+  if (typeof cli !== "string" || !CLI_LABELS.includes(cli) || typeof launchedAt !== "number") return null;
   if (v.mode !== "foreground" && v.mode !== "background") return null;
   if (!HANDOFF_OUTCOMES.includes(v.outcome)) return null;
   // Live means a pending task the watcher still has evidence for; any settled outcome is not live.
@@ -155,7 +164,7 @@ export function officeSnapshot(value: unknown, receivedAt: number, keys: readonl
     const partialDesk = agentsFailed || transcriptsFailed;
     const atLeast = { workers: Boolean(seenWorkers) && agentsFailed, delegations: seenDelegations > 0 && transcriptsFailed };
     const state: DeskState = seenWorkers || seenDelegations ? "running" : claude.active ? "recent" : partialDesk ? "partial" : "quiet";
-    const lastActivity = typeof claude.lastActivity === "string" ? Date.parse(claude.lastActivity) : NaN;
+    const lastActivity = parseIsoTimestamp(claude.lastActivity);
     const last = handoff((project as { lastDelegation?: unknown }).lastDelegation);
     const brain = brainNote((project as { sharedBrain?: unknown }).sharedBrain);
     const role = roles((project as { roles?: unknown }).roles);
@@ -166,6 +175,6 @@ export function officeSnapshot(value: unknown, receivedAt: number, keys: readonl
       ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed } } : {}),
       ...(atLeast.workers || atLeast.delegations ? { atLeast } : {}) };
   }
-  const at = typeof value.observedAt === "string" ? Date.parse(value.observedAt) : NaN;
+  const at = parseIsoTimestamp(value.observedAt);
   return { at: Number.isFinite(at) ? at : receivedAt, desks };
 }

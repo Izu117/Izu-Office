@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -85,6 +85,99 @@ test("A1: a fresh transcript marks only its own project active, then goes idle",
   utimesSync(file, new Date(now - 120001), new Date(now - 120001));
   const idle = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now });
   assert.equal(idle.projects.cotk.claude.active, false);
+});
+
+test("Claude role uses fixed tool labels and a new run never inherits the previous run's tool", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-watch-role-"));
+  const now = Date.parse("2026-12-02T08:00:00Z");
+  const old = now - 600_000;
+  const start = now - 5000;
+  const prompt = "PROMPT_CLAUDE_FIXTURE";
+  const command = "echo COMMAND_CLAUDE_FIXTURE";
+  const path = "C:\\fixture\\PATH_CLAUDE_FIXTURE.txt";
+  const record = { type: "user", timestamp: iso(start), message: { content: prompt } };
+  const previous = assistant(command, { id: "old", name: "Bash", at: old });
+  const read = (time = now) => watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: time }).projects.hoc.roles.claude;
+  writeTranscript(home, "hoc-project", [previous, record], start);
+  assert.deepEqual(read(), { active: true, workers: 0, lastActivity: iso(start), activity: "Đang xử lý", startedAt: iso(start) });
+
+  const cases = [["Read", "Đang đọc mã"], ["Edit", "Đang sửa mã"], ["PowerShell", "Đang chạy lệnh"], ["Agent", "Đang gọi tác nhân"], ["mcp__PROMPT_CLAUDE_FIXTURE", "Đang xử lý"]];
+  for (const [name, activity] of cases) {
+    const call = assistant(command, { id: "call", name, at: now });
+    Object.assign(call.message.content[0].input, { file_path: path, prompt });
+    writeTranscript(home, "hoc-project", [previous, record, call], now);
+    const role = read();
+    assert.deepEqual(role, { active: true, workers: 0, lastActivity: iso(now), activity, startedAt: iso(start) });
+    assert.doesNotMatch(JSON.stringify(role), /PROMPT_CLAUDE_FIXTURE|COMMAND_CLAUDE_FIXTURE|PATH_CLAUDE_FIXTURE/);
+  }
+  const idle = read(now + 120_001);
+  assert.equal(idle.active, false);
+  assert.equal("activity" in idle || "startedAt" in idle, false);
+});
+
+test("Claude-launched Codex gets a fixed audit label for read-only dispatches and keeps the launch time", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-watch-audit-role-"));
+  const now = Date.parse("2026-12-02T08:00:00Z");
+  const start = now - 8000;
+  for (const [options, expected] of [["--sandbox read-only", "Đang audit"], ["--sandbox workspace-write", "Đang xử lý"]]) {
+    const dispatch = assistant(`codex exec ${options} "PROMPT_CODEX_FIXTURE C:\\fixture\\PATH_CODEX_FIXTURE"`, { id: "cli", at: start });
+    writeTranscript(home, "hoc-project", [dispatch], now);
+    const { roles } = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now }).projects.hoc;
+    assert.deepEqual(roles.codex, { active: true, workers: 0, activity: expected, startedAt: iso(start) });
+    assert.doesNotMatch(JSON.stringify(roles), /PROMPT_CODEX_FIXTURE|PATH_CODEX_FIXTURE|codex exec|--sandbox/);
+  }
+});
+
+test("Claude drops malformed timestamp text and emits canonical UTC delegation and role times", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-watch-time-"));
+  const now = Date.parse("2026-12-02T09:00:00.123Z");
+  const launch = assistant("codex exec", { id: "cli", at: now });
+  const bad = ["0", "Wed, 02 Dec 2026 09:00:00 GMT (STAMP_MARKER)"];
+  for (const timestamp of bad) {
+    writeTranscript(home, "hoc-project", [{ ...launch, timestamp }], now);
+    const { roles, delegations, lastDelegation } = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now }).projects.hoc;
+    assert.equal(roles.claude.startedAt, undefined);
+    assert.equal(roles.codex.startedAt, undefined);
+    assert.equal(delegations[0].startedAt, null);
+    assert.equal(lastDelegation, undefined);
+    assert.doesNotMatch(JSON.stringify({ roles, delegations }), /STAMP_MARKER/);
+  }
+  const begin = "2026-12-02T16:00:00.123456789+07:00";
+  const end = "2026-12-02T16:00:01.123+07:00";
+  const records = [{ ...launch, timestamp: begin }, { ...result("cli", { at: now + 1000 }), timestamp: end }];
+  const tail = parseTranscriptTail(records.map(line).join(""), { fromStart: true });
+  assert.equal(tail.lastTimestamp, iso(now + 1000));
+  assert.equal(tail.runStartedAt, iso(now));
+  writeTranscript(home, "hoc-project", records, now + 1000);
+  const { roles, lastDelegation } = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: now + 1000 }).projects.hoc;
+  assert.equal(roles.claude.startedAt, iso(now));
+  assert.equal(lastDelegation.launchedAt, iso(now));
+  assert.equal(lastDelegation.returnedAt, iso(now + 1000));
+});
+
+test("Claude retains a verified start across the 256 KiB tail cutoff and forgets it after inactivity", () => {
+  const home = mkdtempSync(join(tmpdir(), "izu-watch-tail-start-"));
+  const start = Date.parse("2026-12-02T09:00:00Z");
+  const file = writeTranscript(home, "hoc-project", [assistant("read", { id: "start", name: "Read", at: start })], start);
+  const runStarts = new Map();
+  const poll = (now, cache = runStarts) => watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now, runStarts: cache, listWorktrees: () => [] }).projects.hoc.roles.claude;
+  const append = (at) => {
+    appendFileSync(file, "x".repeat(256 * 1024) + "\n" + line(assistant("edit", { id: "follow-up", name: "Edit", at })));
+    utimesSync(file, new Date(at), new Date(at));
+  };
+  assert.equal(poll(start).startedAt, iso(start));
+  const ongoing = start + 90_000;
+  append(ongoing);
+  assert.deepEqual(poll(ongoing), { active: true, workers: 0, lastActivity: iso(ongoing), activity: "Đang sửa mã", startedAt: iso(start) });
+  assert.equal(poll(ongoing, new Map()).startedAt, undefined, "a cold tail cannot establish the start");
+  assert.equal(poll(ongoing + 120_001).active, false);
+  assert.equal(runStarts.size, 0);
+  const restart = ongoing + 121_000;
+  append(restart);
+  assert.equal(poll(restart).startedAt, undefined);
+  appendFileSync(file, line(assistant("read", { id: "new-run", name: "Read", at: restart + 120_001 })));
+  utimesSync(file, new Date(restart + 120_001), new Date(restart + 120_001));
+  assert.equal(poll(restart + 120_001).startedAt, iso(restart + 120_001), "a visible gap verifies a new start");
 });
 
 test("A2: delegation targets, running/ended, TASK labels, redaction and length cap", () => {

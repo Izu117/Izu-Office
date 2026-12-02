@@ -1,15 +1,18 @@
 import { rooms, type RoomConfig } from "./office-rooms.ts";
 import { boardRooms } from "./board-model.ts";
-import { AGENTS, flowMapModel, type AgentId } from "./flow-map-model.ts";
+import { AGENTS, flowMapModel, type AgentId, type FlowMap } from "./flow-map-model.ts";
 import type { Connection, OfficeSnapshot } from "./office-snapshot.ts";
 
 /**
  * Recent state changes seen by this page, in memory only (newest first, at most FEED_MAX). It diffs consecutive connected
- * snapshots: a stale or unavailable read never adds an event, and the first connected snapshot is only a baseline. The
- * preview scenario has its own fixed list, flagged `demo`, that never touches the real one. No DOM, no storage, no writes.
+ * snapshots: a stale or unavailable read never adds an event. The first connected snapshot is the baseline; it only seeds
+ * up to SEED_MAX of its newest fully read running or recent activities, flagged `seed`, so the panel is not empty on load.
+ * The preview scenario has its own fixed list, flagged `demo`, that never touches the real one. No DOM, no storage, no writes.
  */
 export const FEED_MAX = 8;
-export type FeedEvent = { key: string; at: number; projectId: string; text: string; demo: boolean };
+export const SEED_MAX = 4;
+/** `seed`: already true when the page connected (not a transition this page saw happen). */
+export type FeedEvent = { key: string; at: number; projectId: string; text: string; demo: boolean; seed?: true };
 
 type Seen = { running: Set<string>; delegations: Map<string, string>; dispatches: Map<string, string> };
 /** Per source, what a partial read could not verify this poll: running link ids, and project ids for delegations/dispatches. */
@@ -17,7 +20,7 @@ type Held = { links: Set<string>; delegations: Set<string>; dispatches: Set<stri
 const short = (id: AgentId) => AGENTS.find((agent) => agent.id === id)!.short;
 const SETTLED: Record<string, string> = { completed: "giao việc hoàn tất", failed: "giao việc thất bại", killed: "giao việc bị dừng" };
 
-function seen(snapshot: OfficeSnapshot, list: readonly RoomConfig[]): { next: Seen; held: Held } {
+function seen(snapshot: OfficeSnapshot, list: readonly RoomConfig[]): { next: Seen; held: Held; map: FlowMap } {
   const map = flowMapModel("connected", snapshot, snapshot.at, {}, list);
   // Agent → project links only; the Neon → Opus/Codex hubs are reported through their dispatch.
   const running = new Set(map.links.filter((link) => link.state === "running" && link.to !== "claude" && link.to !== "codex").map((link) => link.id));
@@ -29,12 +32,38 @@ function seen(snapshot: OfficeSnapshot, list: readonly RoomConfig[]): { next: Se
     const last = desk?.lastDelegation;
     if (last) delegations.set(room.id, `${last.cli}|${last.launchedAt}|${last.live ? "live" : last.outcome}`);
     const dispatch = desk?.roles?.neon.dispatch;
-    if (dispatch?.live) dispatches.set(room.id, `${dispatch.target}|${dispatch.label}|${dispatch.launchedAt ?? ""}`);
-    if (desk?.partial?.agents) for (const agent of ["claude", "codex"]) held.links.add(`${agent}-${room.id}`);
+    if (dispatch?.live) dispatches.set(room.id, `${dispatch.target}|${dispatch.launchedAt ?? ""}`);
+    if (desk?.partial?.agents || desk?.partial?.transcripts) {
+      for (const agent of ["claude", "codex"]) held.links.add(`${agent}-${room.id}`);
+    }
     if (desk?.partial?.transcripts) held.delegations.add(room.id);
-    if (desk?.roles?.neon.partial) { held.links.add(`neon-${room.id}`); held.dispatches.add(room.id); }
+    if (!desk?.roles || desk.roles.neon.partial) {
+      held.links.add(`neon-${room.id}`);
+      held.dispatches.add(room.id);
+    }
   }
-  return { next: { running, delegations, dispatches }, held };
+  return { next: { running, delegations, dispatches }, held, map };
+}
+
+/**
+ * The baseline's seed: agent → project links running now or active within RECENT_MS (the map's own states), newest first
+ * by their role's last activity. A desk or source read as partial seeds nothing, so a seed is never a guess.
+ */
+function seedEvents(snapshot: OfficeSnapshot, map: FlowMap, held: Held, list: readonly RoomConfig[]): FeedEvent[] {
+  const rooms = new Map(boardRooms(list).map((room) => [room.id, room]));
+  const seeds: FeedEvent[] = [];
+  for (const link of map.links) {
+    const room = rooms.get(link.to);
+    if (!room || link.state === "quiet" || held.links.has(link.id)) continue;
+    const desk = snapshot.desks[room.watchKey!];
+    if (!desk || desk.partial || desk.roles?.neon.partial) continue;
+    const role = desk.roles?.[link.from];
+    const at = role?.lastActivityAt ?? (link.from === "claude" ? desk.lastActivityAt : undefined) ?? (link.state === "running" ? snapshot.at : undefined);
+    if (at === undefined) continue;
+    const text = `${short(link.from)} · ${room.name} · ${link.state === "running" ? "đang chạy" : "hoạt động gần đây"}`;
+    seeds.push({ key: `seed|${link.id}`, at, projectId: room.id, text, demo: false, seed: true });
+  }
+  return seeds.sort((a, b) => b.at - a.at).slice(0, SEED_MAX);
 }
 
 /** A source read as partial keeps its last observed state, so an unreadable poll is never a start or finish. */
@@ -58,6 +87,7 @@ export function createEventFeed(list: readonly RoomConfig[] = rooms): EventFeed 
   const watched = boardRooms(list);
   const names = new Map(watched.map((room) => [room.id, room.name]));
   let prev: Seen | null = null;
+  let unverified: Held | null = null;
   let events: FeedEvent[] = [];
 
   const push = (at: number, projectId: string, key: string, text: string) => {
@@ -69,8 +99,18 @@ export function createEventFeed(list: readonly RoomConfig[] = rooms): EventFeed 
   return {
     observe(connection, snapshot) {
       if (connection !== "connected" || !snapshot) return;
-      const { next, held } = seen(snapshot, list);
-      if (prev) {
+      const { next, held, map } = seen(snapshot, list);
+      if (!prev) {
+        events = seedEvents(snapshot, map, held, list);
+        unverified = held;
+      } else {
+        // The first complete reading establishes the baseline for each initially missing or partial source.
+        if (unverified) {
+          carry(next, prev, unverified);
+          for (const source of ["links", "delegations", "dispatches"] as const) {
+            for (const id of unverified[source]) if (!held[source].has(id)) unverified[source].delete(id);
+          }
+        }
         carry(prev, next, held);
         const at = snapshot.at;
         const linkName = (id: string) => { const [from, ...rest] = id.split("-"); return { from: from as AgentId, to: rest.join("-") }; };
@@ -92,8 +132,10 @@ export function createEventFeed(list: readonly RoomConfig[] = rooms): EventFeed 
         }
         for (const [projectId, value] of next.dispatches) {
           if (prev.dispatches.get(projectId) === value) continue;
-          const target = value.split("|")[0] as AgentId;
-          push(at, projectId, `${projectId}|dispatch|${value}`, `Neon → ${short(target)} · ${names.get(projectId)} · giao việc mới`);
+          const [target, launchedAt] = value.split("|") as [AgentId, string];
+          const key = `${projectId}|dispatch|${value}`;
+          if (launchedAt && events.some((event) => event.key === key)) continue;
+          push(at, projectId, key, `Neon → ${short(target)} · ${names.get(projectId)} · giao việc mới`);
         }
       }
       prev = next;
@@ -120,8 +162,8 @@ export function visibleEvents(view: "board" | "map", demo: boolean, real: FeedEv
   return view === "map" && demo ? demoEvents(demoSince) : real;
 }
 
-/** A row's identity across repaints: the same change can recur later, so its time is part of it. */
-export const eventId = (event: FeedEvent) => `${event.key}@${event.at}`;
+/** A dispatch with a known launch time already has a unique key. Other changes can recur at different poll times. */
+export const eventId = (event: FeedEvent) => /\|dispatch\|(?:claude|codex)\|-?\d+$/.test(event.key) ? event.key : `${event.key}@${event.at}`;
 
 /**
  * Where focus goes after the list is rebuilt: the same event if it is still listed, else the row now at the focused

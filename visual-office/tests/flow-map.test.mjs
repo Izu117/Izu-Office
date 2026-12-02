@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { readAntigravityActivity } from "../antigravity-activity.mjs";
 import { officeSnapshot } from "../src/office-snapshot.ts";
 import { watchKeys } from "../src/office-rooms.ts";
-import { DEMO_BANNER, flowMapModel, linkIds } from "../src/flow-map-model.ts";
-import { createFlowMap } from "../src/flow-map.ts";
+import { DEMO_BANNER, WATCHDOG_MS, flowMapModel, formatElapsed, linkIds } from "../src/flow-map-model.ts";
+import { MOTION_NOTE, createFlowMap } from "../src/flow-map.ts";
 import { routeFor, searchForView } from "../src/route.ts";
 
 const NOW = Date.parse("2026-12-02T08:00:00Z");
@@ -19,11 +20,11 @@ const snap = (patch) => officeSnapshot(payload(patch), NOW);
 // Neon dispatches Opus into Hốc List and Codex into Izu Office; both workers are live.
 const LIVE = {
   hoc: { claude: { active: true, lastActivity: at(NOW - 3000) }, roles: {
-    neon: { active: true, lastActivity: at(NOW - 1000), focus: "Điều phối", dispatch: { target: "claude", label: "Sửa UI tầng 06", live: true } },
-    claude: { active: true, workers: 1, lastActivity: at(NOW - 3000) }, codex: { active: false, workers: 0 } } },
+    neon: { active: true, lastActivity: at(NOW - 1000), startedAt: at(NOW - 5000), focus: "Đang điều phối", dispatch: { target: "claude", label: "Giao việc Claude", live: true } },
+    claude: { active: true, workers: 1, lastActivity: at(NOW - 3000), activity: "Đang sửa mã", startedAt: at(NOW - 299_999) }, codex: { active: false, workers: 0 } } },
   izu: { roles: {
-    neon: { active: false, lastActivity: at(NOW - 5 * 60000), dispatch: { target: "codex", label: "Audit read-only", live: true } },
-    claude: { active: false, workers: 0 }, codex: { active: true, workers: 1, lastActivity: at(NOW - 1000) } } },
+    neon: { active: false, lastActivity: at(NOW - 5 * 60000), dispatch: { target: "codex", label: "Giao việc Codex", live: true, launchedAt: at(NOW - 300_000) } },
+    claude: { active: false, workers: 0 }, codex: { active: true, workers: 1, lastActivity: at(NOW - 1000), activity: "Đang audit", startedAt: at(NOW - 300_000) } } },
   cotk: { roles: { ...quietRoles(), claude: { active: false, workers: 0, lastActivity: at(NOW - 10 * 60000) } } },
 };
 const link = (map, id) => map.links.find((item) => item.id === id);
@@ -36,8 +37,8 @@ test("live routing: Neon → Opus 5.5 → Hốc List and Neon → Codex → Izu 
   assert.deepEqual(map.agents.map((item) => [item.id, item.name, item.role]), [
     ["neon", "Antigravity · Neon", "Điều phối"], ["claude", "Claude · Opus 5.5", "Lead Coder"], ["codex", "Codex · gpt-6.2-sol", "Backend & Audit"]]);
   assert.deepEqual(map.projects.map((item) => item.id), ["hoc", "cotk", "davinci", "auto", "ocr", "izu"]);
-  assert.deepEqual(link(map, "neon-claude"), { id: "neon-claude", from: "neon", to: "claude", state: "running", label: "Sửa UI tầng 06" });
-  assert.deepEqual(link(map, "neon-codex"), { id: "neon-codex", from: "neon", to: "codex", state: "running", label: "Audit read-only" });
+  assert.deepEqual(link(map, "neon-claude"), { id: "neon-claude", from: "neon", to: "claude", state: "running", label: "Giao việc Claude" });
+  assert.deepEqual(link(map, "neon-codex"), { id: "neon-codex", from: "neon", to: "codex", state: "running", label: "Giao việc Codex", elapsedMs: 300_000, watchdog: true });
   assert.equal(link(map, "claude-hoc").state, "running");
   assert.equal(link(map, "neon-hoc").state, "running");
   assert.equal(link(map, "codex-izu").state, "running");
@@ -51,7 +52,10 @@ test("live routing: Neon → Opus 5.5 → Hốc List and Neon → Codex → Izu 
   assert.equal(project(map, "ocr").tone, "quiet");
   assert.deepEqual(map.agents.map((item) => item.tone), ["running", "running", "running"]);
   assert.equal(agent(map, "claude").count, 1);
-  assert.equal(agent(map, "neon").focus, "Điều phối", "the active Neon conversation's focus line");
+  assert.equal(agent(map, "neon").focus, "Đang điều phối", "project focus takes precedence over a longer hub dispatch");
+  assert.equal(agent(map, "neon").elapsedMs, 5000);
+  assert.equal(agent(map, "claude").focus, "Đang sửa mã");
+  assert.equal(agent(map, "codex").focus, "Đang audit");
   assert.equal(agent(flowMapModel("stale", snap(LIVE), NOW), "neon").focus, undefined, "no live focus claim on stale data");
   assert.equal(map.summary, "2 dự án có luồng đang chạy");
   assert.deepEqual(map.links.map((item) => item.id), linkIds().map((item) => item.id), "the link set is fixed for the renderer");
@@ -64,7 +68,8 @@ test("stale and unavailable never claim live: no agent, project or link is runni
     assert.equal(map.links.some((item) => item.state === "running"), false, connection);
     assert.equal(map.agents.some((item) => item.tone === "running"), false, connection);
     assert.equal(map.projects.some((item) => item.tone === "running" || item.activeAgents.length), false, connection);
-    assert.equal(map.links.some((item) => item.label), false, "no live label");
+    assert.ok(map.links.every((item) => !("label" in item || "elapsedMs" in item || "watchdog" in item)));
+    assert.ok(map.agents.every((item) => !("focus" in item || "elapsedMs" in item || "watchdog" in item)));
   }
   const stale = flowMapModel("stale", snap(LIVE), NOW);
   assert.equal(link(stale, "claude-hoc").state, "recent", "last observed activity stays visible as calm, not live");
@@ -78,21 +83,35 @@ test("demo mode is a fixed, clearly flagged preview that never reads the snapsho
   const b = flowMapModel("connected", snap(LIVE), NOW + 99999, { demo: true });
   assert.equal(a.isDemo, true);
   assert.deepEqual({ ...a, connection: null }, { ...b, connection: null }, "deterministic and independent of real data");
-  assert.equal(link(a, "neon-claude").label, "Đang sửa UI tầng 06");
-  assert.equal(link(a, "claude-hoc").state, "running");
-  assert.equal(link(a, "codex-izu").state, "running");
+  assert.equal(link(a, "neon-claude").label, "Giao việc Claude");
+  assert.deepEqual(link(a, "claude-hoc"), { id: "claude-hoc", from: "claude", to: "hoc", state: "running", label: "Đang sửa mã", elapsedMs: 105_000, watchdog: false });
+  assert.deepEqual(link(a, "codex-izu"), { id: "codex-izu", from: "codex", to: "izu", state: "running", label: "Đang audit", elapsedMs: 372_000, watchdog: true });
+  assert.equal(agent(a, "neon").focus, "Giao việc Codex", "without a running project, the longest hub wins");
   assert.equal(project(a, "davinci").gateCount, 2);
   assert.match(a.summary, /^Xem thử/);
   assert.match(DEMO_BANNER, /không phải dữ liệu thật/);
   assert.equal(flowMapModel("connected", snap(LIVE), NOW).isDemo, false, "demo is off by default");
 });
 
+test("running timers clamp future starts, preserve unknown starts and use the longest project for focus", () => {
+  const map = flowMapModel("connected", snap({ ...LIVE, ocr: { roles: {
+    neon: { active: true, focus: "Đang khảo sát", dispatch: { target: "claude", label: "Giao việc Claude", live: true, launchedAt: at(NOW + 1) } },
+    claude: { active: true, workers: 0, activity: "Đang đọc mã", startedAt: at(NOW - 400_000) },
+    codex: { active: true, workers: 1, activity: "Đang xử lý" },
+  } } }), NOW);
+  assert.equal(WATCHDOG_MS, 300_000);
+  assert.deepEqual([link(map, "claude-hoc").elapsedMs, link(map, "claude-hoc").watchdog], [299_999, false]);
+  assert.deepEqual([link(map, "codex-izu").elapsedMs, link(map, "codex-izu").watchdog], [300_000, true]);
+  assert.deepEqual([link(map, "neon-ocr").elapsedMs, link(map, "neon-ocr").watchdog], [0, false], "live launch supplies the Neon fallback");
+  assert.deepEqual(link(map, "codex-ocr"), { id: "codex-ocr", from: "codex", to: "ocr", state: "running", label: "Đang xử lý" });
+  assert.deepEqual([agent(map, "claude").focus, agent(map, "claude").elapsedMs, agent(map, "claude").watchdog], ["Đang đọc mã", 400_000, true]);
+  assert.deepEqual([-1, 0, 299_999, 300_000, 3_599_999, 3_600_000].map(formatElapsed), ["00:00", "00:00", "04:59", "05:00", "59:59", "60p+"]);
+});
+
 test("malformed roles are dropped on their own; the snapshot and the other projects stay valid", () => {
   const bad = [
     { neon: { active: "yes" }, claude: { active: false, workers: 0 }, codex: { active: false, workers: 0 } },
     { ...quietRoles(), claude: { active: true, workers: -1 } },
-    { ...quietRoles(), neon: { active: true, dispatch: { target: "gemini", label: "x", live: true } } },
-    { ...quietRoles(), neon: { active: true, focus: "x".repeat(81) } },
     { ...quietRoles(), codex: { active: true, workers: 1, lastActivity: "yesterday" } },
     "roles", [], null,
   ];
@@ -108,6 +127,39 @@ test("malformed roles are dropped on their own; the snapshot and the other proje
   const map = flowMapModel("connected", legacy, NOW);
   assert.equal(link(map, "claude-auto").state, "running");
   assert.equal(link(map, "neon-auto").state, "quiet");
+});
+
+test("snapshot validates optional role fields independently and accepts exactly the worker activity enum", () => {
+  const labels = ["Đang đọc mã", "Đang sửa mã", "Đang chạy lệnh", "Đang gọi tác nhân", "Đang audit", "Đang xử lý"];
+  for (const activity of labels) {
+    const roles = snap({ izu: { roles: {
+      neon: { active: true, startedAt: at(NOW - 1000) },
+      claude: { active: true, workers: 0, activity, startedAt: at(NOW - 2000) },
+      codex: { active: true, workers: 1, activity, startedAt: at(NOW - 3000) },
+    } } }).desks.izu.roles;
+    assert.deepEqual(roles, {
+      neon: { active: true, startedAt: NOW - 1000 },
+      claude: { active: true, workers: 0, activity, startedAt: NOW - 2000 },
+      codex: { active: true, workers: 1, activity, startedAt: NOW - 3000 },
+    });
+  }
+  for (const bad of [undefined, null, 42, {}, "yesterday", "0", "Wed, 02 Dec 2026 09:00:00 GMT (STAMP_MARKER)", "2026-12-02T08:00:00.123456789012345678901Z", "2026-02-30T08:00:00Z"]) {
+    const snapshot = snap({ izu: { roles: {
+      neon: { active: true, startedAt: bad, focus: "Đang khảo sát" },
+      claude: { active: true, workers: 0, activity: "Đang sửa mã", startedAt: bad },
+      codex: { active: true, workers: 1, activity: bad, startedAt: at(NOW) },
+    } } });
+    assert.deepEqual(snapshot.desks.izu.roles, {
+      neon: { active: true, focus: "Đang khảo sát" },
+      claude: { active: true, workers: 0, activity: "Đang sửa mã" },
+      codex: { active: true, workers: 1, startedAt: NOW },
+    });
+    for (const id of ["neon-izu", "claude-izu"]) {
+      const route = link(flowMapModel("connected", snapshot, NOW), id);
+      assert.equal(route.elapsedMs, undefined);
+      assert.equal(route.watchdog, undefined);
+    }
+  }
 });
 
 test("gate count comes from the Shared Brain note; a partial desk with nothing seen is unknown, not quiet", () => {
@@ -165,6 +217,7 @@ function fakeDom() {
     return node;
   };
   const doc = {
+    addEventListener() {},
     createElement: (tag) => make(tag),
     createElementNS: (ns, tag) => make(tag, ns),
     createTextNode: (text) => ({ nodeType: 3, textContent: String(text), parent: null }),
@@ -173,29 +226,85 @@ function fakeDom() {
   return { doc, created, find };
 }
 
-test("the renderer writes payload text through textContent only, and pulses exist only while a link runs", () => {
+test("raw worker prompt, command and path values cannot populate activity, focus or pills", () => {
+  const canaries = ["PROMPT_FIXTURE_7", "echo COMMAND_FIXTURE_7", "C:\\fixture\\PATH_FIXTURE_7.txt", "Đang audit COMMAND_FIXTURE_7"];
+  const { doc, find } = fakeDom();
+  const handle = createFlowMap(() => {}, doc);
+  const pills = () => find((n) => n.attrs?.class === "flow-pill" && !("hidden" in n.attrs), handle.root);
+  const focusLines = () => find((n) => n.attrs?.class === "flow-node-focus", handle.root).map((n) => n.textContent);
+  handle.render("connected", snap(LIVE), NOW, "izu");
+  assert.ok(pills().some((n) => n.textContent === "Đang audit · 05:00"));
+  assert.ok(focusLines().includes("Đang audit · 05:00"));
+
+  for (const activity of canaries) {
+    const snapshot = snap({ izu: { roles: {
+      ...quietRoles(),
+      claude: { active: true, workers: 1, activity, startedAt: at(NOW) },
+      codex: { active: true, workers: 1, activity, startedAt: at(NOW) },
+    } } });
+    const { claude, codex } = snapshot.desks.izu.roles;
+    assert.equal("activity" in claude || "activity" in codex, false);
+    const map = flowMapModel("connected", snapshot, NOW);
+    assert.deepEqual(project(map, "izu").activeAgents, ["claude", "codex"]);
+    assert.ok(map.agents.every((n) => !("focus" in n)));
+    assert.ok(map.links.every((n) => !("label" in n)));
+    handle.render("connected", snapshot, NOW, "izu");
+    assert.deepEqual(pills(), []);
+    assert.deepEqual(focusLines(), ["", "", ""]);
+  }
+});
+
+test("Neon transcript text never reaches rendered focus or dispatch pills", () => {
+  const root = "C:\\fixture\\PATH_NEON_FIXTURE";
+  const text = JSON.stringify({
+    type: "PLANNER_RESPONSE",
+    created_at: at(NOW - 5000),
+    content: "PROMPT_NEON_FIXTURE",
+    tool_calls: [{
+      name: "run_command",
+      args: { Cwd: root, CommandLine: 'codex exec "TASK: COMMAND_NEON_FIXTURE"', toolSummary: "PROMPT_NEON_FIXTURE" },
+    }],
+  }) + "\n";
+  const { projects: { izu: neon } } = readAntigravityActivity({
+    roots: new Map([["izu", root]]),
+    root: "fixture-home",
+    now: NOW,
+    io: {
+      readdir: () => [{ name: "fixture", isDirectory: () => true }],
+      stat: () => ({ mtimeMs: NOW - 5000, size: text.length }),
+      readTail: () => ({ text, fromStart: true }),
+    },
+  });
+  assert.deepEqual(neon, {
+    active: true, lastActivity: at(NOW - 5000), startedAt: at(NOW - 5000), focus: "Đang điều phối",
+    dispatch: { target: "codex", label: "Giao việc Codex", live: true, launchedAt: at(NOW - 5000) },
+  });
+  const { doc, find } = fakeDom();
+  const handle = createFlowMap(() => {}, doc);
+  handle.render("connected", snap({ izu: { roles: { ...quietRoles(), neon } } }), NOW, "izu");
+  const pills = find((n) => n.attrs?.class === "flow-pill" && !("hidden" in n.attrs), handle.root);
+  assert.deepEqual(pills.map((n) => n.textContent), ["Giao việc Codex · 00:05", "Đang điều phối · 00:05"]);
+  const focusLines = find((n) => n.attrs?.class === "flow-node-focus", handle.root);
+  assert.deepEqual(focusLines.map((n) => n.textContent), ["Đang điều phối · 00:05", "", ""]);
+  assert.doesNotMatch(handle.root.textContent, /PROMPT_NEON_FIXTURE|COMMAND_NEON_FIXTURE|PATH_NEON_FIXTURE|codex exec/);
+});
+
+test("the renderer writes payload text through textContent and preserves project and agent interactions", () => {
   const { doc, created, find } = fakeDom();
   const selected = [];
   const map = createFlowMap((id) => selected.push(id), doc);
-  const hostile = "<img src=x onerror=alert(1)>";
+  const hostile = "<img src=x onerror=alert(12345)>";
   const xss = { ...LIVE, hoc: { ...LIVE.hoc, roles: { ...LIVE.hoc.roles, neon: { ...LIVE.hoc.roles.neon, dispatch: { target: "claude", label: hostile, live: true } } } } };
   map.render("connected", snap(xss), NOW, "hoc");
   assert.equal(created.some((node) => node.tag === "img" || node.tag === "script"), false, "no element is ever parsed out of data");
   const pill = find((n) => n.attrs?.class === "flow-pill" && n.attrs["data-from"] === "neon" && !("hidden" in n.attrs), map.root);
-  assert.ok(pill.some((n) => n.textContent === hostile.slice(0, 23) + "…" && n.textContent.startsWith("<img src=x")), "the label is shown as literal text, capped at 24 chars");
+  assert.ok(pill.every((n) => !n.textContent.includes("onerror")), "the injected label is dropped");
+  assert.equal(pill.some((n) => n.attrs["data-to"] === "claude"), false);
   const svg = find((n) => n.tag === "svg", map.root)[0];
   assert.equal(svg.ns, "http://www.w3.org/2000/svg");
   const linkGroup = (id) => find((n) => n.attrs?.class === "flow-link" && n.attrs["data-from"] + "-" + n.attrs["data-to"] === id, svg)[0];
-  const pulses = (id) => find((n) => n.attrs?.class === "flow-pulse", linkGroup(id));
-  assert.equal(linkGroup("claude-hoc").attrs["data-state"], "running");
-  assert.equal(pulses("claude-hoc").length, 1);
-  assert.equal(find((n) => n.tag === "mpath", linkGroup("claude-hoc"))[0].attrs.href, "#flow-path-claude-hoc");
-  assert.equal(pulses("claude-ocr").length, 0);
-  map.render("connected", snap(xss), NOW + 3000, "hoc");
-  assert.equal(pulses("claude-hoc").length, 1, "a poll keeps the same pulse (no restart, no duplicate)");
   map.render("stale", snap(xss), NOW, "hoc");
   assert.equal(svg.attrs["data-connection"], "stale");
-  assert.equal(pulses("claude-hoc").length, 0, "stale removes every pulse at once");
   assert.equal(linkGroup("claude-hoc").attrs["data-state"], "recent");
 
   const node = (id) => find((n) => n.attrs?.class === "flow-node" && n.attrs["data-id"] === id, svg)[0];
@@ -222,49 +331,105 @@ test("the renderer writes payload text through textContent only, and pulses exis
   assert.equal("hidden" in banner.attrs, false);
   assert.equal(banner.textContent, DEMO_BANNER);
   assert.equal(svg.attrs["data-connection"], "demo");
-  assert.equal(pulses("codex-izu").length, 1, "the preview animates even on stale data, under its banner");
+  assert.equal(linkGroup("codex-izu").attrs["data-state"], "running", "preview uses its own state even on stale data");
 });
 
-test("reduced motion: no <animateMotion> pulse is created, and a live preference change adds or removes pulses", () => {
+test("reduced motion: the toolbar offers a page-only opt-in and the system preference is respected by default", () => {
   const { doc, find } = fakeDom();
   const query = { matches: true, listeners: [], addEventListener(type, fn) { if (type === "change") this.listeners.push(fn); } };
   doc.defaultView = { matchMedia: (text) => { assert.equal(text, "(prefers-reduced-motion: reduce)"); return query; } };
   const map = createFlowMap(() => {}, doc);
   map.render("connected", snap(LIVE), NOW, "hoc");
-  const motion = () => find((n) => n.tag === "animateMotion" || n.attrs?.class === "flow-pulse", map.root);
-  assert.equal(motion().length, 0, "reduced motion: no pulse nodes at all");
-  query.matches = false;
+  const [svg] = find((n) => n.tag === "svg", map.root);
+  const [note] = find((n) => n.attrs?.class === "flow-motion-note", map.root);
+  const [toggle] = find((n) => n.attrs?.class === "flow-motion-toggle", map.root);
+  const controls = toggle.parent;
+  assert.equal(controls.parent.attrs.class, "flow-toolbar");
+  assert.equal(note.parent, controls);
+  assert.equal(svg.attrs["data-motion"], "off");
+  assert.equal(svg.attrs["data-motion-override"], undefined);
+  assert.equal(note.attrs.role, "note");
+  assert.equal(note.textContent, MOTION_NOTE);
+  assert.equal("hidden" in controls.attrs, false);
+  assert.equal(toggle.tag, "button");
+  assert.equal(toggle.attrs.type, "button");
+  assert.equal(toggle.attrs["aria-pressed"], "false");
+  assert.equal(toggle.textContent, "Bật tia sáng");
+  toggle.listeners.click();
+  assert.equal(svg.attrs["data-motion"], "on");
+  assert.equal(svg.attrs["data-motion-override"], "true");
+  assert.equal(toggle.attrs["aria-pressed"], "true");
+  assert.equal(toggle.textContent, "Tắt tia sáng");
+  assert.equal(note.textContent, "Đang bật tia sáng trong trang");
+  toggle.listeners.click();
+  assert.equal(svg.attrs["data-motion"], "off");
+  assert.equal(svg.attrs["data-motion-override"], undefined);
+  assert.equal(toggle.attrs["aria-pressed"], "false");
+  assert.equal(toggle.textContent, "Bật tia sáng");
+  assert.equal(note.textContent, MOTION_NOTE);
   for (const fn of query.listeners) fn({ matches: false });
-  assert.ok(motion().length > 0, "motion allowed again: running links pulse");
+  assert.equal(svg.attrs["data-motion"], "on");
+  assert.ok("hidden" in controls.attrs);
   for (const fn of query.listeners) fn({ matches: true });
-  assert.equal(motion().length, 0, "reduce turned on: every pulse is removed at once");
+  map.render("connected", snap(LIVE), NOW + 3000, "hoc");
+  assert.equal(svg.attrs["data-motion"], "off", "a poll respects the current preference");
+  assert.equal("hidden" in controls.attrs, false);
 });
 
-test("pill labels are capped at 24 characters and their box fits 8.2 px per character plus 28 px padding", () => {
+test("pills and desktop focus show elapsed time and watchdog, with capped labels and a fixed right edge for projects", () => {
   const { doc, find } = fakeDom();
   const map = createFlowMap(() => {}, doc);
-  const long = "Một nhãn giao việc rất dài vượt quá giới hạn";
-  map.render("connected", snap({ ...LIVE, hoc: { ...LIVE.hoc, roles: { ...LIVE.hoc.roles, neon: { ...LIVE.hoc.roles.neon, dispatch: { target: "claude", label: long, live: true } } } } }), NOW, "hoc");
-  const pills = find((n) => n.attrs?.class === "flow-pill" && !("hidden" in n.attrs), map.root);
-  assert.ok(pills.length >= 1);
-  for (const pill of pills) {
+  const snapshot = snap(LIVE);
+  const visiblePills = () => find((n) => n.attrs?.class === "flow-pill" && !("hidden" in n.attrs), map.root);
+  const byText = (text) => visiblePills().find((pill) => pill.textContent === text);
+  const right = (box) => Number(box.attrs.x) + Number(box.attrs.width);
+  map.render("connected", snapshot, NOW, "hoc");
+  assert.equal(visiblePills().length, 5);
+  for (const pill of visiblePills()) {
     const [box, text] = pill.children;
-    assert.ok(text.textContent.length <= 24, text.textContent);
+    assert.ok(text.textContent.length <= 28, text.textContent);
     assert.equal(Number(box.attrs.width), Math.round(text.textContent.length * 8.2 + 28));
     assert.equal(Number(text.attrs.x) - Number(box.attrs.x), 14, "text starts half the padding inside the box");
   }
-  assert.ok(pills.some((pill) => pill.children[1].textContent.endsWith("…")));
+  const neon = byText("Đang điều phối · 00:05");
+  assert.ok(neon.textContent.length <= 28);
+  assert.equal(byText("Đang sửa mã · 04:59").attrs["data-watchdog"], "false");
+  assert.equal(byText("Đang audit · 05:00").attrs["data-watchdog"], "true");
+  const [projectNode] = find((n) => n.attrs?.class === "flow-node" && n.attrs["data-id"] === "izu", map.root);
+  const [projectBox] = find((n) => n.attrs?.class === "flow-node-box", projectNode);
+  const fixedRight = Number(projectBox.attrs.x) - 14;
+  assert.equal(right(neon.children[0]), fixedRight);
+  assert.equal(right(byText("Đang audit · 05:00").children[0]), fixedRight);
+  const [codexNode] = find((n) => n.attrs?.class === "flow-node" && n.attrs["data-id"] === "codex", map.root);
+  const [focus] = find((n) => n.attrs?.class === "flow-node-focus", codexNode);
+  assert.equal(focus.ns, "http://www.w3.org/2000/svg");
+  assert.equal(focus.textContent, "Đang audit · 05:00");
+  assert.equal(codexNode.attrs["data-watchdog"], "true");
+  assert.match(codexNode.attrs["aria-label"], /Đang audit · 05:00/);
+  map.render("connected", snapshot, NOW + 1, "hoc");
+  assert.equal(byText("Đang sửa mã · 05:00").attrs["data-watchdog"], "true");
+  map.render("connected", snapshot, NOW + 3_600_000, "hoc");
+  assert.equal(right(byText("Đang audit · 60p+").children[0]), fixedRight, "a shorter timer changes only the left edge");
+  map.render("stale", snapshot, NOW, "hoc");
+  assert.equal(visiblePills().length, 0);
+  assert.equal(focus.textContent, "");
+  assert.equal(codexNode.attrs["data-watchdog"], "false");
 });
 
 test("sources: no markup sinks in the map, motion respects reduced motion, and the switcher is accessible", () => {
   const renderer = readFileSync(new URL("../src/flow-map.ts", import.meta.url), "utf8");
   for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "requestAnimationFrame", "setInterval", "fetch("]) assert.equal(renderer.includes(sink), false, sink);
   const css = readFileSync(new URL("../src/flow-map.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const animated = css.match(/@media \(prefers-reduced-motion: no-preference\)\s*\{[\s\S]*?animation\s*:[^;]*;\s*\}\s*\}/);
-  assert.ok(animated, "the dash flow is declared only where motion is allowed");
-  const guard = css.match(/@media \(prefers-reduced-motion: no-preference\)\s*\{((?:[^{}]*\{[^}]*\})*)\s*\}/)[1];
-  assert.equal([...css.matchAll(/animation\s*:/g)].length, [...guard.matchAll(/animation\s*:/g)].length, "every animation declaration (dash flow, node halo) is inside the guard");
-  assert.match(css, /prefers-reduced-motion: reduce\)\s*\{\s*\.flow-pulse\s*\{\s*display:none/);
+  const guard = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{((?:[^{}]*\{[^}]*\})*)\s*\}/)?.[1];
+  assert.ok(guard);
+  assert.match(guard, /\.flow-svg\[data-motion="on"\]:not\(\[data-motion-override="true"\]\) \.flow-link\[data-state="running"\] \.flow-beam \{ display:none; \}/);
+  assert.match(guard, /\.flow-svg\[data-motion="on"\]:not\(\[data-motion-override="true"\]\)[^{]*:is\(\.flow-beam, \.flow-port-end, \.flow-node-halo\) \{ animation:none; \}/);
+  for (const rule of css.matchAll(/([^{}]+)\{\s*animation:flow-(beam|port|halo)\b/g)) {
+    assert.match(rule[1], /\.flow-svg\[data-motion="on"\]/, `flow-${rule[2]} requires active motion`);
+  }
+  assert.equal([...css.matchAll(/animation:flow-(?:beam|port|halo)\b/g)].length, 3);
+  assert.match(css, /\.flow-pill\[data-watchdog="true"\] rect \{[^}]*stroke:var\(--amber\)/);
+  assert.match(css, /\.flow-node\[data-watchdog="true"\] \.flow-node-focus \{ fill:var\(--amber\)/);
   assert.doesNotMatch(css, /(?<!text-)transform|transition/, "nothing is moved or tweened");
   for (const rule of css.match(/[^}]*:hover[^{]*\{[^}]*\}/g)) assert.doesNotMatch(rule, /width|height|padding|margin|stroke-width|font-weight|border-width/, "hover never resizes: " + rule.trim());
   const board = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");

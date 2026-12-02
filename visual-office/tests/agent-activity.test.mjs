@@ -68,6 +68,21 @@ test("parseNotification reads ids and status only, and rejects other text", () =
   assert.equal(parseNotification("plain user text"), null);
 });
 
+test("Claude subagent fallback cannot turn malformed launch timestamps into old watchdog starts", () => {
+  const w = world();
+  const p = parent(w, "proj-a", "s1");
+  const stamps = ["0", "Sun, 15 Nov 2026 09:59:00 GMT (STAMP_MARKER)"];
+  for (const [i, timestamp] of stamps.entries()) {
+    const tool = `toolu_${i}`;
+    p.add({ ...launch(tool, T), timestamp });
+    p.child(`agent${i}`, { toolUseId: tool, mtime: T + 2000 });
+  }
+  const project = w.poll(T + 3000).projects.p0;
+  assert.equal(project.agents.length, 2);
+  assert.ok(project.agents.every((agent) => agent.startedAt === iso(T + 2000)));
+  assert.equal(project.roles.claude.startedAt, iso(T + 2000));
+});
+
 test("two children finish out of order; A stays active; report-back needs a matching delivery", () => {
   const w = world();
   const p = parent(w, "proj-a", "s1");

@@ -25,6 +25,7 @@ import { closeSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { OUTCOME_LABELS, STALE_MS } from "./agent-activity.mjs";
+import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const FILE_ID = /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i;
@@ -42,8 +43,41 @@ const FULL_RESCAN_MS = 60000; // re-list and re-stat every day folder at most th
 const MAX_PARENTS = 5;
 const MAX_AGENTS = 20;
 const MAX_PROMPTS = 200;
+// Tool-call records looked at for the activity label (their `name` only; arguments and output are never kept).
+const TOOL_TOKENS = ['"function_call"', '"custom_tool_call"', '"local_shell_call"', '"exec_command_begin"', '"patch_apply_begin"'];
 
-const ms = (value) => { const n = Date.parse(value); return Number.isFinite(n) ? n : 0; };
+/**
+ * The only activity texts the watcher may send for Claude and Codex: fixed Vietnamese strings chosen from tool or event
+ * names alone. No prompt, command, argument, path or model text ever reaches a label.
+ */
+export const ACTIVITY_LABELS = Object.freeze({
+  read: "Đang đọc mã", edit: "Đang sửa mã", run: "Đang chạy lệnh", agent: "Đang gọi tác nhân", audit: "Đang audit", other: "Đang xử lý",
+});
+
+/** A fixed activity label from a Codex tool or event name alone. */
+export function codexActivity(name) {
+  const tool = String(name ?? "").toLowerCase();
+  if (/review|audit/.test(tool)) return ACTIVITY_LABELS.audit;
+  if (/patch|edit|write/.test(tool)) return ACTIVITY_LABELS.edit;
+  if (/shell|exec|command|run/.test(tool)) return ACTIVITY_LABELS.run;
+  if (/read|search|grep|list|find|view|inspect|open/.test(tool)) return ACTIVITY_LABELS.read;
+  return ACTIVITY_LABELS.other;
+}
+
+/** The tool or event name of one rollout record, or null when it is not a tool call. */
+function toolName(record) {
+  const p = record.payload ?? {};
+  if (record.type === "response_item") {
+    if (p.type === "local_shell_call") return "shell";
+    if ((p.type === "function_call" || p.type === "custom_tool_call") && typeof p.name === "string") return p.name.slice(0, 64);
+  } else if (record.type === "event_msg") {
+    if (p.type === "exec_command_begin") return "exec";
+    if (p.type === "patch_apply_begin") return "patch";
+  }
+  return null;
+}
+
+const ms = (value) => parseIsoTimestamp(value) || 0;
 const iso = (value) => (value > 0 ? new Date(value).toISOString() : null);
 const dirname = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const pad = (n) => String(n).padStart(2, "0");
@@ -106,7 +140,7 @@ function readLines(path, state, size, wanted, initialBytes = INITIAL_BYTES) {
   } else {
     start = state.offset;
   }
-  if (size <= start) { state.offset = size; return { records: [], silent }; }
+  if (size <= start) { state.offset = size; return { records: [], silent, dropFirst }; }
   let data = readRange(path, start, size - start);
   state.offset = start + data.length;
   if (dropFirst) {
@@ -124,7 +158,7 @@ function readLines(path, state, size, wanted, initialBytes = INITIAL_BYTES) {
     if (!text || !wanted.some((token) => text.includes(token))) continue; // cheap pre-filter: skip large unrelated lines
     try { const record = JSON.parse(text); if (record && typeof record === "object") records.push(record); } catch { /* skipped */ }
   }
-  return { records, silent };
+  return { records, silent, dropFirst };
 }
 
 export class CodexActivity {
@@ -235,6 +269,7 @@ export class CodexActivity {
     }
     const agents = [];
     let lastPrompt = null;
+    let busy = null; // the running child with the newest current turn: its fixed activity label and turn start
     for (const entry of chosen.values()) {
       const state = this.parentState(entry, project, now);
       this.readParent(state, entry);
@@ -246,6 +281,11 @@ export class CodexActivity {
         this.emitChanges(cs, project, now);
         const snap = this.snapshot(cs, now);
         if (snap) agents.push(snap);
+        const order = Math.max(cs.turnMs, cs.startMs);
+        if (snap?.state === "running" && (!busy || order > busy.order)) {
+          const turn = cs.tailTruncated ? cs.turnMs : order;
+          busy = { order, turn, tool: cs.toolMs >= turn ? cs.toolName : null };
+        }
       }
     }
     for (const [id, state] of this.parents) if (now - state.lastSeen > FILE_TTL_MS) this.parents.delete(id);
@@ -255,6 +295,8 @@ export class CodexActivity {
     return {
       agents: agents.slice(0, MAX_AGENTS),
       lastPrompt: lastPrompt ? { sessionId: "codex-" + lastPrompt.sessionId, promptId: "codex-" + lastPrompt.promptId, at: iso(lastPrompt.ms) } : null,
+      // Present only while a child runs: a fixed label (never the tool name itself) and its current turn's start.
+      ...(busy ? { activity: { label: codexActivity(busy.tool), ...(busy.turn > 0 ? { startedAt: iso(busy.turn) } : {}) } } : {}),
       ...(this.bad.size ? { partial: true } : {}),
     };
   }
@@ -277,6 +319,7 @@ export class CodexActivity {
     for (const record of records) {
       const p = record.payload ?? {};
       const at = ms(record.timestamp);
+      if (at <= 0) continue;
       if (record.type === "event_msg" && p.type === "task_started") {
         const a = p.turn_attribution;
         if (!a || !HUMAN_TRIGGERS.has(a.turn_trigger) || a.parent_turn_id || a.initiating_agent_path) continue; // not a human prompt
@@ -293,7 +336,7 @@ export class CodexActivity {
     let state = this.children.get(entry.id);
     if (!state) {
       state = { ...newState(entry), threadId: entry.id, parentId, project, agentPath: entry.meta.agentPath, startMs: entry.meta.at,
-        turnMs: 0, completeMs: 0, completeError: false, abortMs: 0, activityMs: 0, emitted: { started: false, outcome: undefined } };
+        turnMs: 0, tailTruncated: false, completeMs: 0, completeError: false, abortMs: 0, activityMs: 0, toolName: null, toolMs: 0, emitted: { started: false, outcome: undefined } };
       // A child file that first appears after this project's first poll is announced; one already there is a baseline.
       state.announce = this.seenProjects.has(project);
       if (state.announce && entry.size <= INITIAL_BYTES) state.baselined = true;
@@ -304,14 +347,27 @@ export class CodexActivity {
   }
 
   readChild(state, entry) {
-    if (state.baselined && entry.size < state.offset) { state.turnMs = state.completeMs = state.abortMs = 0; state.activeTurn = undefined; state.offset = 0; state.baselined = false; }
-    const { records } = readLines(entry.path, state, entry.size, ['"task_started"', '"task_complete"', '"turn_aborted"'], this.initialBytes);
+    if (state.baselined && entry.size < state.offset) { state.turnMs = state.completeMs = state.abortMs = state.toolMs = 0; state.toolName = null; state.activeTurn = undefined; state.offset = 0; state.baselined = false; }
+    const { records, dropFirst } = readLines(entry.path, state, entry.size, ['"task_started"', '"task_complete"', '"turn_aborted"', ...TOOL_TOKENS], this.initialBytes);
+    // A skipped region can contain a turn boundary, invalidating the cached start and outcome.
+    if (state.baselined && dropFirst) {
+      state.turnMs = 0;
+      state.activeTurn = undefined;
+      state.completeMs = 0;
+      state.completeError = false;
+      state.abortMs = 0;
+    }
+    // Session creation cannot anchor a turn whose start could have fallen outside the read window.
+    if (!state.baselined || dropFirst) state.tailTruncated = dropFirst;
     state.baselined = true;
     state.activityMs = Math.max(state.activityMs, entry.mtime);
     for (const record of records) {
       const p = record.payload ?? {};
-      if (record.type !== "event_msg") continue;
       const at = ms(record.timestamp);
+      if (at <= 0) continue;
+      const tool = toolName(record);
+      if (tool !== null) { if (at >= state.toolMs) { state.toolMs = at; state.toolName = tool; } continue; }
+      if (record.type !== "event_msg") continue;
       if (p.type === "task_started") {
         if (at >= state.turnMs) { state.turnMs = at; state.activeTurn = { id: typeof p.turn_id === "string" ? p.turn_id : "" }; }
       } else if (p.type === "task_complete" || p.type === "turn_aborted") {

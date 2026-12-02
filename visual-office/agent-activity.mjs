@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 export const STALE_MS = 120000; // no child activity and no end signal -> outcome "unknown"
 export const OUTCOME_LABELS = { completed: "Đã xong", failed: "Thất bại", killed: "Đã dừng", unknown: "Chưa rõ", pending: "Chờ kết quả" };
@@ -36,11 +37,7 @@ const OUTCOMES = new Set(["completed", "failed", "killed"]);
 const BENIGN = new Set(["ENOENT", "ENOTDIR"]);
 const unread = (error) => Boolean(error) && typeof error.code === "string" && !BENIGN.has(error.code);
 
-const parseMs = (value) => {
-  if (typeof value !== "string") return 0;
-  const ms = Date.parse(value);
-  return Number.isNaN(ms) ? 0 : ms;
-};
+const parseMs = (value) => parseIsoTimestamp(value) || 0;
 const isoOrNull = (ms) => (ms > 0 ? new Date(ms).toISOString() : null);
 const outcomeOf = (status) => (OUTCOMES.has(status) ? status : "unknown");
 

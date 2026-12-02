@@ -25,11 +25,11 @@ const CLAUDE_SESSION = "11111111-1111-4111-8111-111111111111";
 const CLAUDE_CHILD = "agentCLAUDE1";
 const CLAUDE_TOOL = "toolu_CLAUDE1";
 
-function world() {
+function world(initialBytes) {
   const claudeHome = mkdtempSync(join(tmpdir(), "izu-cx-claude-"));
   const codexHome = mkdtempSync(join(tmpdir(), "izu-cx-codex-"));
   const activity = new AgentActivity();
-  const codex = new CodexActivity(activity, { home: codexHome });
+  const codex = new CodexActivity(activity, { home: codexHome, initialBytes });
   const roots = new Map([["p0", ROOT]]);
   const day = new Date(T);
   const dir = join(codexHome, "sessions", String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0"));
@@ -238,6 +238,99 @@ test("a resumed child shows running again: its earlier completion does not carry
   assert.equal(step.agent.outcome, "pending");
   assert.equal(step.agent.delivery, "unknown");
   assert.deepEqual(step.cues, [], "second turn: still no Codex report-back");
+});
+
+test("Codex Desktop publishes only the current turn's fixed activity and startedAt", () => {
+  const w = world();
+  rollout(w, PARENT, {}).add(T, started("parent-turn", "composer"));
+  const child = rollout(w, CHILD, { thread_source: "subagent", source: { subagent: { thread_spawn: { parent_thread_id: PARENT, depth: 1, agent_path: "/root/helper" } } } });
+  const role = (now) => w.poll(now).projects.p0.roles.codex;
+  const verify = (now, activity, start) => {
+    const actual = role(now);
+    assert.deepEqual(actual, { active: true, workers: 1, lastActivity: iso(now - 1), activity, startedAt: iso(start) });
+    assert.doesNotMatch(JSON.stringify(actual), /CODEX_REPORT_SECRET|COMMAND_CODEX_FIXTURE|PATH_CODEX_FIXTURE/);
+  };
+  const start = T + 1000;
+  const tools = [
+    ["read_file", "Đang đọc mã"], ["apply_patch", "Đang sửa mã"], ["exec_command", "Đang chạy lệnh"],
+    ["review", "Đang audit"], ["CODEX_REPORT_SECRET", "Đang xử lý"],
+  ];
+  child.add(start, started("turn-one", "composer", { parent_turn_id: "parent-turn" }));
+  verify(start + 1, "Đang xử lý", start);
+  for (const [i, [name, activity]] of tools.entries()) {
+    const now = start + (i + 1) * 3000;
+    child.add(now, { type: "response_item", payload: { type: "function_call", name, arguments: JSON.stringify({
+      command: "echo COMMAND_CODEX_FIXTURE", path: "C:\\fixture\\PATH_CODEX_FIXTURE.txt", prompt: SECRET,
+    }) } });
+    verify(now + 1, activity, start);
+  }
+  child.add(T + 19_000, { type: "event_msg", payload: { type: "patch_apply_begin", changes: { PATH_CODEX_FIXTURE: SECRET } } });
+  verify(T + 19_001, "Đang sửa mã", start);
+  child.add(T + 22_000, complete("turn-one"));
+  const idle = role(T + 22_001);
+  assert.equal(idle.active, false);
+  assert.equal("activity" in idle || "startedAt" in idle, false);
+  child.add(T + 25_000, started("turn-two", "composer", { parent_turn_id: "parent-turn" }));
+  verify(T + 25_001, "Đang xử lý", T + 25_000);
+});
+
+test("a truncated first read does not use the session creation time for a running Codex turn", () => {
+  const w = world(512);
+  rollout(w, PARENT, {}).add(T, started("parent-turn", "composer"));
+  const child = rollout(w, CHILD, { thread_source: "subagent", source: { subagent: { thread_spawn: { parent_thread_id: PARENT, agent_path: "/root/helper" } } } });
+  const start = T + 10 * 60_000;
+  child.add(start, started("turn-one", "composer", { parent_turn_id: "parent-turn" }),
+    { type: "response_item", payload: { type: "message", content: "x".repeat(1024) } });
+  child.add(start + 2000, { type: "response_item", payload: { type: "function_call", name: "read_file" } });
+  const role = (now) => w.poll(now).projects.p0.roles.codex;
+  const current = { active: true, workers: 1, lastActivity: iso(start + 2000), activity: "Đang đọc mã" };
+  assert.deepEqual(role(start + 2000), current);
+  assert.deepEqual(role(start + 3000), current, "an incremental poll still has no observed start");
+  child.add(start + 4000, started("turn-two", "composer", { parent_turn_id: "parent-turn" }));
+  assert.equal(role(start + 4001).startedAt, iso(start + 4000), "an observed start restores the timer");
+});
+
+test("a large child rollout rebase drops turn state from before the skipped region", async (t) => {
+  for (const previous of ["running", "pending", "unknown"]) {
+    await t.test(`previous turn was ${previous}`, () => {
+      const w = world();
+      rollout(w, PARENT, {}).add(T, started("parent-turn", "composer"));
+      const child = rollout(w, CHILD, { thread_source: "subagent", source: { subagent: { thread_spawn: { parent_thread_id: PARENT, agent_path: "/root/helper" } } } });
+      const observe = (now) => w.codex.observe("p0", [ROOT], now);
+      child.add(T + 1000, started("turn-one", "composer", { parent_turn_id: "parent-turn" }));
+      assert.equal(observe(T + 1000).activity.startedAt, iso(T + 1000));
+
+      if (previous === "unknown") {
+        child.add(T + 3000, { type: "event_msg", payload: { type: "turn_aborted", turn_id: "turn-one" } });
+      } else {
+        child.add(T + 3000, complete("turn-one"));
+      }
+      if (previous !== "running") assert.equal(observe(T + 3000).agents[0].outcome, previous);
+
+      const next = T + 10 * 60_000;
+      child.add(next, started("turn-two", "composer", { parent_turn_id: "parent-turn" }),
+        { type: "response_item", payload: { type: "message", content: "x".repeat(1024 * 1024) } });
+      child.add(next + 2000, { type: "response_item", payload: { type: "function_call", name: "read_file" } });
+
+      const rebased = observe(next + 2000);
+      assert.equal(rebased.agents[0].state, "running");
+      assert.deepEqual(rebased.activity, { label: "Đang đọc mã" });
+    });
+  }
+});
+
+test("Codex ignores malformed turn and tool timestamps and normalizes a valid offset", () => {
+  const w = world();
+  rollout(w, PARENT, {}).add(T, started("parent-turn", "composer"));
+  const child = rollout(w, CHILD, { thread_source: "subagent", source: { subagent: { thread_spawn: { parent_thread_id: PARENT, depth: 1, agent_path: "/root/helper" } } } });
+  const launch = started("turn", "composer", { parent_turn_id: "parent-turn" });
+  child.add(T + 123, { ...launch, timestamp: "2026-11-15T17:00:00.123456789+07:00" });
+  child.add(T + 1000,
+    { ...launch, timestamp: "Wed, 02 Dec 2026 09:00:00 GMT (STAMP_MARKER)" },
+    { type: "response_item", timestamp: "0", payload: { type: "function_call", name: "apply_patch" } });
+  const project = w.poll(T + 1001).projects.p0;
+  assert.deepEqual(project.roles.codex, { active: true, workers: 1, lastActivity: iso(T + 1000), activity: "Đang xử lý", startedAt: iso(T + 123) });
+  assert.doesNotMatch(JSON.stringify(project), /STAMP_MARKER/);
 });
 
 test("an agent_message after task_complete leaves Codex delivery unknown (unique or shared agent_path); observed state is still shown", () => {

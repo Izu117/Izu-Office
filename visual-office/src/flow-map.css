@@ -1,15 +1,22 @@
 /* Sơ đồ luồng (/?view=map). Same paper/ink palette as the board; Neon is brass, Claude emerald, Codex steel. Hover and
    selection change colour and opacity only (no transform, no stroke-width change), so nothing moves or resizes.
-   Glow is optical: a wide translucent halo stroke under the trace, never a blur filter. */
+   Glow is optical: wide translucent strokes under and along the trace, never a blur filter. */
 .office-board {
   --neon:#9b6b2f; --neon-hi:#d49a2a; --claude:#285b46; --claude-hi:#3ab26a; --codex:#354f64; --codex-hi:#5b7f9c;
   --neon-ink:var(--neon); --claude-ink:var(--claude); --codex-ink:var(--codex); --halo:.15;
+  --neon-core:var(--neon-hi); --claude-core:var(--claude-hi); --codex-core:var(--codex-hi); --beam-glow:.16;
 }
-/* Dark telemetry: brass, emerald and steel on deep forest-slate. Running text uses the bright tones for AA contrast. */
+/* Dark telemetry: brass, emerald and steel on deep forest-slate. Running text uses the bright tones for AA contrast; the
+   beam core is a near-white tint of each hue. */
 :root[data-theme="dark"] .office-board {
   --neon:#d49a2a; --neon-hi:#f5b841; --claude:#2d8a64; --claude-hi:#34d399; --codex:#4b7da8; --codex-hi:#60a5fa;
   --neon-ink:var(--neon-hi); --claude-ink:var(--claude-hi); --codex-ink:var(--codex-hi); --halo:.24;
+  --neon-core:#fff3d6; --claude-core:#e3fff2; --codex-core:#e6f1ff; --beam-glow:.24;
 }
+/* Per-agent hue for a link and its pill. */
+.flow-link[data-from="neon"], .flow-pill[data-from="neon"] { --hue:var(--neon); --hue-hi:var(--neon-hi); --core:var(--neon-core); }
+.flow-link[data-from="claude"], .flow-pill[data-from="claude"] { --hue:var(--claude); --hue-hi:var(--claude-hi); --core:var(--claude-core); }
+.flow-link[data-from="codex"], .flow-pill[data-from="codex"] { --hue:var(--codex); --hue-hi:var(--codex-hi); --core:var(--codex-core); }
 
 /* Which layout shows. The detail panel is the same element in both. */
 .board-layout[data-view="board"] > .flow-map { display:none; }
@@ -24,11 +31,14 @@
 .flow-summary[data-state="connected"] i { background:var(--claude-hi); }
 .flow-summary[data-state="stale"] i, .flow-summary[data-state="unavailable"] i { background:var(--neon-hi); }
 .flow-summary[data-state="demo"] i { background:var(--neon-hi); box-shadow:0 0 0 2px var(--warn-bg), 0 0 0 3px var(--neon-hi); }
-.flow-demo { min-height:36px; padding:4px 14px; border:1px solid var(--rule); border-radius:5px; background:transparent; color:var(--quiet); font-size:15px; }
-.flow-demo:hover { color:var(--ink); border-color:var(--line-strong); }
-.flow-demo[aria-pressed="true"] { background:var(--warn-bg); border-color:var(--neon-hi); color:var(--amber); }
+.flow-demo, .flow-motion-toggle { min-height:36px; padding:4px 14px; border:1px solid var(--rule); border-radius:5px; background:transparent; color:var(--quiet); font-size:15px; }
+.flow-demo:hover, .flow-motion-toggle:hover { color:var(--ink); border-color:var(--line-strong); }
+.flow-demo[aria-pressed="true"], .flow-motion-toggle[aria-pressed="true"] { background:var(--warn-bg); border-color:var(--neon-hi); color:var(--amber); }
 .flow-banner { margin-bottom:14px; padding:10px 16px; border:1px solid var(--warn-rule); border-left:4px solid var(--neon-hi); border-radius:5px; background:var(--warn-bg); color:var(--amber); font-size:16px; font-weight:600; }
 .flow-banner[hidden] { display:none; }
+.flow-motion-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin-inline-end:auto; }
+.flow-motion-controls[hidden] { display:none; }
+.flow-motion-note { color:var(--quiet); font-size:14px; }
 
 /* Blueprint stage. */
 .flow-stage { padding:10px; border:1px solid var(--rule); border-radius:6px; background:var(--paper); }
@@ -37,25 +47,17 @@
 .flow-grid-line { fill:none; stroke:var(--grid-line); stroke-width:.6; }
 .flow-grid-dot { fill:var(--grid-dot); }
 
-/* Traces. A paper-coloured bed under each trace gives crossings a bridged, drafted look. */
+/* Conduits. A paper-coloured bed under each trace gives crossings a bridged, drafted look. The SVG paints all
+   conduits before the luminous paths so a shared bed cannot cover a beam. */
 .flow-bed { fill:none; stroke:var(--surface); stroke-width:5; }
-.flow-trace { fill:none; stroke:var(--ink); stroke-width:1; stroke-linecap:round; stroke-linejoin:round; }
-.flow-link { opacity:.2; }
-.flow-link[data-from="neon"] .flow-trace { stroke:var(--neon); }
-.flow-link[data-from="claude"] .flow-trace { stroke:var(--claude); }
-.flow-link[data-from="codex"] .flow-trace { stroke:var(--codex); }
-.flow-link[data-state="recent"] { opacity:.72; }
-.flow-link[data-state="recent"] .flow-trace { stroke-width:1.75; }
+.flow-trace { fill:none; stroke:var(--hue, var(--ink)); stroke-width:1; stroke-linecap:round; stroke-linejoin:round; }
+.flow-link { opacity:.12; }
+.flow-link[data-state="recent"] { opacity:.52; }
+.flow-link[data-state="recent"] .flow-trace { stroke-width:1.5; }
 .flow-link[data-state="running"] { opacity:1; }
-.flow-link[data-state="running"] .flow-trace { stroke-width:2.75; stroke-dasharray:10 8; }
-.flow-link[data-from="neon"][data-state="running"] .flow-trace { stroke:var(--neon-hi); }
-.flow-link[data-from="claude"][data-state="running"] .flow-trace { stroke:var(--claude-hi); }
-.flow-link[data-from="codex"][data-state="running"] .flow-trace { stroke:var(--codex-hi); }
+.flow-link[data-state="running"] .flow-trace { stroke-width:2; }
 /* Halo: always present, visible only on a running trace or a lit (spotlit, not quiet) one. */
-.flow-halo { fill:none; stroke:var(--ink); stroke-width:7; stroke-linecap:round; stroke-linejoin:round; opacity:0; }
-.flow-link[data-from="neon"] .flow-halo { stroke:var(--neon-hi); }
-.flow-link[data-from="claude"] .flow-halo { stroke:var(--claude-hi); }
-.flow-link[data-from="codex"] .flow-halo { stroke:var(--codex-hi); }
+.flow-halo { fill:none; stroke:var(--hue-hi, var(--ink)); stroke-width:8; stroke-linecap:round; stroke-linejoin:round; opacity:0; }
 .flow-link[data-state="running"] .flow-halo, .flow-link[data-lit]:not([data-state="quiet"]) .flow-halo { opacity:var(--halo); }
 .flow-link[data-hot] { opacity:1; }
 .flow-link[data-state="quiet"][data-hot] { opacity:.6; }
@@ -63,26 +65,38 @@
 .flow-svg[data-focus] .flow-link[data-lit] { opacity:1; }
 .flow-svg[data-focus] .flow-link[data-lit][data-state="quiet"] { opacity:.55; }
 
-/* Signal comets travel along the exact trace (SMIL animateMotion); they exist only while a link runs. The lead bead
-   carries a surface ring; the trailing beads taper by size and opacity. */
-.flow-pulse { fill:var(--ink); stroke:var(--surface); stroke-width:1.5; }
-.flow-bead + .flow-bead { stroke:none; }
-.flow-link[data-from="neon"] .flow-pulse { fill:var(--neon-hi); }
-.flow-link[data-from="claude"] .flow-pulse { fill:var(--claude-hi); }
-.flow-link[data-from="codex"] .flow-pulse { fill:var(--codex-hi); }
-@media (prefers-reduced-motion: no-preference) {
-  .flow-svg[data-connection="connected"] .flow-link[data-state="running"] .flow-trace,
-  .flow-svg[data-connection="demo"] .flow-link[data-state="running"] .flow-trace { animation:flow-dash .9s linear infinite; }
-  .flow-node[data-tone="running"] .flow-node-halo { animation:flow-halo 3.6s ease-in-out infinite; }
+.flow-beams { pointer-events:none; }
+/* Light beam A → B: three stacked copies of the trace (pathLength 100) carry one 18-unit dash. The gap (200) is longer
+   than the path, so exactly one dash is ever on it; it enters fully before A and leaves fully past B, so the loop never
+   jumps. Hidden unless the link runs on connected or preview data and the map is shown with motion allowed. */
+.flow-beam { fill:none; stroke-linecap:round; stroke-linejoin:round; stroke-dasharray:18 200; stroke-dashoffset:20; display:none; pointer-events:none; }
+.flow-beam-glow { stroke:var(--hue-hi); stroke-width:14; opacity:var(--beam-glow); }
+.flow-beam-mid { stroke:var(--hue-hi); stroke-width:5; opacity:.85; }
+.flow-beam-core { stroke:var(--core); stroke-width:2.2; opacity:.96; }
+.flow-svg[data-motion="on"][data-connection="connected"] .flow-link[data-state="running"] .flow-beam,
+.flow-svg[data-motion="on"][data-connection="demo"] .flow-link[data-state="running"] .flow-beam { display:inline; }
+/* Fixed ports at A and B light up on a running link (static under reduced motion; B breathes when motion is allowed). */
+.flow-port { fill:var(--hue-hi); stroke:var(--surface); stroke-width:1.5; display:none; pointer-events:none; }
+.flow-svg[data-connection="connected"] .flow-link[data-state="running"] .flow-port,
+.flow-svg[data-connection="demo"] .flow-link[data-state="running"] .flow-port { display:inline; }
+.flow-svg[data-motion="on"] .flow-link[data-state="running"] .flow-beam { animation:flow-beam 2.2s linear infinite; }
+.flow-svg[data-motion="on"] .flow-link[data-to="claude"] .flow-beam, .flow-svg[data-motion="on"] .flow-link[data-to="codex"] .flow-beam { animation-duration:1.5s; }
+.flow-svg[data-motion="on"] .flow-link[data-state="running"] .flow-port-end { animation:flow-port 2.2s ease-in-out infinite; }
+.flow-svg[data-motion="on"] .flow-node[data-tone="running"] .flow-node-halo { animation:flow-halo 3.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .flow-svg[data-motion="on"]:not([data-motion-override="true"]) .flow-link[data-state="running"] .flow-beam { display:none; }
+  .flow-svg[data-motion="on"]:not([data-motion-override="true"]) :is(.flow-link[data-state="running"], .flow-node[data-tone="running"]) :is(.flow-beam, .flow-port-end, .flow-node-halo) { animation:none; }
 }
-@media (prefers-reduced-motion: reduce) { .flow-pulse { display:none; } }
-.flow-svg:not([data-connection="connected"]):not([data-connection="demo"]) .flow-pulse { display:none; }
-@keyframes flow-dash { to { stroke-dashoffset:-18; } }
+@keyframes flow-beam { from { stroke-dashoffset:20; } to { stroke-dashoffset:-102; } }
+@keyframes flow-port { 50% { opacity:.4; } }
 @keyframes flow-halo { 50% { opacity:.12; } }
 
-/* Label pills on running traces: one line, already redacted and capped by the model. */
-.flow-pill rect { fill:var(--surface); stroke:var(--neon-hi); stroke-width:1; }
-.flow-pill text { fill:var(--ink); font-size:12.5px; font-weight:600; }
+/* Label pills alongside running traces: one line, fixed watcher labels capped by the renderer, with the elapsed time. A run past
+   the 5-minute watchdog turns the pill amber. */
+.flow-pill rect { fill:var(--surface); stroke:var(--hue-hi, var(--neon-hi)); stroke-width:1; }
+.flow-pill text { fill:var(--ink); font-size:12.5px; font-weight:600; font-variant-numeric:tabular-nums; }
+.flow-pill[data-watchdog="true"] rect { fill:var(--warn-bg); stroke:var(--amber); stroke-width:1.5; }
+.flow-pill[data-watchdog="true"] text { fill:var(--amber); }
 
 /* Nodes. */
 .flow-node { cursor:pointer; outline:none; }
@@ -99,6 +113,8 @@
 .flow-node-name { fill:var(--ink); font-size:16px; font-weight:650; }
 .flow-node-role { fill:var(--quiet); font-size:11.5px; font-weight:650; letter-spacing:.08em; text-transform:uppercase; }
 .flow-node-status { fill:var(--quiet); font-size:13px; font-variant-numeric:tabular-nums; }
+.flow-node-focus { fill:var(--ink); font-size:12.5px; font-weight:600; font-variant-numeric:tabular-nums; }
+.flow-node[data-watchdog="true"] .flow-node-focus { fill:var(--amber); }
 .flow-node-bar { fill:var(--quiet); }
 .flow-node[data-id="neon"] .flow-node-bar { fill:var(--neon); }
 .flow-node[data-id="claude"] .flow-node-bar { fill:var(--claude); }
@@ -125,6 +141,7 @@
 .flow-chip[data-tone="running"] .flow-chip-status { color:var(--claude-ink); font-weight:600; }
 .flow-chip-focus { font-size:14px; overflow-wrap:anywhere; }
 .flow-chip-focus[hidden] { display:none; }
+.flow-chip[data-watchdog="true"] .flow-chip-focus { color:var(--amber); font-weight:600; }
 .flow-cards { margin-top:14px; gap:8px; }
 .flow-card { width:100%; min-width:0; display:grid; grid-template-columns:auto minmax(0, 1fr); column-gap:10px; align-items:center; padding:10px 14px; border:1px solid var(--rule); border-radius:5px; background:var(--surface); text-align:left; }
 .flow-card > :not(.flow-card-lamp) { grid-column:2; overflow-wrap:anywhere; }

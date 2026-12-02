@@ -9,6 +9,7 @@ import { activityTime } from "./claude-activity.ts";
 import { createEventFeed, eventId, focusIndex, visibleEvents } from "./event-feed.ts";
 import { gatePillEnabled, nextPendingGateProject, pendingGateProjects, sessionStartPrompt, workspacePath } from "./project-actions.ts";
 import { applyTheme, resolveTheme, savedTheme, saveTheme, searchForTheme, type Theme } from "./theme.ts";
+import { tabTitle } from "./tab-title.ts";
 
 // The office page (/, /?scene=board and the retired 2d/v1/v2/studio aliases): read-only, laid out as
 // projects | active projects and latest handoffs | selected project, or (/?view=map) as the signal flow map beside the same
@@ -212,7 +213,7 @@ function paintEvents(): void {
   const list = visibleEvents(view, flowMap.demo, events.events(), demoSince);
   const now = Date.now();
   const rows = list.map((event) => ({ ...event, id: eventId(event), time: activityTime(event.at, now) }));
-  const key = JSON.stringify(rows.map((row) => [row.id, row.time, row.text, row.demo]));
+  const key = JSON.stringify(rows.map((row) => [row.id, row.time, row.text, row.demo, row.seed]));
   if (key === lastEvents) return;
   lastEvents = key;
   // Rebuilding the list drops the focused row; give focus back to the same event, or the row now in its place.
@@ -223,7 +224,8 @@ function paintEvents(): void {
   eventList.replaceChildren(...rows.map((row) => el("li", {}, el("button", { attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: row.projectId, demo: String(row.demo), eventId: row.id } },
     el("time", { text: row.time }),
     el("span", { class: "board-event-text", text: row.text }),
-    ...(row.demo ? [el("span", { class: "board-event-tag", text: "Xem thử" })] : [])))));
+    ...(row.demo ? [el("span", { class: "board-event-tag", text: "Xem thử" })] : []),
+    ...(row.seed ? [el("span", { class: "board-event-tag", data: { kind: "seed" }, text: "Gần đây" })] : [])))));
   eventEmpty.hidden = rows.length > 0;
   if (focusedId !== null) buttons()[focusIndex(rows.map((row) => row.id), focusedId, focusedAt)]?.focus({ preventScroll: true });
 }
@@ -241,14 +243,19 @@ function setView(next: OfficeView, updateUrl: boolean): void {
   // The event panel sits under the flow map stage, or at the foot of the board's centre column.
   (next === "map" ? $(".flow-map") : $(".board-center")).append(eventsPanel);
   setText(heading, VIEW_TITLES[next]);
-  document.title = "Izu Office · " + VIEW_TITLES[next];
+  paintTitle();
   for (const [id, button] of viewButtons) button.setAttribute("aria-pressed", String(id === next));
   if (updateUrl) history.replaceState(history.state, "", location.pathname + searchForView(location.search, next) + location.hash);
   paintMap();
   paintEvents();
 }
 for (const [id, button] of viewButtons) button.addEventListener("click", () => { if (id !== view) setView(id, true); });
-// The hidden map is not repainted, so its comets are removed outright rather than left running out of sight.
+// Live run/gate badge in the tab title, from real data only (never the preview).
+function paintTitle(): void {
+  const title = tabTitle(feed.connection, feed.snapshot, Date.now(), VIEW_TITLES[view]);
+  if (document.title !== title) document.title = title;
+}
+// The hidden map is not repainted, so its beams are parked rather than left running out of sight.
 function paintMap(): void {
   if (view === "map") flowMap.render(feed.connection, feed.snapshot, Date.now(), selected);
   else flowMap.stopMotion();
@@ -337,6 +344,7 @@ function render(): void {
   paintMap();
   paintGates();
   paintEvents();
+  paintTitle();
 }
 
 const feed = createWatchFeed(render);
