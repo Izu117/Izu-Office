@@ -87,7 +87,7 @@ export type FlowMapHandle = {
   stopMotion(): void;
 };
 
-export function createFlowMap(onSelectProject: (id: string) => void, doc: Document = document, onDemoChange?: (demo: boolean) => void): FlowMapHandle {
+export function createFlowMap(onSelectProject: (id: string) => void, doc: Document = document, onDemoChange?: (demo: boolean) => void, onOpenNeon?: () => void): FlowMapHandle {
   const svg = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, ...children: Node[]): SVGElementTagNameMap[K] => {
     const node = doc.createElementNS(SVG, tag) as SVGElementTagNameMap[K];
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
@@ -201,13 +201,22 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   });
 
   // Hover, keyboard focus and agent focus only flip attributes: no node moves or resizes.
-  const activate = (kind: string | null, id: string | null) => {
-    if (!id) return;
+  const openNeon = (trigger: SVGElement | HTMLButtonElement) => {
+    if (!onOpenNeon) return;
+    trigger.focus({ preventScroll: true });
+    onOpenNeon();
+  };
+  const activate = (kind: string | null, id: string, trigger: SVGGElement) => {
     if (kind === "project") onSelectProject(id);
-    else if (kind === "agent") { focusAgent = focusAgent === id ? null : (id as AgentId); paintFocus(); }
+    else if (kind === "agent") {
+      focusAgent = focusAgent === id ? null : (id as AgentId);
+      paintFocus();
+      if (id === "neon") openNeon(trigger);
+    }
   };
   for (const [id, view] of nodes) {
     const kind = view.group.getAttribute("data-kind");
+    if (id === "neon" && onOpenNeon) view.group.setAttribute("aria-haspopup", "dialog");
     const touching = connected(id);
     const enter = () => { for (const link of touching) setLinkFlag(link, "data-hot", true); hoverId = id; paintFocus(); };
     const leave = () => { for (const link of touching) setLinkFlag(link, "data-hot", false); if (hoverId === id) hoverId = null; paintFocus(); };
@@ -215,10 +224,10 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
     view.group.addEventListener("pointerleave", leave);
     view.group.addEventListener("focus", enter);
     view.group.addEventListener("blur", leave);
-    view.group.addEventListener("click", () => activate(kind, id));
+    view.group.addEventListener("click", () => activate(kind, id, view.group));
     view.group.addEventListener("keydown", (event) => {
       const key = (event as KeyboardEvent).key;
-      if (key === "Enter" || key === " ") { event.preventDefault(); activate(kind, id); }
+      if (key === "Enter" || key === " ") { event.preventDefault(); activate(kind, id, view.group); }
     });
   }
   // Spotlight: the hovered (or keyboard-focused) node wins over the clicked agent; unrelated traces dim.
@@ -237,7 +246,13 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   for (const agent of AGENTS) {
     const status = html("span", { class: "flow-chip-status" });
     const focus = html("span", { class: "flow-chip-focus", hidden: "" });
-    const item = html("li", { class: "flow-chip", "data-agent": agent.id, "data-tone": "unknown" }, undefined, html("strong", {}, agent.name), html("span", { class: "flow-chip-role" }, agent.role), status, focus);
+    let title: HTMLElement = html("strong", {}, agent.name);
+    if (agent.id === "neon" && onOpenNeon) {
+      const button = html("button", { type: "button", class: "neon-composer-chip", "aria-haspopup": "dialog" }, agent.name);
+      button.addEventListener("click", () => openNeon(button));
+      title = button;
+    }
+    const item = html("li", { class: "flow-chip", "data-agent": agent.id, "data-tone": "unknown" }, undefined, title, html("span", { class: "flow-chip-role" }, agent.role), status, focus);
     strip.append(item);
     chips.set(agent.id, { item, status, focus });
   }

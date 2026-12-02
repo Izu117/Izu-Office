@@ -1,0 +1,178 @@
+import { boardRooms } from "./board-model.ts";
+import type { Connection, OfficeSnapshot } from "./office-snapshot.ts";
+import { brainName, workspacePath } from "./project-actions.ts";
+
+export const NEON_PRESETS = {
+  survey: { label: "Khảo sát", prompt: "Khảo sát hiện trạng và nêu phương án ngắn gọn trước khi sửa." },
+  fix: { label: "Sửa lỗi", prompt: "Tái hiện lỗi, phân tích nguyên nhân gốc và đề xuất hướng sửa gọn." },
+  audit: { label: "Audit", prompt: "Rà soát độc lập rủi ro, bảo mật và các khoảng trống kiểm chứng." },
+  custom: { label: "Tự do", prompt: "" },
+} as const;
+
+type Preset = keyof typeof NEON_PRESETS;
+type Telemetry = { snapshot: OfficeSnapshot | null; connection: Connection };
+type Command = Telemetry & { projectId: string; preset: Preset; instruction: string };
+
+const projects = boardRooms();
+const MAX_INSTRUCTION = 1200;
+const EMPTY_HINT = "Nhập yêu cầu hoặc chọn mẫu để có lệnh sao chép.";
+
+function liveGates(watchKey: string, { connection, snapshot }: Telemetry): readonly string[] {
+  return connection === "connected" ? (snapshot?.desks[watchKey]?.sharedBrain?.gates ?? []) : [];
+}
+
+export function buildNeonCommand({ projectId, preset, instruction, ...telemetry }: Command): string | null {
+  const room = projects.find(({ id }) => id === projectId);
+  if (!room?.watchKey) return null;
+  const root = workspacePath(room.id);
+  const brain = brainName(room.id);
+  if (!root || !brain) return null;
+
+  const typed = instruction.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+  const capped = typed.slice(0, MAX_INSTRUCTION).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+  const request = capped || NEON_PRESETS[preset]?.prompt;
+  if (!request) return null;
+
+  const gates = liveGates(room.watchKey, telemetry);
+  return [
+    `[Dự án: ${room.name} · ${root}]`,
+    `Shared Brain: handoffs/${brain}.md · projects/${brain}.md`,
+    ...(gates.length ? [`Cổng chờ hiện tại: ${gates.join("; ")}`] : []),
+    `Yêu cầu: ${request}`,
+  ].join("\n");
+}
+
+function isVisibleTrigger(node: HTMLElement | SVGElement | null): boolean {
+  if (!node?.isConnected || ("offsetParent" in node && node.offsetParent === null)) return false;
+  const rect = node.getBoundingClientRect?.();
+  return !rect || rect.width !== 0 || rect.height !== 0;
+}
+
+export function createNeonComposer(writeClipboard: (text: string) => Promise<boolean>, doc: Document = document, fallbackTrigger?: HTMLElement) {
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text?: string): HTMLElementTagNameMap[K] => {
+    const node = doc.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const setText = (node: HTMLElement, text: string) => { if (node.textContent !== text) node.textContent = text; };
+  const button = (text: string, attrs: Record<string, string> = {}) => el("button", { type: "button", ...attrs }, text);
+  const dialog = el("dialog", {
+    id: "neon-composer", class: "neon-composer", "aria-modal": "true",
+    "aria-labelledby": "neon-composer-title", "aria-describedby": "neon-composer-description",
+  });
+  const panel = el("div", { class: "neon-composer-panel" });
+  const projectGroup = el("div", { class: "neon-composer-projects", role: "group", "aria-labelledby": "neon-composer-projects" });
+  const presetGroup = el("div", { class: "neon-composer-presets", role: "group", "aria-labelledby": "neon-composer-presets" });
+  const instruction = el("textarea", { id: "neon-composer-instruction", rows: "2", maxlength: String(MAX_INSTRUCTION), autofocus: "" });
+  const preview = el("pre", { "aria-labelledby": "neon-composer-preview", tabindex: "0" });
+  const status = el("p", { class: "neon-composer-status", role: "status" });
+  const copy = button("Copy lệnh (Ctrl+Enter)", { class: "neon-composer-copy", "aria-keyshortcuts": "Control+Enter Meta+Enter" });
+  const closeButton = button("Đóng");
+  const actions = el("div", { class: "neon-composer-actions" });
+  actions.append(closeButton, copy);
+  panel.append(
+    el("h2", { id: "neon-composer-title" }, "Soạn lệnh Neon"),
+    el("p", { id: "neon-composer-description" }, "Tạo lệnh chuẩn để dán (Ctrl+V) vào đúng khung chat Neon đang mở — không tự mở phiên mới."),
+    el("h3", { id: "neon-composer-projects" }, "Dự án"), projectGroup,
+    el("h3", { id: "neon-composer-presets" }, "Mẫu lệnh"), presetGroup,
+    el("label", { for: instruction.id }, "Yêu cầu"), instruction,
+    el("h3", { id: "neon-composer-preview" }, "Xem trước"), preview,
+    actions, status,
+  );
+  dialog.append(panel);
+  doc.body.append(dialog);
+
+  let telemetry: Telemetry = { snapshot: null, connection: "connecting" };
+  let projectId = projects[0].id;
+  let preset: Preset = "custom";
+  let brief: string | null = null;
+  let feedbackVersion = 0;
+  let trigger: HTMLElement | SVGElement | null = null;
+
+  const projectButtons = projects.map((room) => {
+    const choice = button(room.name, { "data-neon-project": room.id });
+    const badge = el("span", { class: "neon-composer-gate", hidden: "" });
+    choice.append(badge);
+    choice.addEventListener("click", () => { projectId = room.id; paint(); });
+    projectGroup.append(choice);
+    return { room, choice, badge };
+  });
+  const presetButtons = (Object.keys(NEON_PRESETS) as Preset[]).map((id) => {
+    const choice = button(NEON_PRESETS[id].label, { "data-neon-preset": id });
+    choice.addEventListener("click", () => { preset = id; paint(); });
+    presetGroup.append(choice);
+    return { id, choice };
+  });
+
+  function pressed(node: HTMLButtonElement, value: boolean): void {
+    if (node.getAttribute("aria-pressed") !== String(value)) node.setAttribute("aria-pressed", String(value));
+  }
+
+  function paint(): void {
+    for (const { room, choice, badge } of projectButtons) {
+      pressed(choice, room.id === projectId);
+      const count = liveGates(room.watchKey!, telemetry).length;
+      setText(badge, count ? `${count} cổng chờ` : "");
+      badge.hidden = !count;
+    }
+    for (const { id, choice } of presetButtons) pressed(choice, id === preset);
+    const next = buildNeonCommand({ projectId, preset, instruction: instruction.value, ...telemetry });
+    if (next !== brief) {
+      feedbackVersion++;
+      setText(status, "");
+    }
+    brief = next;
+    setText(preview, brief ?? EMPTY_HINT);
+    copy.disabled = brief === null;
+  }
+
+  function close(): void {
+    if (!dialog.open) return;
+    feedbackVersion++;
+    dialog.close();
+    const focusTarget = isVisibleTrigger(trigger) ? trigger : fallbackTrigger;
+    trigger = null;
+    focusTarget?.focus({ preventScroll: true });
+  }
+
+  async function copyBrief(): Promise<void> {
+    if (!dialog.open || brief === null) return;
+    const version = ++feedbackVersion;
+    setText(status, "");
+    let done = false;
+    try { done = await writeClipboard(brief); } catch { /* Show the same feedback when the clipboard rejects. */ }
+    if (version === feedbackVersion) setText(status, done ? "Đã chép — dán Ctrl+V vào chat Neon" : "Không chép được");
+  }
+
+  instruction.addEventListener("input", paint);
+  dialog.addEventListener("keydown", (event) => {
+    if (!dialog.open || event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.isComposing) return;
+    event.preventDefault();
+    if (!event.repeat) void copyBrief();
+  });
+  copy.addEventListener("click", () => void copyBrief());
+  closeButton.addEventListener("click", close);
+  dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+  let backdropPressed = false;
+  dialog.addEventListener("pointerdown", (event) => { backdropPressed = event.target === dialog; });
+  dialog.addEventListener("click", (event) => { if (backdropPressed && event.target === dialog) close(); });
+
+  return {
+    open(selected: string): void {
+      if (dialog.open) return;
+      const active = doc.activeElement;
+      trigger = active && "focus" in active ? active as HTMLElement | SVGElement : null;
+      projectId = projects.some(({ id }) => id === selected) ? selected : projects[0].id;
+      preset = "custom";
+      instruction.value = "";
+      setText(status, "");
+      paint();
+      dialog.showModal();
+    },
+    update(snapshot: OfficeSnapshot | null, connection: Connection): void {
+      telemetry = { snapshot, connection };
+      if (dialog.open) paint();
+    },
+  };
+}

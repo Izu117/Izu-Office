@@ -1,9 +1,11 @@
 import "./office-board.css";
 import "./flow-map.css";
+import "./neon-composer.css";
 import { createWatchFeed } from "./watch-feed.ts";
 import { boardRooms, boardView, projectDetail, type BoardView, type BrainDetail } from "./board-model.ts";
 import { createFlowMap } from "./flow-map.ts";
 import { mountLegacyNotice } from "./legacy-notice.ts";
+import { createNeonComposer } from "./neon-composer.ts";
 import { routeFor, searchForView, type OfficeView } from "./route.ts";
 import { activityTime } from "./claude-activity.ts";
 import { createEventFeed, eventId, focusIndex, visibleEvents } from "./event-feed.ts";
@@ -37,6 +39,7 @@ document.body.innerHTML = `
     <div class="board-heading">
       <h1>Bảng giao việc</h1>
       <div class="board-heading-meta">
+        <button type="button" class="neon-composer-trigger" aria-haspopup="dialog" aria-controls="neon-composer">Soạn lệnh Neon</button>
         <button type="button" class="board-gates" aria-controls="board-detail-title" hidden></button>
         <p class="board-sync">Chưa nhận dữ liệu.</p>
       </div>
@@ -177,19 +180,25 @@ function resetCopy(button: HTMLButtonElement): void {
   window.clearTimeout(copyTimers.get(button));
   delete button.dataset.copyState;
 }
+let copySeq = 0;
 async function writeClipboard(text: string): Promise<boolean> {
+  const seq = ++copySeq;
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
-    // Older or non-secure contexts: a detached, read-only textarea and the legacy copy command.
+    if (seq !== copySeq) return false;
+    // Keep the temporary textarea inside the active dialog so native modality allows selection.
+    const active = document.activeElement as HTMLElement | SVGElement | null;
+    const host = document.querySelector(".neon-composer[open]") ?? document.body;
     const area = el("textarea", { class: "board-copy-buffer", attrs: { readonly: "", "aria-hidden": "true" } });
     area.value = text;
-    document.body.append(area);
+    host.append(area);
     area.select();
     let done = false;
     try { done = document.execCommand("copy"); } catch { done = false; }
     area.remove();
+    active?.focus({ preventScroll: true });
     return done;
   }
 }
@@ -230,11 +239,19 @@ function paintEvents(): void {
   if (focusedId !== null) buttons()[focusIndex(rows.map((row) => row.id), focusedId, focusedAt)]?.focus({ preventScroll: true });
 }
 
+const composerTrigger = $<HTMLButtonElement>(".neon-composer-trigger");
+const composer = createNeonComposer(writeClipboard, document, composerTrigger);
+composerTrigger.addEventListener("click", () => {
+  composerTrigger.focus({ preventScroll: true });
+  composer.open(selected);
+});
+
 // One page, two layouts. Switching keeps the selection and the poller, and only rewrites the `view` query parameter.
 const flowMap = createFlowMap(select, document, (demo) => {
   if (demo) demoSince = Date.now();
   paintEvents();
-});
+  paintComposerTelemetry();
+}, () => composer.open(selected));
 $(".flow-map").append(flowMap.root);
 let view: OfficeView = routeFor(location.search).view;
 function setView(next: OfficeView, updateUrl: boolean): void {
@@ -248,6 +265,7 @@ function setView(next: OfficeView, updateUrl: boolean): void {
   if (updateUrl) history.replaceState(history.state, "", location.pathname + searchForView(location.search, next) + location.hash);
   paintMap();
   paintEvents();
+  paintComposerTelemetry();
 }
 for (const [id, button] of viewButtons) button.addEventListener("click", () => { if (id !== view) setView(id, true); });
 // Live run/gate badge in the tab title, from real data only (never the preview).
@@ -259,6 +277,10 @@ function paintTitle(): void {
 function paintMap(): void {
   if (view === "map") flowMap.render(feed.connection, feed.snapshot, Date.now(), selected);
   else flowMap.stopMotion();
+}
+
+function paintComposerTelemetry(): void {
+  composer.update(view === "map" && flowMap.demo ? null : feed.snapshot, feed.connection);
 }
 
 let lastView = "";
@@ -345,6 +367,7 @@ function render(): void {
   paintGates();
   paintEvents();
   paintTitle();
+  paintComposerTelemetry();
 }
 
 const feed = createWatchFeed(render);
