@@ -87,7 +87,15 @@ export type FlowMapHandle = {
   stopMotion(): void;
 };
 
-export function createFlowMap(onSelectProject: (id: string) => void, doc: Document = document, onDemoChange?: (demo: boolean) => void, onOpenNeon?: () => void): FlowMapHandle {
+export type FlowMapOptions = {
+  /** Starts with the "Bật tia sáng" opt-in already on (a choice the page restored; this module never stores it). */
+  initialMotionOverride?: boolean;
+  /** Called after each click on the opt-in toggle, with its new value. */
+  onMotionOverrideChange?: (on: boolean) => void;
+};
+
+export function createFlowMap(onSelectProject: (id: string) => void, doc: Document = document, onDemoChange?: (demo: boolean) => void, onOpenNeon?: () => void,
+  { initialMotionOverride = false, onMotionOverrideChange }: FlowMapOptions = {}): FlowMapHandle {
   const svg = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, ...children: Node[]): SVGElementTagNameMap[K] => {
     const node = doc.createElementNS(SVG, tag) as SVGElementTagNameMap[K];
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
@@ -112,7 +120,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   const win = doc.defaultView ?? (typeof window !== "undefined" ? window : undefined);
   const motionQuery = win?.matchMedia?.("(prefers-reduced-motion: reduce)");
   let reducedMotion = Boolean(motionQuery?.matches);
-  let motionOverride = false;
+  let motionOverride = initialMotionOverride;
   // Switching views parks the map until its next render.
   let parked = false;
 
@@ -293,6 +301,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   motionButton.addEventListener("click", () => {
     motionOverride = !motionOverride;
     paintMotion();
+    onMotionOverrideChange?.(motionOverride);
   });
   paintMotion();
 

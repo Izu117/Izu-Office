@@ -11,11 +11,14 @@ import { activityTime } from "./claude-activity.ts";
 import { createEventFeed, eventId, focusIndex, visibleEvents } from "./event-feed.ts";
 import { gatePillEnabled, nextPendingGateProject, pendingGateProjects, sessionStartPrompt, workspacePath } from "./project-actions.ts";
 import { applyTheme, resolveTheme, savedTheme, saveTheme, searchForTheme, type Theme } from "./theme.ts";
+import { resolveMotionOverride, savedMotionOverride, saveMotionOverride, searchForMotion } from "./motion-pref.ts";
+import { keepFocusVisible, resolveShortcut } from "./shortcuts.ts";
 import { tabTitle } from "./tab-title.ts";
 
 // The office page (/, /?scene=board and the retired 2d/v1/v2/studio aliases): read-only, laid out as
 // projects | active projects and latest handoffs | selected project, or (/?view=map) as the signal flow map beside the same
-// selected-project panel. No dispatch, no chat, no writes; the only stored value is the theme choice (theme.ts).
+// selected-project panel. No dispatch, no chat, no writes; the only stored values are the theme choice (theme.ts) and the
+// flow map's motion opt-in (motion-pref.ts).
 const VIEW_TITLES: Record<OfficeView, string> = { board: "Bảng giao việc", map: "Sơ đồ luồng" };
 let theme: Theme = resolveTheme(location.search, savedTheme());
 applyTheme(theme);
@@ -24,8 +27,8 @@ document.body.innerHTML = `
   <header class="board-top">
     <span class="board-brand"><span class="board-mark" aria-hidden="true"></span>Izu Office</span>
     <nav class="board-views" aria-label="Chế độ xem">
-      <button type="button" data-view="board" aria-pressed="true">Bảng giao việc</button>
-      <button type="button" data-view="map" aria-pressed="false">Sơ đồ luồng</button>
+      <button type="button" title="Chuyển Bảng / Sơ đồ (M)" aria-keyshortcuts="M" data-view="board" aria-pressed="true">Bảng giao việc</button>
+      <button type="button" title="Chuyển Bảng / Sơ đồ (M)" aria-keyshortcuts="M" data-view="map" aria-pressed="false">Sơ đồ luồng</button>
     </nav>
     <aside>
       <span class="board-connection" data-state="connecting" role="status"><i aria-hidden="true"></i><span>Đang kết nối</span></span>
@@ -39,8 +42,8 @@ document.body.innerHTML = `
     <div class="board-heading">
       <h1>Bảng giao việc</h1>
       <div class="board-heading-meta">
-        <button type="button" class="neon-composer-trigger" aria-haspopup="dialog" aria-controls="neon-composer">Soạn lệnh Neon</button>
-        <button type="button" class="board-gates" aria-controls="board-detail-title" hidden></button>
+        <button type="button" class="neon-composer-trigger" aria-haspopup="dialog" aria-controls="neon-composer" title="Soạn lệnh Neon (N)" aria-keyshortcuts="N">Soạn lệnh Neon</button>
+        <button type="button" class="board-gates" aria-controls="board-detail-title" title="Nhảy tới dự án có cổng chờ (G)" aria-keyshortcuts="G" hidden></button>
         <p class="board-sync">Chưa nhận dữ liệu.</p>
       </div>
     </div>
@@ -168,11 +171,13 @@ function paintGates(): void {
   gatesPill.disabled = !gatePillEnabled(feed.connection, count);
   gatesPill.dataset.pending = String(count > 0);
 }
-gatesPill.addEventListener("click", () => {
-  if (!gatePillEnabled(feed.connection, pendingGateProjects(projects, feed.snapshot).length)) return;
+function gotoNextGate(): boolean {
+  if (!gatePillEnabled(feed.connection, pendingGateProjects(projects, feed.snapshot).length)) return false;
   const next = nextPendingGateProject(projects, feed.snapshot, selected);
   if (next) select(next);
-});
+  return true;
+}
+gatesPill.addEventListener("click", gotoNextGate);
 
 // Copy helpers for the selected project. Every label is stacked in one grid cell, so the button keeps its width.
 const copyTimers = new Map<HTMLButtonElement, number>();
@@ -251,10 +256,19 @@ const flowMap = createFlowMap(select, document, (demo) => {
   if (demo) demoSince = Date.now();
   paintEvents();
   paintComposerTelemetry();
-}, () => composer.open(selected));
+}, () => composer.open(selected), {
+  initialMotionOverride: resolveMotionOverride(location.search, savedMotionOverride()),
+  onMotionOverrideChange: (on) => {
+    saveMotionOverride(on);
+    const search = searchForMotion(location.search, on);
+    if (search !== location.search) history.replaceState(history.state, "", location.pathname + search + location.hash);
+  },
+});
 $(".flow-map").append(flowMap.root);
 let view: OfficeView = routeFor(location.search).view;
 function setView(next: OfficeView, updateUrl: boolean): void {
+  // Before the outgoing layout is hidden (flow-map.css), pull focus out of it onto the next view's button.
+  keepFocusVisible(document.activeElement, layout.querySelectorAll(next === "board" ? ":scope > .flow-map" : ":scope > nav, :scope > .board-center"), viewButtons.get(next));
   view = next;
   layout.dataset.view = next;
   // The event panel sits under the flow map stage, or at the foot of the board's centre column.
@@ -268,6 +282,29 @@ function setView(next: OfficeView, updateUrl: boolean): void {
   paintComposerTelemetry();
 }
 for (const [id, button] of viewButtons) button.addEventListener("click", () => { if (id !== view) setView(id, true); });
+
+// Single-key shortcuts (shortcuts.ts). A key is consumed only when it actually did something.
+const projectIds = projects.map((room) => room.id);
+// N opens the composer on keyup: Chromium delivers the "n" char after keydown (even after a 0ms timeout), so a textarea focused before release still receives it.
+let pendingComposerKey: string | null = null;
+document.addEventListener("keydown", (event) => {
+  const composerOpen = document.querySelector(".neon-composer[open]") !== null;
+  const action = resolveShortcut(event, { composerOpen, projectIds });
+  if (!action) return;
+  if (action.kind === "next-gate" && !gotoNextGate()) return;
+  // Consumed before acting.
+  event.preventDefault();
+  if (action.kind === "composer") pendingComposerKey = event.key.toLowerCase();
+  else if (action.kind === "toggle-view") setView(view === "map" ? "board" : "map", true);
+  else if (action.kind === "select-project") select(action.projectId);
+});
+document.addEventListener("keyup", (event) => {
+  if (pendingComposerKey === null || event.key.toLowerCase() !== pendingComposerKey) return;
+  pendingComposerKey = null;
+  if (document.querySelector(".neon-composer[open]") === null) composer.open(selected);
+});
+// Alt+Tab mid-press never delivers the keyup here, so a stale N must not open the composer later.
+window.addEventListener("blur", () => { pendingComposerKey = null; });
 // Live run/gate badge in the tab title, from real data only (never the preview).
 function paintTitle(): void {
   const title = tabTitle(feed.connection, feed.snapshot, Date.now(), VIEW_TITLES[view]);

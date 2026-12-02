@@ -355,8 +355,10 @@ test("project actions: the gate pill navigates only on connected data; the copy 
   for (const connection of ["stale", "unavailable", "connecting"]) assert.equal(gatePillEnabled(connection, 2), false, connection);
   const source = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");
   assert.match(source, /gatesPill\.disabled = !gatePillEnabled\(feed\.connection, count\);/);
-  const click = source.slice(source.indexOf('gatesPill.addEventListener("click"'), source.indexOf("// Copy helpers"));
-  assert.match(click, /if \(!gatePillEnabled\(feed\.connection, [^)]*\)\.length\)\) return;/, "a click on stale data is ignored");
+  // The pill click and the G shortcut share gotoNextGate().
+  const click = source.slice(source.indexOf("function gotoNextGate"), source.indexOf("// Copy helpers"));
+  assert.match(click, /if \(!gatePillEnabled\(feed\.connection, [^)]*\)\.length\)\) return false;/, "a click on stale data is ignored");
+  assert.match(click, /gatesPill\.addEventListener\("click", gotoNextGate\);/);
   const copy = source.slice(source.indexOf("for (const button of copyButtons) button.addEventListener"), source.indexOf("// Recent events"));
   assert.ok(copy.indexOf("const project = selected;") < copy.indexOf("await writeClipboard"), "the project is captured before the write");
   assert.ok(copy.indexOf("if (project !== selected) return;") > copy.indexOf("await writeClipboard"), "and checked after it resolves");
