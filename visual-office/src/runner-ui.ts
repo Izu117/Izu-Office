@@ -154,7 +154,7 @@ export function setupRunner(onExecution?: (project: string, state: string) => vo
     // Entry point that does not depend on any task UI: a fixed synthetic draft for the fixture runner
     // (or the BLOCKED approval screen when the backend is not in fixture mode).
     prepareFixture() {
-      show({ id: crypto.randomUUID(), project: "lora", prompt: "Synthetic fixture task. No model call.", seconds: 60 });
+      show({ id: crypto.randomUUID(), project: "auto", prompt: "Synthetic fixture task. No model call.", seconds: 60 });
     },
   };
 }

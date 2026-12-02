@@ -69,7 +69,19 @@ export function boardView(connection: Connection, snapshot: OfficeSnapshot | nul
   return { connection, connectionLabel: connectionText[connection], sync: syncText(snapshot), notice, projects, active, activeSummary, activeEmpty, handoffs, handoffEmpty };
 }
 
-export type ProjectDetail = { id: string; name: string; label: string; tone: Tone; handoff: BoardHandoff | null; rows: [string, string][] };
+/**
+ * The Shared Brain block of the detail panel; null when the watcher sent no valid note for this project. `gates` and
+ * `nextSteps` are null when no handoff was recognized (shown as no data), [] when the handoff lists none.
+ */
+export type BrainDetail = { status: string; updated: string | null; gates: string[] | null; nextSteps: string[] | null };
+export type ProjectDetail = { id: string; name: string; label: string; tone: Tone; handoff: BoardHandoff | null; rows: [string, string][]; brain: BrainDetail | null };
+
+/** A handoff header date reads as dd/MM/yyyy; a file time uses the board's GMT+7 activity format. */
+function brainUpdated(value: string | null, now: number): string | null {
+  if (!value) return null;
+  const date = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return date ? `${date[3]}/${date[2]}/${date[1]}` : activityTime(Date.parse(value), now);
+}
 
 /** The selected project's own desk only. Another project's data never reaches this function. */
 export function projectDetail(room: RoomConfig, connection: Connection, snapshot: OfficeSnapshot | null, now: number): ProjectDetail | null {
@@ -83,5 +95,7 @@ export function projectDetail(room: RoomConfig, connection: Connection, snapshot
     ["Hoạt động Claude gần nhất", facts.claude],
     ["Dữ liệu", facts.sync],
   ];
-  return { id: room.id, name: room.name, label: stateLine(room, connection, snapshot), tone: toneOf(roomState(room, connection, snapshot)), handoff, rows };
+  const note = snapshot?.desks[room.watchKey!]?.sharedBrain;
+  const brain = note ? { status: note.status ?? note.summary[0] ?? "Chưa ghi trạng thái", updated: brainUpdated(note.updatedAt, now), gates: note.gates, nextSteps: note.nextSteps } : null;
+  return { id: room.id, name: room.name, label: stateLine(room, connection, snapshot), tone: toneOf(roomState(room, connection, snapshot)), handoff, rows, brain };
 }

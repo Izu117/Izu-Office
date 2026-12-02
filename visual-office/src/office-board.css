@@ -31,7 +31,9 @@ body.office-board {
 .board-legacy { margin-top:16px; padding:8px 18px; display:flex; align-items:center; justify-content:space-between; gap:16px; border:1px solid #ccd7c5; border-radius:5px; background:var(--active); font-size:17px; }
 .board-legacy button { border:1px solid #ccd7c5; border-radius:5px; background:transparent; padding:4px 14px; }
 
-.board-layout { display:grid; grid-template-columns:270px minmax(620px, 1fr) 425px; gap:44px; margin-top:46px; padding-top:34px; border-top:2px solid var(--ink); align-items:start; }
+/* The center column may shrink to fit (no fixed minimum), so 3 columns + 2 gaps never exceed the content width before the 1400px breakpoint. */
+.board-layout { display:grid; grid-template-columns:270px minmax(0, 1fr) 425px; gap:44px; margin-top:46px; padding-top:34px; border-top:2px solid var(--ink); align-items:start; }
+.board-layout > * { min-width:0; }
 .board-rooms { display:grid; gap:7px; margin-top:20px; }
 .board-rooms button { width:100%; border:1px solid transparent; border-radius:5px; text-align:left; background:transparent; padding:8px 14px; min-height:56px; display:grid; grid-template-columns:auto 1fr; column-gap:10px; align-items:center; }
 .board-rooms button:hover, .board-rooms button[aria-pressed="true"] { background:var(--active); border-color:#ccd7c5; }
@@ -74,6 +76,18 @@ main[data-connection="stale"] .board-latest, main[data-connection="stale"] .boar
 .board-detail dl div { padding:12px 0; display:flex; justify-content:space-between; gap:16px; border-top:1px solid var(--rule); }
 .board-detail dt { color:var(--quiet); font-size:16px; }
 .board-detail dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
+
+/* Shared Brain: static, text-only blocks under the live rows. Long hashes and paths wrap instead of widening the column. */
+.board-brain { margin-top:30px; padding-top:20px; border-top:2px solid var(--ink); display:grid; gap:16px; min-width:0; overflow-wrap:anywhere; }
+.board-brain h4 { margin:0; font-size:15px; font-weight:650; letter-spacing:.01em; color:var(--quiet); }
+.board-brain-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 16px; }
+.board-brain-head time { color:var(--quiet); font-size:15px; font-variant-numeric:tabular-nums; }
+.board-brain-status { font-size:16px; line-height:1.55; }
+.board-brain ul, .board-brain ol { margin:8px 0 0; padding-left:22px; display:grid; gap:6px; font-size:16px; line-height:1.5; }
+.board-brain li::marker { color:var(--quiet); }
+.board-brain-none { margin-top:6px; color:var(--quiet); font-size:16px; }
+.board-brain-gates[data-pending="true"] { padding:12px 14px 13px 16px; border:1px solid #e0cf9f; border-left:4px solid var(--amber); border-radius:5px; background:#fbf3dc; }
+.board-brain-gates[data-pending="true"] h4 { color:var(--amber); }
 
 @media (max-width:1400px) {
   .board-layout { grid-template-columns:200px minmax(0, 1fr) 300px; gap:24px; }

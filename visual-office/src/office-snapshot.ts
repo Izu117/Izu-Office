@@ -21,7 +21,43 @@ export type Desk = {
   atLeast?: { workers: boolean; delegations: boolean };
   /** The project's newest delegation, as supplied by the watcher (merged `lastDelegation` contract); absent when none or malformed. */
   lastDelegation?: Handoff;
+  /** Read-only Shared Brain note for this project (Packet 2); absent when none or malformed. */
+  sharedBrain?: BrainNote;
 };
+/**
+ * `updatedAt` is a date (YYYY-MM-DD, from the handoff header) or a full ISO time (file mtime). `gates` and `nextSteps` are
+ * null when no handoff was recognized (unknown), and [] only when a recognized handoff lists none.
+ */
+export type BrainNote = { status: string | null; updatedAt: string | null; summary: string[]; gates: string[] | null; nextSteps: string[] | null };
+const MAX_BRAIN_TEXT = 240;
+const MAX_BRAIN_ITEMS = 3;
+const BRAIN_DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+const brainText = (value: unknown): string | null | undefined =>
+  value === null || value === undefined ? null : typeof value === "string" && value.trim() && value.length <= MAX_BRAIN_TEXT ? value.trim() : undefined;
+/** undefined = malformed; null = unknown (absent or null), kept apart from a verified empty list. */
+const brainList = (value: unknown): string[] | null | undefined => {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || value.length > MAX_BRAIN_ITEMS) return undefined;
+  const list = value.map(brainText);
+  return list.every((item): item is string => typeof item === "string") ? list : undefined;
+};
+
+/** Only what the detail panel shows. A malformed note is dropped on its own and never invalidates the snapshot. */
+function brainNote(value: unknown): BrainNote | null {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const status = brainText(v.status);
+  const updatedAt = brainText(v.updatedAt);
+  const listed = brainList(v.summary);
+  const gates = brainList(v.gates);
+  const nextSteps = brainList(v.nextSteps);
+  if (status === undefined || updatedAt === undefined || listed === undefined || gates === undefined || nextSteps === undefined) return null;
+  const summary = listed ?? [];
+  if (updatedAt !== null && (!BRAIN_DATE.test(updatedAt) || !Number.isFinite(Date.parse(updatedAt)))) return null;
+  if (!status && !updatedAt && !summary.length && !gates?.length && !nextSteps?.length) return null;
+  return { status, updatedAt, summary, gates, nextSteps };
+}
 export type HandoffOutcome = "pending" | "completed" | "failed" | "killed" | "unknown";
 export type Handoff = { cli: string; mode: "foreground" | "background"; launchedAt: number; live: boolean; outcome: HandoffOutcome };
 const HANDOFF_OUTCOMES: readonly unknown[] = ["pending", "completed", "failed", "killed", "unknown"];
@@ -69,8 +105,10 @@ export function officeSnapshot(value: unknown, receivedAt: number, keys: readonl
     const state: DeskState = seenWorkers || seenDelegations ? "running" : claude.active ? "recent" : partialDesk ? "partial" : "quiet";
     const lastActivity = typeof claude.lastActivity === "string" ? Date.parse(claude.lastActivity) : NaN;
     const last = handoff((project as { lastDelegation?: unknown }).lastDelegation);
+    const brain = brainNote((project as { sharedBrain?: unknown }).sharedBrain);
     desks[id] = { state, recent: claude.active, ...(Number.isFinite(lastActivity) ? { lastActivityAt: lastActivity } : {}), workers, delegations: runningDelegations,
       ...(last ? { lastDelegation: last } : {}),
+      ...(brain ? { sharedBrain: brain } : {}),
       ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed } } : {}),
       ...(atLeast.workers || atLeast.delegations ? { atLeast } : {}) };
   }

@@ -12,7 +12,7 @@ const runningRoomIds = (connection, snapshot) => boardView(connection, snapshot,
 
 const room = (id) => rooms.find((item) => item.id === id);
 const payload = (patch = {}) => {
-  const projects = Object.fromEntries([...watchKeys, "izu"].map((id) => [id, { claude: { active: false }, agents: [], delegations: [] }]));
+  const projects = Object.fromEntries(watchKeys.map((id) => [id, { claude: { active: false }, agents: [], delegations: [] }]));
   for (const [id, change] of Object.entries(patch)) Object.assign(projects[id], change);
   return { observedAt: "2026-11-18T06:30:00Z", projects };
 };
@@ -20,15 +20,15 @@ const snap = (patch) => officeSnapshot(payload(patch), 0);
 const running = { agents: [{ state: "running" }] };
 
 test("each watched room reports its own running state, two rooms at once, and the workshop never does", () => {
-  const both = snap({ lora: running, auto: { delegations: [{ state: "running" }] } });
-  assert.deepEqual(runningRoomIds("connected", both), ["lora", "auto"]);
+  const both = snap({ cotk: running, auto: { delegations: [{ state: "running" }] } });
+  assert.deepEqual(runningRoomIds("connected", both), ["cotk", "auto"]);
   assert.deepEqual(runningRoomIds("connected", snap({})), []);
   assert.deepEqual(runningRoomIds("connected", snap({ hoc: { claude: { active: true } } })), [], "recent is not running");
   assert.equal(roomState(room("unassigned"), "connected", both), "unassigned");
 });
 
 test("stale or unavailable data clears every running claim", () => {
-  const live = snap({ lora: running, hoc: running, auto: running });
+  const live = snap({ cotk: running, hoc: running, auto: running });
   assert.equal(runningRoomIds("connected", live).length, 3);
   for (const connection of ["stale", "unavailable", "connecting"]) {
     assert.deepEqual(runningRoomIds(connection, live), []);
@@ -45,9 +45,9 @@ test("a delegation-only run is never called a worker, and partial counts keep th
   assert.deepEqual(deskFacts(room("auto"), delegationOnly, 0).workers, "0");
   assert.equal(deskFacts(room("auto"), delegationOnly, 0).delegations, "1");
 
-  const lowerBound = snap({ lora: { agents: [{ state: "running" }, { state: "running" }], partial: ["agents"] } });
-  assert.equal(stateLine(room("lora"), "connected", lowerBound), "Ít nhất 2 agent con đang chạy");
-  assert.equal(deskFacts(room("lora"), lowerBound, 0).workers, "Ít nhất 2");
+  const lowerBound = snap({ cotk: { agents: [{ state: "running" }, { state: "running" }], partial: ["agents"] } });
+  assert.equal(stateLine(room("cotk"), "connected", lowerBound), "Ít nhất 2 agent con đang chạy");
+  assert.equal(deskFacts(room("cotk"), lowerBound, 0).workers, "Ít nhất 2");
 
   const unreadable = snap({ hoc: { agents: [], partial: ["agents"] } });
   assert.equal(deskFacts(room("hoc"), unreadable, 0).workers, "Không đọc được");
@@ -58,8 +58,8 @@ test("a delegation-only run is never called a worker, and partial counts keep th
 });
 
 test("the shared facts keep the daily wording, and the workshop shows only its placeholder", () => {
-  const live = snap({ lora: { claude: { active: true, lastActivity: "2026-11-18T06:29:00Z" } } });
-  const facts = deskFacts(room("lora"), live, Date.parse("2026-11-18T06:30:00Z"));
+  const live = snap({ cotk: { claude: { active: true, lastActivity: "2026-11-18T06:29:00Z" } } });
+  const facts = deskFacts(room("cotk"), live, Date.parse("2026-11-18T06:30:00Z"));
   assert.equal(facts.claude, "13:29");
   assert.match(facts.sync, /^Đồng bộ lúc \d{2}:\d{2}:\d{2} \(GMT\+7\)$/);
   assert.equal(deskFacts(room("hoc"), null, 0).sync, "Chưa nhận dữ liệu.");
@@ -151,8 +151,8 @@ test("Hốc List background task: ack is not completion, lost evidence is unknow
     "Giao việc gần nhất · Claude → OpenCode CLI · 15:28 · Đã báo hoàn tất",
   ]);
   assert.equal(seen[0].includes("hoàn tất"), false, "the acknowledgement never shows completion");
-  // Selecting LoRA or the workshop never shows Hốc List's handoff, and the data is still there for Hốc List.
-  for (const id of ["lora", "auto", "unassigned"]) assert.equal(line(id, "connected", h.feed.snapshot), null, id);
+  // Selecting COTK or the workshop never shows Hốc List's handoff, and the data is still there for Hốc List.
+  for (const id of ["cotk", "auto", "unassigned"]) assert.equal(line(id, "connected", h.feed.snapshot), null, id);
   assert.ok(line("hoc", "connected", h.feed.snapshot));
 });
 

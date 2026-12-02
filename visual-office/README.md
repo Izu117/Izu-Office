@@ -6,6 +6,11 @@ current activity in text below the floor plan.
 
 ## Run on Windows
 
+The **Izu Office** desktop shortcut opens `Open-VisualOffice.ps1`. It shows whether
+the local server is running and lets you start it, open the board, or stop it.
+Closing the control window leaves the server running. The control window uses the
+existing launcher and disables both buttons if another process is using port 4173.
+
 From the Izu Office repository root, use Node.js 22.18 or newer.
 
 ```powershell
@@ -26,14 +31,14 @@ lists the relative paths, says how to refresh the lab, and exits with code **3**
 The running server and the lab are never changed by this check.
 
 Daily launch: `.\visual-office\Start-VisualOffice.ps1`, then open
-[Izu Office on localhost](http://127.0.0.1:4173/). Old scene bookmarks also open
-2D. The explicit `?phase4a-runner` and `?phase4a-smoke` entries open a separate
-runner page. Stop Vite
+[Izu Office on localhost](http://127.0.0.1:4173/). The Work Board is the only daily
+view; old scene bookmarks open the board. The explicit `?phase4a-runner` and
+`?phase4a-smoke` entries open a separate runner page. Stop Vite
 with Ctrl+C in its terminal. The script stages source and dependencies under
 `runs/phase3a-lab/app`.
 
-The [2D office](http://127.0.0.1:4173/) has fixed desks for the
-three projects and Izu Office. Select a desk to inspect its last observed activity.
+The [Work Board](http://127.0.0.1:4173/) lists the six watched projects
+(`hoc`, `cotk`, `davinci`, `auto`, `ocr`, `izu`). Select a project to inspect its last observed activity.
 Its connection badge separates a quiet office from stale or unavailable data.
 See the [2D quickstart](../specs/007-office-2d/quickstart.md) and the
 [migration handoff](../specs/007-office-2d/handoff.md) for live verification and
@@ -56,10 +61,10 @@ npm.cmd --prefix .\runs\phase3a-lab\app run build
 python -B -m unittest discover -s tests
 ```
 
-The JavaScript tests cover watcher projection, 2D entry routing and the runner.
-The chibi source remains in the repository for reference. The viewer and
-runner load neither the chibi renderer nor its art, and the build excludes
-the old public asset directory.
+The JavaScript tests cover watcher projection, the work board, entry routing and the runner.
+The retired 2D/Chibi (Pixi) renderer source has been removed from the repository,
+and the launcher clears it from an older staged lab. The board and runner load
+none of the old art, and the build excludes the old public asset directory.
 
 See [third-party attribution](THIRD_PARTY.md) for the historical renderer and art.
 
@@ -78,9 +83,17 @@ nghĩa là watcher đang ghi nhận agent con hoặc lượt giao việc đang c
 Khi nguồn gián đoạn, phòng hiện **Chưa có dữ liệu** và ô chi tiết đánh
 dấu bản ghi cuối nếu có. Chọn phòng để xem số agent con và lượt giao việc.
 
-- LoRA dùng checkout `G:\AI-Workstation\Projects\LoRA` của `LoRA-training`.
-- Hốc List dùng checkout `G:\AI-Workstation\Projects\Hoc-List` (chỉ đọc).
-- Auto dùng checkout `G:\AI-Workstation\Projects\COTK-Auto-Bot`.
+Bảng theo dõi 6 dự án (`watchRoots` trong `session-watch.mjs`, chỉ đọc):
+
+- Hốc List: `G:\AI-Workstation\Projects\Hoc-List` (chỉ đọc).
+- COTK: `G:\AI-Workstation\Projects\COTK`.
+- Davinci-Edit: `G:\AI-Workstation\LocalAI\Davinci-edit` (không phải Git checkout, chỉ theo dõi).
+- Auto Bot: `G:\AI-Workstation\Projects\COTK-Auto-Bot`.
+- OCR: `G:\AI-Workstation\Projects\OCR`.
+- Izu Office: `G:\AI-Workstation\Izu Office`.
+
+Runner Phase 4A chỉ nhận 2 gốc trong `cli-bridge.mjs` (`hoc`, `auto`); theo dõi một dự án
+không biến nó thành đích chạy. LoRA đã hủy và không còn trên bảng.
 
 ## Phase 4A · Codex chạy nền
 

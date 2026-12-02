@@ -91,6 +91,49 @@ test("a missing required file and a partial manual sync are both reported", () =
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+// Runs the launcher's own $retired list and removal loop (both extracted by the parser) against a temporary fake
+// staged lab, with $app pointed at it. The real lab under runs/phase3a-lab/app is never touched.
+const cleanupHarness = `
+param([string]$Launcher, [string]$Lab)
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Launcher, [ref]$null, [ref]$null)
+$retiredAst = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$retired' }, $true)
+$loop = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.ForEachStatementAst] -and $n.Condition.Extent.Text -eq '$retired' }, $true)
+$app = $Lab
+$retired = Invoke-Expression $retiredAst.Right.Extent.Text
+Invoke-Expression $loop.Extent.Text
+ConvertTo-Json -Compress -InputObject @($retired)
+`;
+const RETIRED = ["src/vendor", "src/main.ts", "src/style.css", "src/demo.ts", "src/rail-toggle.ts", "src/activity-scene.ts", "src/layout.ts",
+  "src/lighting.ts", "src/ambient-motion.ts", "src/workstations.ts", "src/sharp-scale.ts", "src/day-night.ts", "src/idle-behavior.ts",
+  "src/wall-clock.ts", "src/scene-v2.ts", "tests/scene-v2.test.mjs", "tests/layout.test.mjs", "tests/walk-motion.test.mjs",
+  "public/static/props/dais.png", "public/static/props/plant_small.png"];
+const LIVE = ["src/entry.ts", "src/route.ts", "src/runner-page.ts", "src/office-board.ts", "src/legacy-notice.ts", "src/presence.ts"];
+
+test("the retired 2D/Pixi files stay out of the checkout, and the launcher removes them from an older staged lab", () => {
+  const checkout = dirname(launcher);
+  for (const gone of RETIRED) assert.equal(existsSync(join(checkout, gone)), false, gone + " stays removed from the checkout");
+  for (const live of LIVE) assert.equal(existsSync(join(checkout, live)), true, live + " is live");
+
+  const root = mkdtempSync(join(tmpdir(), "izu-lab-cleanup-"));
+  try {
+    const lab = join(root, "app");
+    const stale = [...RETIRED.filter((name) => name !== "src/vendor"), "src/vendor/office-ai/renderer/OfficeScene.ts"];
+    const kept = [...LIVE, "public/static/props/arcade.png", "tests/board.test.mjs"];
+    for (const name of [...stale, ...kept]) {
+      mkdirSync(dirname(join(lab, name)), { recursive: true });
+      writeFileSync(join(lab, name), name);
+    }
+    const script = join(root, "cleanup.ps1");
+    writeFileSync(script, cleanupHarness);
+    const listed = JSON.parse(execFileSync("pwsh", ["-NoProfile", "-File", script, "-Launcher", launcher, "-Lab", lab], { encoding: "utf8" }).trim());
+    for (const gone of RETIRED) {
+      assert.ok(listed.includes(gone), gone + " is in $retired");
+      assert.equal(existsSync(join(lab, gone)), false, gone + " is removed from the staged lab");
+    }
+    for (const live of kept) assert.equal(readFileSync(join(lab, live), "utf8"), live, live + " is left alone");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("the launcher exits 3 for drift only inside the verified-lab branch and keeps its other branches", () => {
   const text = readFileSync(launcher, "utf8").replace(/\r\n/g, "\n");
   assert.match(text, /\$labDriftExit = 3/);

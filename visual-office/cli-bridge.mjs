@@ -4,8 +4,9 @@ import { homedir } from "node:os";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Phase 4A runner allowlist: only the approved runner roots. The watched board projects live in session-watch.mjs
+// (watchRoots) and never widen this list. Every root still has to pass verifyGitRoot.
 const projects = new Map([
-  ["lora", "G:\\AI-Workstation\\Projects\\LoRA"],
   ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
   ["auto", "G:\\AI-Workstation\\Projects\\COTK-Auto-Bot"],
 ]);

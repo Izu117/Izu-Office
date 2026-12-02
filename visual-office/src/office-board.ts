@@ -1,6 +1,6 @@
 import "./office-board.css";
 import { createWatchFeed } from "./watch-feed.ts";
-import { boardRooms, boardView, projectDetail, type BoardView } from "./board-model.ts";
+import { boardRooms, boardView, projectDetail, type BoardView, type BrainDetail } from "./board-model.ts";
 import { mountLegacyNotice } from "./legacy-notice.ts";
 import { routeFor } from "./route.ts";
 
@@ -153,7 +153,23 @@ function paintDetail(): void {
     el("h3", { text: detail.name }),
     el("p", { class: "board-status", text: detail.label, data: { state: detail.tone } }),
     el("dl", {}, ...detail.rows.map(([term, value]) => el("div", {}, el("dt", { text: term }), el("dd", { text: value })))),
+    brainSection(detail.brain),
   );
+}
+
+// Shared Brain notes for the selected project only (read-only, already sanitized by the watcher). Text only, no links.
+function brainSection(brain: BrainDetail | null): HTMLElement {
+  const head = el("div", { class: "board-brain-head" }, el("h4", { text: "Trạng thái Shared Brain" }));
+  if (!brain) return el("section", { class: "board-brain", attrs: { "aria-label": "Shared Brain" } }, head, el("p", { class: "board-brain-none", text: "Chưa có dữ liệu Shared Brain" }));
+  if (brain.updated) head.append(el("time", { text: "Cập nhật " + brain.updated }));
+  // null: no recognized handoff, so the list is unknown rather than empty.
+  const list = (tag: "ul" | "ol", items: string[] | null, empty: string) =>
+    items?.length ? el(tag, {}, ...items.map((item) => el("li", { text: item }))) : el("p", { class: "board-brain-none", text: items ? empty : "Chưa có dữ liệu" });
+  return el("section", { class: "board-brain", attrs: { "aria-label": "Shared Brain" } },
+    head,
+    el("p", { class: "board-brain-status", text: brain.status }),
+    el("div", { class: "board-brain-gates", data: { pending: String((brain.gates?.length ?? 0) > 0) } }, el("h4", { text: "Cổng đang chờ" }), list("ul", brain.gates, "Không có")),
+    el("div", { class: "board-brain-next" }, el("h4", { text: "Bước tiếp theo" }), list("ol", brain.nextSteps, "Chưa ghi")));
 }
 
 function render(): void {

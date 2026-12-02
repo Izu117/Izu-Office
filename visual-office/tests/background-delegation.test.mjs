@@ -11,7 +11,7 @@ import * as watch from "../session-watch.mjs";
 // tool_result whose toolUseResult carries backgroundTaskId, and later a user record with origin.kind "task-notification".
 // No real transcript is used; the sentinels below must never reach a payload.
 const { watchProjects, parseTranscriptTail } = watch;
-const ROOTS = new Map([["lora", "lora-project"], ["hoc", "hoc-project"], ["auto", "auto-project"]]);
+const ROOTS = new Map(["hoc", "cotk", "davinci", "auto", "ocr", "izu"].map((id) => [id, id + "-project"]));
 const SESSION = "20000000-0000-4000-8000-000000000002";
 const COMMAND_SENTINEL = "COMMAND_SENTINEL_XYZ";
 const SUMMARY_SENTINEL = "SUMMARY_SENTINEL_XYZ";
@@ -164,7 +164,7 @@ test("BG7: the summary carries no command, prompt, output, path, task id or mode
   assert.deepEqual(Object.keys(summary).sort(), ["caller", "cli", "launchedAt", "live", "mode", "notifiedAt", "outcome", "reportDelivery", "returnedAt"]);
   assert.equal(/model|flash|deepseek|opencode-go|path|command/i.test(JSON.stringify(summary)), false);
   assert.equal(summary.reportDelivery, "unverified");
-  assert.equal("lastDelegation" in observed.projects.lora, false, "optional: absent when the project has no delegation");
+  assert.equal("lastDelegation" in observed.projects.cotk, false, "optional: absent when the project has no delegation");
 });
 
 test("BG8: existing consumers stay compatible and a pending background call counts only while live", () => {

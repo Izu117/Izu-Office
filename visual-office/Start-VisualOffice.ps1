@@ -7,7 +7,8 @@ $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'runs/phase3a-lab/app'
 $items = 'package.json', 'package-lock.json', 'tsconfig.json', 'index.html', 'src', 'tests',
     'vite.config.mjs', 'cli-bridge.mjs', 'Test-ClaudeProcess.ps1',
-    'runner-host.py', 'background-runner.mjs', 'session-watch.mjs', 'agent-activity.mjs', 'codex-activity.mjs'
+    'runner-host.py', 'background-runner.mjs', 'session-watch.mjs', 'agent-activity.mjs', 'codex-activity.mjs',
+    'shared-brain-reader.mjs'
 # Exit codes: 0 launched or already running with a matching lab; 1 any failure (throw); 3 already running, but the
 # lab differs from this checkout (read-only report, nothing was touched).
 $labDriftExit = 3
@@ -70,11 +71,20 @@ if ($listener) {
     throw "Port $port is in use by PID $($listener.OwningProcess) ($ownerName), which is not the Izu Office lab server. It was left running and nothing was copied. Stop it yourself or free the port, then rerun."
 }
 New-Item -ItemType Directory -Path $app -Force | Out-Null
-# Files retired by spec 005 step 1. Remove them from an older staged copy so stale modules and tests cannot run.
+# Files retired by spec 005 step 1 and by the 2D/Pixi renderer removal. Remove them from an older staged copy so
+# stale modules and tests cannot run.
 $retired = 'deepseek-bridge.mjs', 'Open-ProjectCli.ps1', 'src/task-queue.ts', 'src/worker-pool.ts',
-    'tests/activity-feed.test.mjs', 'tests/deepseek-bridge.test.mjs', 'tests/deepseek-ui.test.mjs', 'tests/fixtures/stub-opencode.mjs'
+    'tests/activity-feed.test.mjs', 'tests/deepseek-bridge.test.mjs', 'tests/deepseek-ui.test.mjs', 'tests/fixtures/stub-opencode.mjs',
+    'src/vendor', 'src/main.ts', 'src/style.css', 'src/demo.ts', 'src/rail-toggle.ts', 'src/activity-scene.ts', 'src/layout.ts',
+    'src/lighting.ts', 'src/ambient-motion.ts', 'src/workstations.ts', 'src/sharp-scale.ts', 'src/day-night.ts',
+    'src/idle-behavior.ts', 'src/wall-clock.ts', 'src/scene-v2.ts',
+    'tests/accent.test.mjs', 'tests/ambient-motion.test.mjs', 'tests/activity-scene.test.mjs', 'tests/day-night.test.mjs',
+    'tests/idle-behavior.test.mjs', 'tests/layout.test.mjs', 'tests/lighting.test.mjs', 'tests/props.test.mjs',
+    'tests/scene-paths.test.mjs', 'tests/scene-v2.test.mjs', 'tests/sharp-scale.test.mjs', 'tests/variants.test.mjs',
+    'tests/walk-motion.test.mjs', 'tests/wall-clock.test.mjs', 'tests/walls.test.mjs', 'tests/workstations.test.mjs',
+    'public/static/props/dais.png', 'public/static/props/plant_small.png'
 foreach ($file in $retired) {
-    Remove-Item -LiteralPath (Join-Path $app $file) -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $app $file) -Recurse -Force -ErrorAction SilentlyContinue
 }
 foreach ($item in $items) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination $app -Recurse -Force

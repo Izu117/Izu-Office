@@ -4,21 +4,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { projectRoots } from "../cli-bridge.mjs";
+import { AgentActivity } from "../agent-activity.mjs";
+import { projectRoots, verifyGitRoot } from "../cli-bridge.mjs";
+import { CodexActivity } from "../codex-activity.mjs";
 import { execFileSync } from "node:child_process";
 import { officeSnapshot } from "../src/office-snapshot.ts";
-import { parseTranscriptTail, parseWorktreeList, pathIdentity, sessionWatch, watchProjects, watchRoots } from "../session-watch.mjs";
+import { watchKeys } from "../src/office-rooms.ts";
+import { parseTranscriptTail, parseWorktreeList, pathIdentity, sessionWatch as liveSessionWatch, watchProjects as liveWatchProjects, watchRoots } from "../session-watch.mjs";
+
+// Unit fixtures never read the host's real Shared Brain or ~/.codex; a test that targets either passes its own.
+const ISOLATED = { sharedBrain: null, codex: null };
+const watchProjects = (options) => liveWatchProjects({ ...ISOLATED, ...options });
+const sessionWatch = (options) => liveSessionWatch({ ...ISOLATED, ...options });
 
 // Synthetic fixtures only; every test injects its own claudeHome under os.tmpdir().
 const iso = (ms) => new Date(ms).toISOString();
 const line = (record) => JSON.stringify(record) + "\n";
 const projectDir = (home, root) => join(home, "projects", root.replace(/[^a-z0-9_-]/gi, "-"));
 
-const FIXTURE_ROOTS = new Map([
-  ["lora", "lora-project"],
-  ["hoc", "hoc-project"],
-  ["auto", "auto-project"],
-]);
+// The six watched keys, in room order, each on a synthetic relative root.
+const KEYS = ["hoc", "cotk", "davinci", "auto", "ocr", "izu"];
+const FIXTURE_ROOTS = new Map(KEYS.map((id) => [id, id + "-project"]));
 
 const SESSION = "10000000-0000-4000-8000-000000000001";
 
@@ -57,9 +63,8 @@ function writeTranscript(home, root, records, mtimeMs) {
   return file;
 }
 
-test("projectRoots exposes the allowlist unchanged", () => {
+test("projectRoots exposes the runner allowlist unchanged", () => {
   assert.deepEqual([...projectRoots], [
-    ["lora", "G:\\AI-Workstation\\Projects\\LoRA"],
     ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
     ["auto", "G:\\AI-Workstation\\Projects\\COTK-Auto-Bot"],
   ]);
@@ -68,16 +73,16 @@ test("projectRoots exposes the allowlist unchanged", () => {
 test("A1: a fresh transcript marks only its own project active, then goes idle", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-watch-a1-"));
   const now = Date.now();
-  const file = writeTranscript(home, "lora-project", [assistant("git status", { id: "x", at: now })], now);
+  const file = writeTranscript(home, "cotk-project", [assistant("git status", { id: "x", at: now })], now);
   const active = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now });
-  assert.equal(active.projects.lora.claude.active, true);
-  assert.equal(active.projects.lora.claude.sessions, 1);
+  assert.equal(active.projects.cotk.claude.active, true);
+  assert.equal(active.projects.cotk.claude.sessions, 1);
   assert.equal(active.projects.hoc.claude.active, false);
   assert.equal(active.projects.auto.claude.active, false);
 
   utimesSync(file, new Date(now - 120001), new Date(now - 120001));
   const idle = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now });
-  assert.equal(idle.projects.lora.claude.active, false);
+  assert.equal(idle.projects.cotk.claude.active, false);
 });
 
 test("A2: delegation targets, running/ended, TASK labels, redaction and length cap", () => {
@@ -86,7 +91,7 @@ test("A2: delegation targets, running/ended, TASK labels, redaction and length c
   const secret = "sk-live-0123456789abcdef0123456789abcdef";
   const longLabel = "word ".repeat(60).trim();
 
-  const solCommand = 'codex exec --json -m gpt-6.1-sol "\\nTASK: Xây dựng trainer LoRA\\nCANARY_PROMPT_BODY token=' + secret + '"';
+  const solCommand = 'codex exec --json -m gpt-6.1-sol "\\nTASK: Xây dựng trainer COTK\\nCANARY_PROMPT_BODY token=' + secret + '"';
   const ds1Command = 'opencode run --standalone --agent build "\nTASK: Chạy DeepSeek\nđọc code"';
   const gem1Command = 'agy "\nTASK: Vẽ hình minh hoạ\nmột con diều xanh"';
   const ds2Command = '& "C:\\apps\\opencode-cli.exe" run "\nTASK: Chạy Pro\ndeepseek pro task"';
@@ -104,13 +109,13 @@ test("A2: delegation targets, running/ended, TASK labels, redaction and length c
     assistant(longCommand, { id: "long1", at: now + 7 }),
     assistant(redactCommand, { id: "redact1", at: now + 8 }),
   ];
-  writeTranscript(home, "lora-project", records, now + 8);
+  writeTranscript(home, "cotk-project", records, now + 8);
   const observed = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: now + 8 });
-  const delegations = observed.projects.lora.delegations;
+  const delegations = observed.projects.cotk.delegations;
   const byId = (id) => delegations.find((d) => d.id === id);
 
   assert.equal(byId("sol1").target, "sol");
-  assert.equal(byId("sol1").label, "Xây dựng trainer LoRA");
+  assert.equal(byId("sol1").label, "Xây dựng trainer COTK");
   assert.equal(byId("sol1").state, "running");
   assert.equal("ok" in byId("sol1"), false);
 
@@ -142,15 +147,15 @@ test("A2: delegation targets, running/ended, TASK labels, redaction and length c
 test("A3: two simultaneous sessions in two projects show independent delegations", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-watch-a3-"));
   const now = Date.now();
-  writeTranscript(home, "lora-project", [assistant('codex exec "\nTASK: LoRA\nbody"', { id: "sol-lora", at: now })], now);
+  writeTranscript(home, "cotk-project", [assistant('codex exec "\nTASK: COTK\nbody"', { id: "sol-cotk", at: now })], now);
   writeTranscript(home, "hoc-project", [assistant('opencode run "\nTASK: Hốc\nbody"', { id: "ds-hoc", at: now })], now);
   const observed = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now });
 
-  assert.equal(observed.projects.lora.claude.active, true);
+  assert.equal(observed.projects.cotk.claude.active, true);
   assert.equal(observed.projects.hoc.claude.active, true);
   assert.equal(observed.projects.auto.claude.active, false);
-  assert.equal(observed.projects.lora.delegations[0].target, "sol");
-  assert.equal(observed.projects.lora.delegations[0].id, "sol-lora");
+  assert.equal(observed.projects.cotk.delegations[0].target, "sol");
+  assert.equal(observed.projects.cotk.delegations[0].id, "sol-cotk");
   assert.equal(observed.projects.hoc.delegations[0].target, "deepseek");
   assert.equal(observed.projects.hoc.delegations[0].id, "ds-hoc");
 });
@@ -169,12 +174,12 @@ test("parseTranscriptTail drops the first line only when not fromStart", () => {
 test("a running delegation in a now-idle session is reported ended without ok", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-watch-idle-"));
   const now = Date.now();
-  writeTranscript(home, "lora-project", [
+  writeTranscript(home, "cotk-project", [
     assistant('codex exec "\nTASK: đang chạy\nbody"', { id: "run1", at: now - 180000 }),
   ], now - 180000);
   const observed = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now });
-  assert.equal(observed.projects.lora.claude.active, false);
-  const run = observed.projects.lora.delegations.find((d) => d.id === "run1");
+  assert.equal(observed.projects.cotk.claude.active, false);
+  const run = observed.projects.cotk.delegations.find((d) => d.id === "run1");
   assert.equal(run.state, "ended");
   assert.equal("ok" in run, false);
 });
@@ -202,19 +207,19 @@ test("A5: huge files are tail-read only, and malformed/missing/unreadable inputs
   assert.equal(hoc.delegations.find((d) => d.id === "ok").target, "sol");
 
   // 2 MiB file: only the last 256 KiB is read, so an early delegation is never seen.
-  const loraDir = projectDir(home, "lora-project");
-  mkdirSync(loraDir, { recursive: true });
-  const big = join(loraDir, "big.jsonl");
+  const cotkDir = projectDir(home, "cotk-project");
+  mkdirSync(cotkDir, { recursive: true });
+  const big = join(cotkDir, "big.jsonl");
   const head = line(assistant("echo head", { id: "head", at: now }));
   const early = line(assistant('codex exec "\nTASK: early\nbody"', { id: "early", at: now + 1 }));
   const late = line(assistant('opencode run "\nTASK: late\nbody"', { id: "late", at: now + 2 }));
   const filler = Buffer.alloc(2 * 1024 * 1024, 0x61); // 2 MiB of garbage, no newline
   writeFileSync(big, Buffer.concat([Buffer.from(head), Buffer.from(early), filler, Buffer.from("\n"), Buffer.from(late)]));
   utimesSync(big, new Date(now + 2), new Date(now + 2));
-  const lora = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: now + 2 }).projects.lora;
-  assert.equal(lora.claude.active, true);
-  assert.equal(lora.delegations.find((d) => d.id === "early"), undefined);
-  assert.equal(lora.delegations.find((d) => d.id === "late").target, "deepseek");
+  const cotk = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: now + 2 }).projects.cotk;
+  assert.equal(cotk.claude.active, true);
+  assert.equal(cotk.delegations.find((d) => d.id === "early"), undefined);
+  assert.equal(cotk.delegations.find((d) => d.id === "late").target, "deepseek");
 
   // Empty dir, missing dir and a file where a directory is expected all stay sane.
   mkdirSync(projectDir(home, "auto-project"), { recursive: true });
@@ -223,7 +228,7 @@ test("A5: huge files are tail-read only, and malformed/missing/unreadable inputs
 
   const homeMissing = mkdtempSync(join(tmpdir(), "izu-watch-a5-missing-"));
   const missing = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: homeMissing, now });
-  assert.deepEqual(missing.projects.lora, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null });
+  assert.deepEqual(missing.projects.cotk, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null });
 
   const homeFile = mkdtempSync(join(tmpdir(), "izu-watch-a5-file-"));
   mkdirSync(join(homeFile, "projects"));
@@ -252,12 +257,12 @@ function middleware(options) {
 test("watch middleware is loopback-only, GET-only and exact-host/origin", async () => {
   const home = mkdtempSync(join(tmpdir(), "izu-watch-mw-"));
   const now = Date.now();
-  writeTranscript(home, "lora-project", [assistant("git status", { id: "mw", at: now })], now);
+  writeTranscript(home, "cotk-project", [assistant("git status", { id: "mw", at: now })], now);
   const call = middleware({ roots: FIXTURE_ROOTS, claudeHome: home, now });
 
   const ok = await call();
   assert.equal(ok.code, 200);
-  assert.deepEqual(Object.keys(ok.response.projects), ["lora", "hoc", "auto"]);
+  assert.deepEqual(Object.keys(ok.response.projects), KEYS);
   assert.equal(typeof ok.response.observedAt, "string");
 
   const noOrigin = await call({ omitOrigin: true });
@@ -292,13 +297,83 @@ test("real-world command shapes: shell variables, compound commands, wrappers; h
   cases.forEach(([command, target], index) => assert.equal(byId.get("t" + index), target, command));
 });
 
-test("Izu Office is watched (hub room) but the runner allowlist stays three roots; its transcript dir matches the real folder name", () => {
-  assert.deepEqual([...watchRoots.keys()], ["lora", "hoc", "auto", "izu"]);
-  assert.equal(watchRoots.get("izu"), "G:\\AI-Workstation\\Izu Office");
-  assert.deepEqual([...projectRoots.keys()], ["lora", "hoc", "auto"]);
+test("all six projects are watched and match the board's watch keys, but only hoc and auto are runner roots", () => {
+  assert.deepEqual([...watchRoots], [
+    ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
+    ["cotk", "G:\\AI-Workstation\\Projects\\COTK"],
+    ["davinci", "G:\\AI-Workstation\\LocalAI\\Davinci-edit"],
+    ["auto", "G:\\AI-Workstation\\Projects\\COTK-Auto-Bot"],
+    ["ocr", "G:\\AI-Workstation\\Projects\\OCR"],
+    ["izu", "G:\\AI-Workstation\\Izu Office"],
+  ]);
+  assert.deepEqual([...watchRoots.keys()], [...watchKeys], "/__izu/watch serves exactly the keys the board requires");
+  assert.deepEqual([...projectRoots.keys()], ["hoc", "auto"]);
+  for (const [id, root] of projectRoots) assert.equal(watchRoots.get(id), root, id + " watches its runner root");
   assert.equal(watchRoots.get("izu").replace(/[^a-z0-9_-]/gi, "-"), "G--AI-Workstation-Izu-Office");
+  assert.equal(watchRoots.get("davinci").replace(/[^a-z0-9_-]/gi, "-"), "G--AI-Workstation-LocalAI-Davinci-edit");
   const observed = watchProjects({ claudeHome: mkdtempSync(join(tmpdir(), "izu-watch-izu-")) });
-  assert.deepEqual(Object.keys(observed.projects), ["lora", "hoc", "auto", "izu"]);
+  assert.deepEqual(Object.keys(observed.projects), KEYS);
+});
+
+test("a non-Git project root (davinci) is watched as a plain folder: no worktrees, no partial marker, no throw", (t) => {
+  const prerequisite = gitPrerequisite();
+  if (prerequisite.skip) {
+    t.skip(prerequisite.skip);
+    return;
+  }
+  // A plain folder outside any repository, like G:\AI-Workstation\LocalAI\Davinci-edit today, plus a sibling whose
+  // name only starts with the same text. Both homes are synthetic: the real ~/.claude and ~/.codex are never read.
+  const base = mkdtempSync(join(tmpdir(), "izu davinci plain-"));
+  const plain = join(base, "Davinci-edit");
+  const sibling = join(base, "Davinci-edit-copy");
+  mkdirSync(plain);
+  mkdirSync(sibling);
+  assert.throws(() => execFileSync("git", ["-C", plain, "rev-parse", "--show-toplevel"], { stdio: "ignore" }), "the fixture is not inside a Git checkout");
+  const claudeHome = mkdtempSync(join(tmpdir(), "izu-watch-davinci-claude-"));
+  const codexHome = mkdtempSync(join(tmpdir(), "izu-watch-davinci-codex-"));
+  const now = Date.now();
+  writeTranscript(claudeHome, plain, [assistant('codex exec "\nTASK: cắt video\nbody"', { id: "dv", at: now })], now);
+
+  // Codex Desktop threads: one parent inside the root written in another case and slash style, one in the sibling.
+  const day = new Date(now);
+  const dayDir = join(codexHome, "sessions", String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0"));
+  mkdirSync(dayDir, { recursive: true });
+  const rollout = (id, payload) => {
+    const file = join(dayDir, `rollout-2026-12-02T10-00-00-${id}.jsonl`);
+    writeFileSync(file, line({ timestamp: iso(now - 1000), type: "session_meta", payload: { id, originator: "Codex Desktop", ...payload } }));
+    utimesSync(file, new Date(now), new Date(now));
+  };
+  const thread = (n) => `2c0d0000-0000-4000-8000-00000000000${n}`;
+  const parent = (id, cwd) => rollout(id, { cwd, source: "vscode", thread_source: "user" });
+  const child = (id, parentId) => rollout(id, { cwd: "elsewhere", thread_source: "subagent",
+    source: { subagent: { thread_spawn: { parent_thread_id: parentId, agent_path: "/root/worker" } } } });
+  parent(thread(1), (plain.toUpperCase().replace(/\\/g, "/") + "/Render/").replace(/\/+/g, "//"));
+  child(thread(2), thread(1));
+  parent(thread(3), sibling);
+  child(thread(4), thread(3));
+
+  const roots = new Map(KEYS.map((id) => [id, id === "davinci" ? plain : id + "-project"]));
+  const activity = new AgentActivity();
+  const codex = new CodexActivity(activity, { home: codexHome });
+  const poll = (options = {}) => watchProjects({ roots, claudeHome, now, activity, codex, ...options });
+
+  // (a) Default (real) worktree discovery: `git worktree list` fails on the plain folder and is treated as "no
+  // worktrees"; a throwing lookup is handled the same way. Claude transcripts still count either way.
+  for (const out of [poll(), poll({ listWorktrees: () => { throw new Error("git gone"); } })]) {
+    const davinci = out.projects.davinci;
+    assert.equal("partial" in davinci, false, "a non-Git root is not a read failure");
+    assert.equal(davinci.claude.sessions, 1);
+    assert.equal(davinci.claude.active, true);
+    assert.equal(davinci.delegations[0].target, "sol");
+    // (b) the Codex thread inside the root matches whatever its case or slash style; (c) the sibling prefix does not.
+    assert.deepEqual(davinci.agents.map((agent) => agent.agentId), ["codex-" + thread(2)]);
+    assert.doesNotMatch(JSON.stringify(out), new RegExp(thread(4)), "Davinci-edit-copy is not inside Davinci-edit");
+    const desk = officeSnapshot(out, 0).desks.davinci;
+    assert.equal(desk.state, "running");
+    assert.equal(desk.partial, undefined);
+  }
+  // The runner never accepts it: verifyGitRoot fails closed on a folder that is not its own Git top level.
+  assert.equal(verifyGitRoot(plain), undefined);
 });
 
 // ---- Registered Git worktree support (synthetic fixtures; no real transcripts) ----
@@ -317,23 +392,23 @@ const registered = (map) => (root) => map[root] ?? [];
 
 test("W1: root-only behaviour is unchanged when no worktree is registered", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
-  sidecar(home, "lora-project", "a.jsonl", touch(NOW), NOW - 5000);
+  sidecar(home, "cotk-project", "a.jsonl", touch(NOW), NOW - 5000);
   const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: () => [] });
-  assert.equal(out.projects.lora.claude.active, true);
+  assert.equal(out.projects.cotk.claude.active, true);
   assert.equal(out.projects.hoc.claude.active, false);
 });
 
 test("W2/W3: a registered worktree counts for its owner only; unregistered lookalikes are excluded", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
-  sidecar(home, "wt/lora-feature", "a.jsonl", touch(NOW), NOW - 3000);
-  sidecar(home, "lora-project-lookalike", "b.jsonl", touch(NOW), NOW - 1000); // prefix lookalike, not registered
+  sidecar(home, "wt/cotk-feature", "a.jsonl", touch(NOW), NOW - 3000);
+  sidecar(home, "cotk-project-lookalike", "b.jsonl", touch(NOW), NOW - 1000); // prefix lookalike, not registered
   sidecar(home, "wt/hoc-other", "c.jsonl", touch(NOW), NOW - 1000); // registered for hoc only
   const out = watchProjects({
     roots: FIXTURE_ROOTS, claudeHome: home, now: NOW,
-    listWorktrees: registered({ "lora-project": ["wt/lora-feature"], "hoc-project": ["wt/hoc-other"] }),
+    listWorktrees: registered({ "cotk-project": ["wt/cotk-feature"], "hoc-project": ["wt/hoc-other"] }),
   });
-  assert.equal(out.projects.lora.claude.sessions, 1);
-  assert.equal(out.projects.lora.claude.active, true);
+  assert.equal(out.projects.cotk.claude.sessions, 1);
+  assert.equal(out.projects.cotk.claude.active, true);
   assert.equal(out.projects.hoc.claude.sessions, 1);
   assert.equal(out.projects.auto.claude.active, false);
   assert.equal(out.projects.auto.claude.sessions, 0);
@@ -341,37 +416,37 @@ test("W2/W3: a registered worktree counts for its owner only; unregistered looka
 
 test("W4: worktree activity expires after the 120 s window", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
-  sidecar(home, "wt/lora-feature", "a.jsonl", touch(NOW), NOW - 119000);
-  const opts = { roots: FIXTURE_ROOTS, claudeHome: home, listWorktrees: registered({ "lora-project": ["wt/lora-feature"] }) };
-  assert.equal(watchProjects({ ...opts, now: NOW }).projects.lora.claude.active, true);
-  assert.equal(watchProjects({ ...opts, now: NOW + 3000 }).projects.lora.claude.active, false);
+  sidecar(home, "wt/cotk-feature", "a.jsonl", touch(NOW), NOW - 119000);
+  const opts = { roots: FIXTURE_ROOTS, claudeHome: home, listWorktrees: registered({ "cotk-project": ["wt/cotk-feature"] }) };
+  assert.equal(watchProjects({ ...opts, now: NOW }).projects.cotk.claude.active, true);
+  assert.equal(watchProjects({ ...opts, now: NOW + 3000 }).projects.cotk.claude.active, false);
 });
 
 test("W5: the five-transcript cap is applied across root and worktrees, newest first, no duplicates", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
-  for (let i = 0; i < 4; i++) sidecar(home, "lora-project", `r${i}.jsonl`, touch(NOW), NOW - 600000 - i * 1000);
-  for (let i = 0; i < 4; i++) sidecar(home, "wt/lora-feature", `w${i}.jsonl`, touch(NOW), NOW - 300000 - i * 1000);
-  sidecar(home, "wt/lora-feature", "fresh.jsonl", touch(NOW), NOW - 1000);
+  for (let i = 0; i < 4; i++) sidecar(home, "cotk-project", `r${i}.jsonl`, touch(NOW), NOW - 600000 - i * 1000);
+  for (let i = 0; i < 4; i++) sidecar(home, "wt/cotk-feature", `w${i}.jsonl`, touch(NOW), NOW - 300000 - i * 1000);
+  sidecar(home, "wt/cotk-feature", "fresh.jsonl", touch(NOW), NOW - 1000);
   const out = watchProjects({
     roots: FIXTURE_ROOTS, claudeHome: home, now: NOW,
     // The root listed again and a duplicate worktree entry must not double count.
-    listWorktrees: registered({ "lora-project": ["lora-project", "wt/lora-feature", "wt/lora-feature"] }),
+    listWorktrees: registered({ "cotk-project": ["cotk-project", "wt/cotk-feature", "wt/cotk-feature"] }),
   });
-  assert.equal(out.projects.lora.claude.sessions, 5);
-  assert.equal(out.projects.lora.claude.active, true);
-  assert.equal(out.projects.lora.claude.lastActivity, iso(NOW - 1000));
+  assert.equal(out.projects.cotk.claude.sessions, 5);
+  assert.equal(out.projects.cotk.claude.active, true);
+  assert.equal(out.projects.cotk.claude.lastActivity, iso(NOW - 1000));
 });
 
 test("W6: discovery failure keeps root detection; missing or invalid worktree entries are ignored", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
-  sidecar(home, "lora-project", "a.jsonl", touch(NOW), NOW - 2000);
+  sidecar(home, "cotk-project", "a.jsonl", touch(NOW), NOW - 2000);
   const throwing = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: () => { throw new Error("git gone"); } });
-  assert.equal(throwing.projects.lora.claude.active, true);
+  assert.equal(throwing.projects.cotk.claude.active, true);
   const junk = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: () => ["", null, 7, "wt/does-not-exist"] });
-  assert.equal(junk.projects.lora.claude.active, true);
-  assert.equal(junk.projects.lora.claude.sessions, 1);
+  assert.equal(junk.projects.cotk.claude.active, true);
+  assert.equal(junk.projects.cotk.claude.sessions, 1);
   const notArray = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: () => "oops" });
-  assert.equal(notArray.projects.lora.claude.active, true);
+  assert.equal(notArray.projects.cotk.claude.active, true);
 });
 
 test("W7: parseWorktreeList parses NUL-delimited -z output: spaces, non-ASCII, newlines, prunable skipped", () => {
@@ -397,19 +472,19 @@ test("W7b: a root and its forward-slash spelling from Git are one directory", ()
   const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
   const root = "G:\\Fixture Root\\Proj";
   sidecar(home, root, "a.jsonl", touch(NOW), NOW - 2000);
-  const out = watchProjects({ roots: new Map([["lora", root]]), claudeHome: home, now: NOW, listWorktrees: () => ["G:/Fixture Root/Proj"] });
-  assert.equal(out.projects.lora.claude.sessions, 1);
+  const out = watchProjects({ roots: new Map([["cotk", root]]), claudeHome: home, now: NOW, listWorktrees: () => ["G:/Fixture Root/Proj"] });
+  assert.equal(out.projects.cotk.claude.sessions, 1);
 });
 
 test("W8: worktree delegations keep parsing and confidentiality rules", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
   const secretCmd = 'codex exec "TASK: audit token=SECRETVALUE123"\n';
-  sidecar(home, "wt/lora-feature", "a.jsonl", [assistant(secretCmd, { id: "d1", at: NOW - 4000 })], NOW - 3000);
-  const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: registered({ "lora-project": ["wt/lora-feature"] }) });
-  const [d] = out.projects.lora.delegations;
+  sidecar(home, "wt/cotk-feature", "a.jsonl", [assistant(secretCmd, { id: "d1", at: NOW - 4000 })], NOW - 3000);
+  const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, listWorktrees: registered({ "cotk-project": ["wt/cotk-feature"] }) });
+  const [d] = out.projects.cotk.delegations;
   assert.equal(d.target, "sol");
   assert.equal(d.state, "running");
-  assert.doesNotMatch(JSON.stringify(out), /SECRETVALUE123|wt[\\/]lora-feature|codex exec/);
+  assert.doesNotMatch(JSON.stringify(out), /SECRETVALUE123|wt[\\/]cotk-feature|codex exec/);
 });
 
 // Only genuinely missing prerequisites (no git, or git older than 2.36 which lacks
@@ -445,9 +520,9 @@ test("W9: real git -z discovery finds a registered worktree with spaces and non-
   git("-C", repo, "worktree", "add", "-q", "--detach", wt);
   const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
   sidecar(home, wt, "a.jsonl", touch(NOW), NOW - 2000);
-  const out = watchProjects({ roots: new Map([["lora", repo]]), claudeHome: home, now: NOW });
-  assert.equal(out.projects.lora.claude.sessions, 1);
-  assert.equal(out.projects.lora.claude.active, true);
+  const out = watchProjects({ roots: new Map([["cotk", repo]]), claudeHome: home, now: NOW });
+  assert.equal(out.projects.cotk.claude.sessions, 1);
+  assert.equal(out.projects.cotk.claude.active, true);
   const none = watchProjects({ roots: new Map([["hoc", join(base, "nowhere")]]), claudeHome: home, now: NOW });
   assert.equal(none.projects.hoc.claude.active, false);
 });
@@ -456,13 +531,13 @@ test("W10: case-only aliases are one identity on Windows and do not consume sess
   assert.equal(pathIdentity("C:\\Proj\\A", true), pathIdentity("c:\\proj\\a", true));
   assert.notEqual(pathIdentity("C:\\Proj\\A", false), pathIdentity("c:\\proj\\a", false));
   const home = mkdtempSync(join(tmpdir(), "izu-wt-"));
-  for (let i = 0; i < 3; i++) sidecar(home, "lora-project", `r${i}.jsonl`, touch(NOW), NOW - 1000 - i * 1000);
+  for (let i = 0; i < 3; i++) sidecar(home, "cotk-project", `r${i}.jsonl`, touch(NOW), NOW - 1000 - i * 1000);
   // The same folder reached through a case-only alias (same files on a case-insensitive FS).
   const out = watchProjects({
     roots: FIXTURE_ROOTS, claudeHome: home, now: NOW, caseInsensitive: true,
-    listWorktrees: registered({ "lora-project": ["LORA-PROJECT", "Lora-Project"] }),
+    listWorktrees: registered({ "cotk-project": ["COTK-PROJECT", "Cotk-Project"] }),
   });
-  assert.equal(out.projects.lora.claude.sessions, 3);
+  assert.equal(out.projects.cotk.claude.sessions, 3);
 });
 
 test("W10b: case-sensitive mode keeps case-different directories distinct", (t) => {
@@ -476,19 +551,19 @@ test("W10b: case-sensitive mode keeps case-different directories distinct", (t) 
   }
   sidecar(home, "CASE-PROJ", "b.jsonl", touch(NOW), NOW - 2000);
   const out = watchProjects({
-    roots: new Map([["lora", "case-proj"]]), claudeHome: home, now: NOW, caseInsensitive: false,
+    roots: new Map([["cotk", "case-proj"]]), claudeHome: home, now: NOW, caseInsensitive: false,
     listWorktrees: registered({ "case-proj": ["CASE-PROJ"] }),
   });
-  assert.equal(out.projects.lora.claude.sessions, 2);
+  assert.equal(out.projects.cotk.claude.sessions, 2);
 });
 
 test("R1: a project with no prior sessions is genuinely empty and carries no partial marker", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-watch-r1-"));
   mkdirSync(projectDir(home, "auto-project"), { recursive: true }); // exists, no transcripts
-  const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: Date.now() }); // lora and hoc: no directory at all
-  for (const id of ["lora", "hoc", "auto"]) assert.equal("partial" in out.projects[id], false, id + " is healthy");
+  const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: Date.now() }); // the others: no directory at all
+  for (const id of KEYS) assert.equal("partial" in out.projects[id], false, id + " is healthy");
   const desks = officeSnapshot(out, 0).desks;
-  for (const id of ["lora", "hoc", "auto"]) {
+  for (const id of KEYS) {
     assert.deepEqual(desks[id], { state: "quiet", recent: false, workers: 0, delegations: 0 }, id + " is a verified quiet zero");
   }
 });
@@ -496,15 +571,15 @@ test("R1: a project with no prior sessions is genuinely empty and carries no par
 test("R2: a read failure marks the source partial and can never produce a verified zero", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-watch-r2-"));
   mkdirSync(join(home, "projects"));
-  writeFileSync(projectDir(home, "lora-project"), "not a directory"); // the lora transcript directory is unreadable (ENOTDIR)
+  writeFileSync(projectDir(home, "cotk-project"), "not a directory"); // the cotk transcript directory is unreadable (ENOTDIR)
   const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now: Date.now() });
-  assert.deepEqual(out.projects.lora.partial, ["agents", "transcripts"], "undiscovered transcripts also hide their subagents");
+  assert.deepEqual(out.projects.cotk.partial, ["agents", "transcripts"], "undiscovered transcripts also hide their subagents");
   assert.equal("partial" in out.projects.hoc, false, "a missing directory elsewhere is just empty");
-  const lora = officeSnapshot(out, 0).desks.lora;
-  assert.equal(lora.state, "partial");
-  assert.equal(lora.delegations, null, "unknown, not 0");
-  assert.deepEqual(lora.partial, { agents: true, transcripts: true });
-  assert.equal(lora.workers, null, "unknown, not 0");
+  const cotk = officeSnapshot(out, 0).desks.cotk;
+  assert.equal(cotk.state, "partial");
+  assert.equal(cotk.delegations, null, "unknown, not 0");
+  assert.deepEqual(cotk.partial, { agents: true, transcripts: true });
+  assert.equal(cotk.workers, null, "unknown, not 0");
 
   // The agent source throwing is the other way a zero used to be invented.
   const broken = { epoch: "abcdef012345", cursor: () => 0, eventsSince: () => [], observe: () => { throw new Error("disk gone"); } };
@@ -519,28 +594,25 @@ test("R2: a read failure marks the source partial and can never produce a verifi
 test("R3: a running worker from a healthy source stays visible while another source or room fails", () => {
   const now = Date.now();
   const home = mkdtempSync(join(tmpdir(), "izu-watch-r3-"));
-  writeTranscript(home, "lora-project", [assistant('codex exec "\nTASK: build\nbody"', { id: "live", at: now })], now);
+  writeTranscript(home, "cotk-project", [assistant('codex exec "\nTASK: build\nbody"', { id: "live", at: now })], now);
   const hocPath = projectDir(home, "hoc-project");
   mkdirSync(join(home, "projects"), { recursive: true });
   writeFileSync(hocPath, "a file where the hoc directory should be"); // hoc alone is unreadable
   const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now });
-  assert.equal("partial" in out.projects.lora, false, "lora is healthy");
+  assert.equal("partial" in out.projects.cotk, false, "cotk is healthy");
   assert.deepEqual(out.projects.hoc.partial, ["agents", "transcripts"]);
   const desks = officeSnapshot(out, 0).desks;
-  assert.equal(desks.lora.state, "running");
-  assert.equal(desks.lora.delegations, 1);
+  assert.equal(desks.cotk.state, "running");
+  assert.equal(desks.cotk.delegations, 1);
   assert.equal(desks.hoc.state, "partial");
   assert.equal(desks.auto.state, "quiet", "another healthy room keeps updating");
 
   // Same project, two sources: a running agent survives the transcript source failing.
-  const payload = { observedAt: new Date(now).toISOString(), projects: {
-    lora: { claude: { active: false }, agents: [{ state: "running" }], delegations: [], partial: ["transcripts"] },
-    hoc: { claude: { active: false }, agents: [], delegations: [] },
-    auto: { claude: { active: false }, agents: [], delegations: [] },
-  } };
+  const payload = { observedAt: new Date(now).toISOString(), projects: Object.fromEntries(KEYS.map((id) => [id, { claude: { active: false }, agents: [], delegations: [] }])) };
+  payload.projects.cotk = { claude: { active: false }, agents: [{ state: "running" }], delegations: [], partial: ["transcripts"] };
   const mixed = officeSnapshot(payload, 0).desks;
-  assert.equal(mixed.lora.state, "running");
-  assert.equal(mixed.lora.workers, 1, "the healthy source count is kept");
-  assert.equal(mixed.lora.delegations, null, "the failed source count is unknown");
+  assert.equal(mixed.cotk.state, "running");
+  assert.equal(mixed.cotk.workers, 1, "the healthy source count is kept");
+  assert.equal(mixed.cotk.delegations, null, "the failed source count is unknown");
   assert.equal(mixed.hoc.state, "quiet");
 });

@@ -8,8 +8,8 @@ import vm from "node:vm";
 function load() {
   const nodes = new Map();
   const make = (id) => ({
-    id, hidden: true, disabled: false, value: "60", valueAsNumber: 60, textContent: "", children: [],
-    addEventListener() {}, prepend(child) { this.children.unshift(child); }, setAttribute() {}, append() {},
+    id, hidden: true, disabled: false, value: "60", valueAsNumber: 60, textContent: "", children: [], listeners: {},
+    addEventListener(type, listener) { this.listeners[type] = listener; }, prepend(child) { this.children.unshift(child); }, setAttribute() {}, append() {},
   });
   const document = {
     getElementById: (id) => { if (!nodes.has(id)) nodes.set(id, make(id)); return nodes.get(id); },
@@ -37,6 +37,19 @@ test("the runner card opens from prepareFixture with no composer or task in the 
   const status = calls.find((call) => call.url === "/__izu/runner/status");
   assert.ok(status, "the card polls the runner backend");
   assert.match(status.body.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test("the Review button sends the fixture draft for the auto runner root, never the retired lora", async () => {
+  const { setupRunner, nodes, calls } = load();
+  setupRunner().prepareFixture();
+  nodes.get("runner-review").listeners.click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const reviews = calls.filter((call) => call.url === "/__izu/runner/review");
+  assert.equal(reviews.length, 1, "one click, one review request");
+  assert.equal(reviews[0].body.project, "auto");
+  assert.notEqual(reviews[0].body.project, "lora");
+  assert.equal(reviews[0].body.seconds, 60);
+  assert.equal(reviews[0].body.id, calls.find((call) => call.url === "/__izu/runner/status").body.id, "the reviewed draft is the prepared one");
 });
 
 test("the standalone runner keeps smoke before fixture when both flags are set", () => {

@@ -10,7 +10,7 @@ import { createWatchFeed } from "../src/watch-feed.ts";
 const room = (id) => rooms.find((item) => item.id === id);
 const NOW = Date.parse("2026-11-19T07:40:00Z");
 const payload = (patch = {}) => {
-  const projects = Object.fromEntries([...watchKeys, "izu"].map((id) => [id, { claude: { active: false }, agents: [], delegations: [] }]));
+  const projects = Object.fromEntries(watchKeys.map((id) => [id, { claude: { active: false }, agents: [], delegations: [] }]));
   for (const [id, change] of Object.entries(patch)) Object.assign(projects[id], change);
   return { observedAt: "2026-11-19T07:39:55Z", projects };
 };
@@ -18,10 +18,12 @@ const snap = (patch) => officeSnapshot(payload(patch), NOW);
 const handoff = (over = {}) => ({ caller: "claude", cli: "OpenCode CLI", mode: "background", launchedAt: "2026-11-19T07:32:00Z", live: false, outcome: "completed", reportDelivery: "unverified", ...over });
 const running = { agents: [{ state: "running" }] };
 
-test("the board lists the three watched projects and never the unassigned workshop", () => {
-  assert.deepEqual(boardRooms().map((item) => item.id), ["lora", "hoc", "auto"]);
+test("the board lists the six watched projects and never the unassigned workshop", () => {
+  const six = ["hoc", "cotk", "davinci", "auto", "ocr", "izu"];
+  assert.deepEqual(boardRooms().map((item) => item.id), six);
   const view = boardView("connected", snap({}), NOW);
-  assert.deepEqual(view.projects.map((item) => item.id), ["lora", "hoc", "auto"]);
+  assert.deepEqual(view.projects.map((item) => item.id), six);
+  assert.deepEqual(view.projects.map((item) => item.name), ["Hốc List", "COTK", "Davinci-Edit", "Auto Bot", "OCR", "Izu Office"]);
   assert.equal(view.projects.some((item) => item.name === room("unassigned").name), false);
   assert.equal(projectDetail(room("unassigned"), "connected", snap({}), NOW), null, "the workshop has no detail");
 });
@@ -35,22 +37,22 @@ test("two active projects: each shows its own counts through the existing state 
   assert.equal(view.active[0].label, "2 agent con · 1 giao việc đang chạy");
   assert.equal(view.active[1].label, "1 giao việc đang chạy");
   assert.doesNotMatch(view.active[1].label, /agent/i, "a delegation-only run is never called a worker");
-  assert.equal(view.projects.find((item) => item.id === "lora").tone, "quiet");
+  assert.equal(view.projects.find((item) => item.id === "cotk").tone, "quiet");
   assert.equal(view.activeEmpty, null);
 });
 
 test("at most one latest handoff per project, with the shared status wording", () => {
   const live = snap({
-    lora: { lastDelegation: handoff({ cli: "Antigravity CLI", launchedAt: "2026-11-19T06:10:00Z" }) },
+    cotk: { lastDelegation: handoff({ cli: "Antigravity CLI", launchedAt: "2026-11-19T06:10:00Z" }) },
     hoc: { lastDelegation: handoff({ live: true, outcome: "pending" }) },
     auto: { lastDelegation: handoff({ cli: "Codex CLI", outcome: "failed" }) },
   });
   const view = boardView("connected", live, NOW);
-  assert.deepEqual(view.handoffs.map((item) => item.id), ["lora", "hoc", "auto"], "one row each");
+  assert.deepEqual(view.handoffs.map((item) => item.id), ["hoc", "cotk", "auto"], "one row each");
   const byId = Object.fromEntries(view.handoffs.map((item) => [item.id, item]));
-  assert.equal(byId.lora.route, "Claude → Antigravity CLI");
-  assert.equal(byId.lora.status, "Đã báo hoàn tất");
-  assert.equal(byId.lora.tone, "completed");
+  assert.equal(byId.cotk.route, "Claude → Antigravity CLI");
+  assert.equal(byId.cotk.status, "Đã báo hoàn tất");
+  assert.equal(byId.cotk.tone, "completed");
   assert.equal(byId.hoc.status, "Đang chạy");
   assert.equal(byId.hoc.tone, "running");
   assert.equal(byId.auto.status, "Đã báo thất bại");
@@ -66,20 +68,20 @@ test("at most one latest handoff per project, with the shared status wording", (
 test("selection is independent: it is not an input to the lists, and a detail never carries another project's data", () => {
   const live = snap({
     hoc: { ...running, lastDelegation: handoff({ cli: "OpenCode CLI" }) },
-    lora: { lastDelegation: handoff({ cli: "Antigravity CLI", outcome: "failed" }) },
+    cotk: { lastDelegation: handoff({ cli: "Antigravity CLI", outcome: "failed" }) },
   });
   assert.equal(boardView.length <= 4, true, "signature: connection, snapshot, now, optional list; no selected room");
   const before = JSON.stringify(boardView("connected", live, NOW));
   const hoc = projectDetail(room("hoc"), "connected", live, NOW);
-  const lora = projectDetail(room("lora"), "connected", live, NOW);
+  const cotk = projectDetail(room("cotk"), "connected", live, NOW);
   assert.equal(JSON.stringify(boardView("connected", live, NOW)), before, "reading a detail changes nothing global");
   assert.equal(hoc.handoff.route, "Claude → OpenCode CLI");
-  assert.equal(lora.handoff.route, "Claude → Antigravity CLI");
-  assert.equal(lora.handoff.status, "Đã báo thất bại");
-  assert.doesNotMatch(JSON.stringify(lora), /OpenCode/, "LoRA never shows Hốc List's handoff");
-  assert.doesNotMatch(JSON.stringify(hoc), /Antigravity/, "Hốc List never shows LoRA's handoff");
+  assert.equal(cotk.handoff.route, "Claude → Antigravity CLI");
+  assert.equal(cotk.handoff.status, "Đã báo thất bại");
+  assert.doesNotMatch(JSON.stringify(cotk), /OpenCode/, "COTK never shows Hốc List's handoff");
+  assert.doesNotMatch(JSON.stringify(hoc), /Antigravity/, "Hốc List never shows COTK's handoff");
   assert.deepEqual(hoc.rows.find(([term]) => term === "Agent con đang chạy"), ["Agent con đang chạy", "1"]);
-  assert.deepEqual(lora.rows.find(([term]) => term === "Agent con đang chạy"), ["Agent con đang chạy", "0"]);
+  assert.deepEqual(cotk.rows.find(([term]) => term === "Agent con đang chạy"), ["Agent con đang chạy", "0"]);
   const none = projectDetail(room("auto"), "connected", live, NOW);
   assert.equal(none.handoff, null);
   assert.deepEqual(none.rows[0], ["Giao việc gần nhất", "Chưa có"], "a project with no handoff says so, and borrows none");
@@ -137,7 +139,7 @@ test("a recent desk with an incomplete source is not asserted as zero activity",
   const transcripts = boardView("connected", snap({ auto: { claude: { active: true }, partial: ["transcripts"] } }), NOW);
   assert.equal(transcripts.handoffEmpty, "Chưa ghi nhận lượt giao việc");
   assert.equal(boardView("connected", snap({ hoc: { partial: ["agents"] } }), NOW).handoffEmpty, "Chưa có lượt giao việc nào", "an agents-only failure says nothing about handoffs");
-  const visible = boardView("connected", snap({ auto: { partial: ["transcripts"] }, lora: { lastDelegation: handoff() } }), NOW);
+  const visible = boardView("connected", snap({ auto: { partial: ["transcripts"] }, cotk: { lastDelegation: handoff() } }), NOW);
   assert.equal(visible.handoffEmpty, null, "a visible handoff is kept");
   assert.equal(visible.handoffs.length, 1);
 });
@@ -158,7 +160,7 @@ test("a running desk with an incomplete source keeps its live card and shows the
 
 test("fixture sequence through the real feed: two active, a completed handoff, then stale", async () => {
   const bodies = [
-    payload({ hoc: running, auto: { delegations: [{ state: "running" }] }, lora: { lastDelegation: handoff() } }),
+    payload({ hoc: running, auto: { delegations: [{ state: "running" }] }, cotk: { lastDelegation: handoff() } }),
     new Error("down"),
   ];
   let changes = 0; const timers = [];
@@ -170,13 +172,61 @@ test("fixture sequence through the real feed: two active, a completed handoff, t
   const live = boardView(feed.connection, feed.snapshot, NOW);
   assert.equal(feed.connection, "connected");
   assert.deepEqual(live.active.map((item) => item.id), ["hoc", "auto"]);
-  assert.equal(live.handoffs[0].name, "LoRA");
+  assert.equal(live.handoffs[0].name, "COTK");
   assert.equal(live.handoffs[0].status, "Đã báo hoàn tất");
   timers[0](); await new Promise((resolve) => setTimeout(resolve, 5));
   const stale = boardView(feed.connection, feed.snapshot, NOW);
   assert.equal(feed.connection, "stale");
   assert.deepEqual(stale.active, []);
   assert.equal(stale.handoffs[0].status, "Đã báo hoàn tất", "a settled outcome stays as last observed");
+});
+
+const note = (over = {}) => ({ status: "Đang làm", updatedAt: "2026-11-19", summary: ["Tóm tắt"], gates: ["Cổng A"], nextSteps: ["Bước 1"], ...over });
+
+test("Shared Brain notes flow watcher payload → snapshot → detail, each project only its own, a malformed one dropped alone", () => {
+  const live = snap({
+    hoc: { sharedBrain: note({ status: "<b>Hốc</b> & <script>x</script>", gates: ["[link](http://x) <i>raw</i>"] }) },
+    cotk: { sharedBrain: note({ gates: "junk" }) },
+    auto: { sharedBrain: note({ updatedAt: "yesterday" }) },
+    ocr: { sharedBrain: note({ status: null, updatedAt: null, summary: [], gates: null, nextSteps: null }) },
+    izu: { sharedBrain: note({ status: "Router only", updatedAt: null, summary: [], gates: null, nextSteps: null }) },
+  });
+  assert.ok(live, "a malformed note never invalidates the snapshot");
+  const hoc = projectDetail(room("hoc"), "connected", live, NOW).brain;
+  assert.equal(hoc.status, "<b>Hốc</b> & <script>x</script>", "markup stays plain text, unparsed");
+  assert.deepEqual(hoc.gates, ["[link](http://x) <i>raw</i>"]);
+  assert.equal(hoc.updated, "19/11/2026");
+  for (const id of ["cotk", "auto", "ocr"]) assert.equal(projectDetail(room(id), "connected", live, NOW).brain, null, id + " has no valid note");
+  assert.equal(projectDetail(room("davinci"), "connected", live, NOW).brain, null);
+  const izu = projectDetail(room("izu"), "connected", live, NOW).brain;
+  assert.deepEqual(izu, { status: "Router only", updated: null, gates: null, nextSteps: null }, "no handoff: lists unknown, router status kept");
+  assert.deepEqual(projectDetail(room("hoc"), "connected", snap({ hoc: { sharedBrain: note({ gates: [] }) } }), NOW).brain.gates, [], "a verified empty list stays []");
+  assert.doesNotMatch(JSON.stringify(projectDetail(room("izu"), "connected", live, NOW)), /Hốc|Cổng A/, "Izu Office never shows Hốc List's note");
+  assert.equal(JSON.stringify(boardView("connected", live, NOW)).includes("Cổng A"), false, "notes never reach the global lists");
+});
+
+test("poll-time updates: the selected project's detail follows its own rows as they change or disappear", async () => {
+  const bodies = [
+    payload({ hoc: { ...running, lastDelegation: handoff(), sharedBrain: note() }, cotk: { sharedBrain: note({ status: "COTK" }) } }),
+    payload({ hoc: { sharedBrain: note({ status: "Đã xong", gates: [] }) }, cotk: { sharedBrain: note({ status: "COTK" }) } }),
+    payload({ cotk: { sharedBrain: note({ status: "COTK" }) } }),
+  ];
+  const timers = [];
+  const feed = createWatchFeed(() => {}, {
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => bodies.shift() }),
+    now: () => NOW, doc: { hidden: false, addEventListener() {} }, every: (run) => timers.push(run),
+  });
+  const detail = () => projectDetail(room("hoc"), feed.connection, feed.snapshot, NOW);
+  feed.start(); await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(detail().handoff.route, "Claude → OpenCode CLI");
+  assert.deepEqual(detail().brain.gates, ["Cổng A"]);
+  timers[0](); await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(detail().id, "hoc", "the selection survives the poll");
+  assert.equal(detail().handoff, null, "a vanished row is not kept from the previous poll");
+  assert.deepEqual([detail().brain.status, detail().brain.gates], ["Đã xong", []]);
+  timers[0](); await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(detail().brain, null, "a vanished note is not carried over");
+  assert.equal(projectDetail(room("cotk"), feed.connection, feed.snapshot, NOW).brain.status, "COTK");
 });
 
 test("the board is the only view, read-only, one poller, and the pulse respects reduced motion", () => {

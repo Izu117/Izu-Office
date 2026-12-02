@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { desiredStates, feedRows, isWatchPayload } from "../src/presence.ts";
 
-const rooms = [{ id: "lora", sol: "sol-lab" }, { id: "hoc", sol: "sol-web" }, { id: "auto", sol: "sol-game" }];
+const rooms = [{ id: "cotk", sol: "sol-lab" }, { id: "hoc", sol: "sol-web" }, { id: "auto", sol: "sol-game" }];
 const workers = ["deepseek-01", "deepseek-02"];
-const empty = () => ({ projects: { lora: { claude: { active: false }, delegations: [] },
+const empty = () => ({ projects: { cotk: { claude: { active: false }, delegations: [] },
   hoc: { claude: { active: false }, delegations: [] }, auto: { claude: { active: false }, delegations: [] } } });
 const item = (over) => ({ id: "t1", target: "sol", label: "x", state: "running", startedAt: "2026-11-11T03:00:00Z", ...over });
 
@@ -28,7 +28,7 @@ test("Claude works while any project is active; Sol works only in the room that 
 
 test("an ended delegation leaves its target idle; gemini and DeepSeek workers follow running counts", () => {
   const payload = empty();
-  payload.projects.lora.delegations = [item({ state: "ended", ok: true, endedAt: "2026-11-11T03:01:00Z" }),
+  payload.projects.cotk.delegations = [item({ state: "ended", ok: true, endedAt: "2026-11-11T03:01:00Z" }),
     item({ id: "g", target: "gemini" }), item({ id: "d1", target: "deepseek" })];
   payload.projects.auto.delegations = [item({ id: "d2", target: "deepseek" }), item({ id: "d3", target: "deepseek" })];
   const desired = desiredStates(payload, rooms, workers);
@@ -42,19 +42,19 @@ test("an ended delegation leaves its target idle; gemini and DeepSeek workers fo
 
 test("two simultaneous projects give two independent feed rows, newest first, with honest outcomes", () => {
   const payload = empty();
-  payload.projects.lora.delegations = [item({ id: "a", startedAt: "2026-11-11T03:00:00Z" })];
+  payload.projects.cotk.delegations = [item({ id: "a", startedAt: "2026-11-11T03:00:00Z" })];
   payload.projects.auto.delegations = [item({ id: "b", target: "deepseek", state: "ended", ok: false,
     startedAt: "2026-11-11T03:01:00Z", endedAt: "2026-11-11T03:02:00Z" }),
   item({ id: "c", target: "gemini", state: "ended", startedAt: "2026-11-11T02:00:00Z", endedAt: "2026-11-11T02:05:00Z" })];
   const rows = feedRows(payload);
-  assert.deepEqual(rows.map((row) => [row.id, row.project, row.outcome]), [["b", "auto", "failed"], ["a", "lora", "running"], ["c", "auto", "ended"]]);
+  assert.deepEqual(rows.map((row) => [row.id, row.project, row.outcome]), [["b", "auto", "failed"], ["a", "cotk", "running"], ["c", "auto", "ended"]]);
   assert.equal(feedRows(payload, 1).length, 1);
   assert.deepEqual(Object.keys(rows[0]).sort(), ["at", "id", "label", "outcome", "project", "target"]);
 });
 
 test("payload guard rejects anything that is not the watch shape", () => {
   assert.equal(isWatchPayload(empty()), true);
-  for (const bad of [null, {}, { projects: null }, { projects: { lora: {} } }, { projects: { lora: { claude: { active: 1 }, delegations: [] } } }, "x"]) {
+  for (const bad of [null, {}, { projects: null }, { projects: { cotk: {} } }, { projects: { cotk: { claude: { active: 1 }, delegations: [] } } }, "x"]) {
     assert.equal(isWatchPayload(bad), false);
   }
 });
@@ -84,7 +84,7 @@ test("per-project Claude is present only for the project with an active session"
   const payload = empty();
   payload.projects.hoc.claude.active = true;
   payload.projects.izu = { claude: { active: true }, delegations: [] };
-  assert.deepEqual(claudePresence(payload, rooms), { "claude-lora": false, "claude-hoc": true, "claude-auto": false });
+  assert.deepEqual(claudePresence(payload, rooms), { "claude-cotk": false, "claude-hoc": true, "claude-auto": false });
 });
 
 import { ActivityCues, agentBoard } from "../src/presence.ts";
@@ -98,7 +98,7 @@ const withAgents = (agents, activity) => {
   if (activity) payload.activity = activity;
   return payload;
 };
-const ids = ["lora", "hoc", "auto"];
+const ids = ["cotk", "hoc", "auto"];
 
 test("agent board: 3 per room with +N, active first, grouped by parent session, pending is not success", () => {
   const agents = [
@@ -108,8 +108,8 @@ test("agent board: 3 per room with +N, active first, grouped by parent session, 
     agent({ agentId: "a4", startedAt: "2026-11-15T10:00:04Z", state: "ended", outcome: "completed", delivery: "delivered" }),
     agent({ agentId: "a5", startedAt: "2026-11-15T10:00:05Z", state: "ended", outcome: "killed" }),
   ];
-  const [lora, hoc] = agentBoard(withAgents(agents), rooms);
-  assert.deepEqual(lora.workers, []);
+  const [cotk, hoc] = agentBoard(withAgents(agents), rooms);
+  assert.deepEqual(cotk.workers, []);
   assert.equal(hoc.workers.length, 3);
   assert.equal(hoc.overflow, 2);
   assert.deepEqual(hoc.workers.map((w) => w.agentId), ["a3", "a1", "a2"]); // active only, session s0 before s1

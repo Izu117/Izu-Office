@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { observeSessions, verifiedRoot } from "../cli-bridge.mjs";
+import { observeSessions, verifiedRoot, verifyGitRoot } from "../cli-bridge.mjs";
+import { watchRoots } from "../session-watch.mjs";
 
 test("the bridge allowlist contains the exact project roots and rejects unknown IDs", () => {
   const source = readFileSync(new URL("../cli-bridge.mjs", import.meta.url), "utf8");
@@ -11,14 +13,30 @@ test("the bridge allowlist contains the exact project roots and rejects unknown 
   assert.ok(match, "project map must remain an explicit allowlist");
   const projects = new Map(JSON.parse("[" + match[1].replace(/,\s*$/, "") + "]"));
   assert.deepEqual([...projects], [
-    ["lora", "G:\\AI-Workstation\\Projects\\LoRA"],
     ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
     ["auto", "G:\\AI-Workstation\\Projects\\COTK-Auto-Bot"],
   ]);
-  for (const project of ["unknown", "cotk", "cotk-restoration", "trainer", "C:\\Windows", "__proto__", "toString", "", null, undefined]) {
+  // Watch-only board projects, cancelled LoRA and the Izu Office checkout itself are not runner targets.
+  for (const project of ["cotk", "davinci", "ocr", "izu", "unknown", "lora", "cotk-restoration", "trainer", "C:\\Windows", "__proto__", "toString", "", null, undefined]) {
     assert.equal(projects.get(project), undefined);
     assert.equal(verifiedRoot(project), undefined);
   }
+});
+
+test("watch-only projects are rejected by verifiedRoot even when their folder is a real Git top level", (t) => {
+  if (process.platform !== "win32") { t.skip("verifyGitRoot is Windows-only"); return; }
+  const watchOnly = ["cotk", "davinci", "ocr", "izu"];
+  for (const project of watchOnly) assert.ok(watchRoots.has(project), project + " is watched");
+  // A synthetic repository proves the Git check alone would pass; only the allowlist refuses.
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "izu-git-top-")));
+  execFileSync("git.exe", ["-C", repo, "init", "--quiet", "--template="], { stdio: "ignore", windowsHide: true });
+  assert.equal(verifyGitRoot(repo), repo, "the synthetic folder is its own Git top level");
+  // The real roots on this machine: any that is a Git top level (e.g. the Izu Office checkout) is still refused.
+  for (const project of watchOnly) {
+    const isGitTop = verifyGitRoot(watchRoots.get(project)) !== undefined;
+    assert.equal(verifiedRoot(project), undefined, `${project} (Git top level: ${isGitTop}) is not a runner target`);
+  }
+  assert.ok(verifyGitRoot(watchRoots.get("izu")), "the Izu Office checkout itself is a real Git top level");
 });
 
 test("session observations match the exact checkout, CLI and liveness evidence", () => {

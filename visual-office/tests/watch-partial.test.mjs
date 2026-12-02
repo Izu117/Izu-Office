@@ -35,8 +35,8 @@ const iso = (ms) => new Date(ms).toISOString();
 const line = (record) => JSON.stringify(record) + "\n";
 const slug = (root) => root.replace(/[^a-z0-9_-]/gi, "-");
 const touch = (file, at) => utimesSync(file, new Date(at), new Date(at));
-const KEYS = ["lora", "hoc", "auto"];
-const ROOTS = new Map([["lora", "lora-project"], ["hoc", "hoc-project"], ["auto", "auto-project"]]);
+const KEYS = ["cotk", "hoc", "auto"];
+const ROOTS = new Map([["cotk", "cotk-project"], ["hoc", "hoc-project"], ["auto", "auto-project"]]);
 const SESSION = "20000000-0000-4000-8000-000000000001";
 const CODEX_ID = "0a1b2c3d-0000-4000-8000-0000000000aa";
 
@@ -51,8 +51,8 @@ function world() {
   return { claudeHome, codexHome, activity, codex, codexDir, poll: () => watchProjects({ roots: ROOTS, claudeHome, now: NOW, activity, codex, listWorktrees: () => [] }) };
 }
 
-// A Claude session of lora with subagent files; `agentId` children are running (fresh, no end signal).
-function claude(w, root = "lora-project") {
+// A Claude session of cotk with subagent files; `agentId` children are running (fresh, no end signal).
+function claude(w, root = "cotk-project") {
   const dir = join(w.claudeHome, "projects", slug(root));
   mkdirSync(join(dir, SESSION, "subagents"), { recursive: true });
   const parent = join(dir, `${SESSION}.jsonl`);
@@ -70,7 +70,7 @@ function claude(w, root = "lora-project") {
   };
 }
 
-const lora = (payload) => officeSnapshot(payload, 0, KEYS).desks.lora;
+const cotk = (payload) => officeSnapshot(payload, 0, KEYS).desks.cotk;
 
 test("P1: an unreadable subagent identity file hides a worker: partial, not a verified zero", () => {
   const w = world();
@@ -79,9 +79,9 @@ test("P1: an unreadable subagent identity file hides a worker: partial, not a ve
   touch(session.parent, NOW - 600000); // an idle session, so only the worker count can make the room busy
   lock("agent-agentB.meta.json"); // the identity file cannot be read
   const payload = w.poll();
-  assert.deepEqual(payload.projects.lora.agents, [], "the hidden worker is not listed");
-  assert.deepEqual(payload.projects.lora.partial, ["agents"]);
-  const desk = lora(payload);
+  assert.deepEqual(payload.projects.cotk.agents, [], "the hidden worker is not listed");
+  assert.deepEqual(payload.projects.cotk.partial, ["agents"]);
+  const desk = cotk(payload);
   assert.equal(desk.state, "partial");
   assert.equal(desk.workers, null, "unknown, not 0");
   assert.equal(desk.atLeast, undefined);
@@ -96,9 +96,9 @@ test("P2: one readable running worker plus one unreadable one is a lower bound, 
   session.child("agentB");
   lock("agent-agentB.meta.json");
   const payload = w.poll();
-  assert.equal(payload.projects.lora.agents.filter((agent) => agent.state === "running").length, 1);
-  assert.deepEqual(payload.projects.lora.partial, ["agents"]);
-  const desk = lora(payload);
+  assert.equal(payload.projects.cotk.agents.filter((agent) => agent.state === "running").length, 1);
+  assert.deepEqual(payload.projects.cotk.partial, ["agents"]);
+  const desk = cotk(payload);
   assert.equal(desk.state, "running", "positive activity is proven");
   assert.equal(desk.workers, 1);
   assert.deepEqual(desk.atLeast, { workers: true, delegations: false });
@@ -111,8 +111,8 @@ test("P3: the same world with every file readable is an exact count and carries 
   session.child("agentA");
   session.child("agentB");
   const payload = w.poll();
-  assert.equal("partial" in payload.projects.lora, false);
-  const desk = lora(payload);
+  assert.equal("partial" in payload.projects.cotk, false);
+  const desk = cotk(payload);
   assert.equal(desk.workers, 2);
   assert.equal(desk.atLeast, undefined);
 });
@@ -123,8 +123,8 @@ test("P4: an unreadable Codex rollout makes the worker count incomplete next to 
   writeFileSync(join(w.codexDir, `rollout-2026-11-15T17-00-00-${CODEX_ID}.jsonl`), line({ type: "session_meta" }));
   lock(CODEX_ID); // a rollout whose first line cannot be read
   const payload = w.poll();
-  assert.deepEqual(payload.projects.lora.partial, ["agents"]);
-  const desk = lora(payload);
+  assert.deepEqual(payload.projects.cotk.partial, ["agents"]);
+  const desk = cotk(payload);
   assert.equal(desk.state, "running");
   assert.deepEqual(desk.atLeast, { workers: true, delegations: false });
   // Codex rollouts carry no project until read, so every room's agent count is incomplete, never a verified zero.
@@ -153,7 +153,7 @@ test("P6: a failure heals: once the unreadable path is gone the marker goes away
 
 test("P7: a healthy running delegation plus an unreadable transcript is a delegation lower bound", () => {
   const w = world();
-  const dir = join(w.claudeHome, "projects", slug("lora-project"));
+  const dir = join(w.claudeHome, "projects", slug("cotk-project"));
   mkdirSync(dir, { recursive: true });
   const live = join(dir, "live.jsonl");
   writeFileSync(live, line({ type: "assistant", timestamp: iso(NOW), cwd: "C:\\fixture", sessionId: SESSION, message: { content: [{ type: "tool_use", id: "d1", name: "Bash", input: { command: "codex exec \"\nTASK: build\nbody\"", description: "delegate" } }] } }));
@@ -162,8 +162,8 @@ test("P7: a healthy running delegation plus an unreadable transcript is a delega
   touch(join(dir, "broken.jsonl"), NOW - 1000);
   lock("broken.jsonl"); // listed as a transcript, unreadable as one
   const payload = w.poll();
-  assert.ok(payload.projects.lora.partial.includes("transcripts"));
-  const desk = lora(payload);
+  assert.ok(payload.projects.cotk.partial.includes("transcripts"));
+  const desk = cotk(payload);
   assert.equal(desk.state, "running");
   assert.equal(desk.delegations, 1);
   assert.equal(desk.atLeast.delegations, true);

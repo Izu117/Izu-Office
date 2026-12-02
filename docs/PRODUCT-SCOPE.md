@@ -1,52 +1,61 @@
 # Izu Office · phạm vi chính thức
 
-Izu Office là văn phòng AI cá nhân cho một người dùng. Giao diện Chibi 2.5D hiện có chatbox, ba phòng, task cục bộ, roster, animation demo, activity feed và bàn giao Claude/Codex CLI do người dùng xác nhận. Session metadata chỉ là dấu vết quan sát. Phase 2.6 của IMAO giữ chế độ synthetic/mock. Phase 4A hiện chạy fixture nền, còn Codex trên repo thật bị chặn.
+Izu Office là văn phòng AI cá nhân cho một người dùng. Giao diện xem hằng ngày duy nhất là **Bảng giao việc** (Work Board),
+chỉ đọc: dùng 0 model token, không có chat, không có khung giao việc và không tự phân công (auto-dispatch). Giao diện 2D/Chibi,
+Studio và các scene cũ đã gỡ; bookmark cũ mở thẳng bảng. Riêng `?phase4a-runner` và `?phase4a-smoke` vẫn là các lối vào
+runner tách biệt, chỉ mở khi gọi đích danh.
 
-> Root mapping cần được xác minh trước khi mở CLI. Allowlist trong
-> cli-bridge.mjs được sửa (IZU-ROOTS-004, nhánh codex/visual-rebuild-concepts)
-> sang Projects/LoRA và Projects/COTK-Auto-Bot; chỉ có hiệu lực khi nhánh đó
-> được merge. Bảng dưới là đích hiện hành, không tự cấp quyền chạy.
+## Dữ liệu bảng đọc
 
-| Phòng | Git root được phép |
-| --- | --- |
-| LoRA | `G:\AI-Workstation\Projects\LoRA` · LoRA-training |
-| Hốc List | `G:\AI-Workstation\Projects\Hoc-List` |
-| Auto | `G:\AI-Workstation\Projects\COTK-Auto-Bot` |
+- `GET /__izu/watch` trên loopback, 3 giây một lần khi tab đang mở: phiên Claude Code, agent con, lượt giao việc và
+  thread Codex Desktop, chỉ lấy metadata từ transcript cục bộ. Với lệnh giao việc, watcher chỉ lấy nhãn `TASK:` đầu tiên
+  (đã lọc bí mật và giới hạn độ dài), không lấy thân lệnh; không gửi nội dung prompt, lệnh hay output.
+- Shared Brain (Packet 2, chỉ đọc): trạng thái router trong `ACTIVE_HANDOFF.md` và các mục giới hạn của
+  `handoffs/<Project>.md` (cập nhật, cổng đang chờ, bước tiếp theo), đã lọc bí mật, email, UUID và đường dẫn riêng.
+  Thiếu hay không đọc được Shared Brain thì bảng vẫn chạy với dữ liệu watcher.
 
-Xác minh lại Git root trước khi chạy. AI Trainer, Himoe và COTK Restoration nằm ngoài danh sách phòng. Giữ task lịch sử và quyền riêng từng repo.
+## Dự án theo dõi và runner
 
-- PHÂN VAI (OWNER 2026-11-12): Sol 6.1 High = MASTER; Sonnet Medium = Team Lead + Main Coder; Flash-01/02 = autonomous coding workers; Opus = optional advisor only; Antigravity unchanged; Fable = OWNER-only. Coding uses /delegate-code and OpenCode Build in the assigned checkout, with task-scoped writes/tests; independent review uses Sonnet or Codex, distinct from the implementation owner (this project has no delegate-go wrapper). See AGENTS.md and docs/AI_WORKFLOW.md.
-- Worker hỗ trợ: Flash-01/02 use opencode-go/deepseek-v4.1-flash#max for approved coding, separate tasks and non-overlapping files. Pro is outside default routing. MAX runtime is VERIFIED for one coding worker (2026-11-12); concurrent MAX execution is UNTESTED. Antigravity Image/Vision and all existing spending/approval gates are unchanged.
-- CHƯA CÓ HIỆU LỰC tính đến 2026-11-11 (mỗi mục cần bằng chứng hoặc một quyết định riêng của OWNER): (a) DeepSeek viết mã: OWNER ĐÃ CẤP QUYỀN ngày 2026-11-11 (xem CẤP QUYỀN CỦA OWNER bên dưới); lượt Flash sửa file và chạy shell đã kiểm chứng thật ngày 2026-11-11; DeepSeek Pro vẫn chưa kiểm chứng khi chạy. (b) Codex gọi Claude CLI (`claude -p`, bản 2.1.302 có trên PATH) từ sandbox chưa được chạy thử; sandbox từng chặn tạo tiến trình con (spawn EPERM). (c) Antigravity Image ở chế độ `-p` ra 0 ảnh ở khoảng một nửa số lượt đo ngày 2026-11-10; đường dự phòng là ComfyUI cục bộ (specs/006-scene-v2/audit-and-plan.md, mục 9), chỉ khi OWNER đồng ý. Antigravity Vision: ba lượt chấm và tra cứu bằng chữ đã chạy được ngày 2026-11-10 và 2026-11-11.
-- Luật làm việc (OWNER, 2026-11-11): tối thiểu quota và số lần chuyển giao thừa; không lập kế hoạch trùng; không uỷ quyền đệ quy (agent được Master gọi không gọi lại Master hay một agent điều phối khác); chỉ dùng Spec Kit hoặc Archify khi có ích; ưu tiên test tất định trước khi gọi Fable; giữ quy trình CLI trước, một cửa sổ; không bao giờ trộn môi trường IZU và Himoe.
-- Định tuyến: đội nhỏ nhất và đường đi ngắn nhất đã xác minh. Dùng công cụ cục bộ, script và test trước; mặc định một worker chính; không ủy quyền vòng tròn, không đồng thuận nhiều agent tự động, không thử lại mù (chẩn đoán, đổi điều kiện liên quan, tối đa thử lại một lần); chỉ chạy song song khi việc độc lập và ở worktree riêng. Sol chỉ giao việc xuống Terra hoặc Luna khi nêu được lý do kỹ thuật và không làm trung gian thuần túy. Contract task bằng tiếng Anh ngắn gọn: TASK / PROJECT / OWNER / OBJECTIVE / CURRENT_STATE / RELEVANT_INPUTS / ALLOWED_ACTIONS / CONSTRAINTS / ACCEPTANCE_CRITERIA / VERIFICATION / EXPECTED_OUTPUT, bỏ trường không liên quan.
-- Claude Code điều phối tuyến Claude -> OpenCode CLI -> DeepSeek -> Claude ngoài runtime Izu Office. Không thêm wrapper hay framework điều phối; không cài thêm OpenCode CLI. Khi tuyến trực tiếp vượt qua xác minh, không dùng wrapper cũ `Invoke-GoWorker.ps1` cho phân công mới; giữ log lịch sử, biên nhận và file rollback. Runtime Izu Office tự phân công DeepSeek/Luna/Gemini vẫn ngoài phạm vi, cần feature spec riêng và phê duyệt.
-- ĐÃ XÁC MINH ngày 2026-11-09 bằng kiểm tra cục bộ chỉ đọc: có executable `C:\Users\admin\AppData\Local\Programs\ai.opencode.desktop\resources\opencode-cli.exe`, chưa có trên PATH. Runtime `--version` in `opencode v2.2.5`; dùng giá trị này thay cho metadata file 1.4.4. `opencode run` hỗ trợ `--model/-m provider/model#variant`, `--agent`, `--format json`, `--file`, `--session`, `--auto`; danh mục có `opencode-go/deepseek-v4.1-flash`.
-- CHƯA XÁC MINH: lợi ích của `#max` so với Flash mặc định (CLI chấp nhận; mỗi loại một mẫu, không phân biệt được); kết nối/model/quyền thực thi Luna; model ID và quyền của Terra, Luna, hành vi DeepSeek V4 Pro và Antigravity Visual Inspector. Mọi lượt thử hoặc benchmark DeepSeek tiếp theo cần OWNER phê duyệt riêng trước mọi lượt gọi trả phí.
-- KÍCH HOẠT (quyết định của OWNER 2026-11-10): tuyến DeepSeek chỉ đọc ĐANG HOẠT ĐỘNG cho Flash (`opencode-go/deepseek-v4.1-flash`, biến thể mặc định, không dùng `#max`) qua đúng một kênh: Claude Code -> OpenCode CLI trực tiếp với agent chặn hết tương đương `izu-ro`. Kênh chạy trong app Izu Office (cầu `/__izu/ds`) đã BỊ GỠ theo spec 005 (văn phòng chỉ xem, OWNER duyệt 2026-11-10; mã gỡ 2026-11-11): app không còn tính năng giao việc hay gọi AI (runner nền Codex của spec 001 giữ nguyên, chạy thật vẫn BLOCKED). Gate và bằng chứng (đo trên kênh trong app cũ và cùng agent chặn hết): kênh chạy (spec 004 D4); model chính xác (đã chạy); quyền tối thiểu (ép bash/read/skill: 0 sự kiện công cụ được thực thi, `skill` bị từ chối `Permission denied`, canary không lộ); telemetry (token ở `step_finish`; cost báo 0). Quyền dùng quota: OWNER cấp qua chỉ thị bật tuyến, cho phân công thông thường theo quy tắc định tuyến. Chưa đặt hạn mức số lượt gọi nên mức dùng hiển thị theo từng lượt. Benchmark, vòng lặp, chạy tự động hoặc nền, V4 Pro, so sánh `#max` và mọi quyền ghi vẫn cần OWNER phê duyệt riêng.
-- CẤP QUYỀN CỦA OWNER 2026-11-11 (thay thế các chỗ ghi chỉ đọc, `izu-ro` và chặn hết trong mục KÍCH HOẠT ở trên và mục (a) ở trên): DeepSeek (Flash và Pro) được đọc file, sửa mã và chạy lệnh shell hoặc test trong phạm vi dự án/task được giao. Các lượt giao mới KHÔNG truyền `--agent izu-ro`, không chạy từ `%LOCALAPPDATA%\IzuOffice\deepseek-ro-cwd` và không dùng agent hay cấu hình quyền chặn hết tương đương; đổi tên agent mà giữ nguyên hạn chế thì không đạt. Chạy `opencode run` từ checkout dự án được giao với agent mặc định. Phạm vi do task contract quy định, quyền công cụ không còn ép phạm vi. Giữ nguyên: không dùng `--auto` để vượt phê duyệt; không đổi cấu hình OpenCode toàn cục hay dùng chung; cổng duyệt của dự án và quy tắc chỉ đọc của Hốc List; không để lộ thông tin xác thực trong log; có hủy tiến trình rõ ràng, trần thời gian theo từng task đã duyệt và ghi lại stdout, stderr, mã thoát và sự kiện JSON; không benchmark trả phí, vòng lặp hay so sánh `#max` khi chưa có phê duyệt riêng. Trạng thái, báo riêng. CẤP QUYỀN: đã cấp. CHẠY THẬT: ĐÃ KIỂM cho DeepSeek Flash ngày 2026-11-11 (`opencode-go/deepseek-v4.1-flash`, `--agent build`, fixture tổng hợp, không `--auto`, mã thoát 0, 27 giây): đọc, ghi, sửa và shell đều hoàn tất, lệnh kiểm tra in đúng dấu hiệu (bằng chứng: runs/deepseek-unlock-20261111/summary.json, stdout.jsonl, REPORT.md). OWNER cũng đã tạo cấu hình OpenCode toàn cục `~/.config/opencode/opencode.json` (cho phép mọi công cụ với Build và General, nằm ngoài repo này; repo này không sửa nó). DeepSeek Pro có cùng quyền nhưng CHƯA chạy thật. CLI có `experimental_image_generate`; danh mục ảnh của tài khoản chỉ có `opencode/gpt-image-2.5-sunburst` (provider `opencode`, chưa xác lập quyền Go, chưa tạo ảnh nào). Log, biên nhận lịch sử và cấu hình `deepseek-ro-cwd` được giữ làm bằng chứng, không xoá.
-- Khi gọi: truyền đường dẫn file và ngữ cảnh có mục tiêu, không truyền cả thư mục; một worker khi đủ; tránh vòng Claude -> Codex -> DeepSeek không có lý do kỹ thuật. Không tự động thử lại, thử lại vô hạn hay âm thầm hạ model. Không dùng `--auto` để vượt phê duyệt, không chỉ dựa vào `--agent plan` để cách ly. Không kế thừa giới hạn cũ 200 KB đầu vào hay 1800 giây mỗi job nếu chưa có lý do được kiểm chứng độc lập; mỗi lượt vẫn phải có cơ chế hủy tiến trình rõ ràng, trần được ghi theo từng task đã duyệt, báo lỗi và lưu stdout, stderr, exit code, sự kiện JSON. Giữ các gate phê duyệt, hạn chế truy cập dữ liệu và giới hạn chỉ đọc của Hốc List; không đưa thông tin xác thực vào log hay đầu ra.
-- Gemini phụ trách visual/design, review visual/UI/marketing, có thể dùng Impeccable khi được tích hợp hợp lệ (quyết định của OWNER 2026-11-10): người điều phối (Codex Sol 6.1 từ 2026-11-11, trước đó là Claude) được gọi và điều phối trực tiếp Antigravity CLI (`agy`) để tạo ảnh và review visual; review chỉ trả findings, mọi sửa repo đi qua người viết mã chính. Điều kiện: OWNER nêu ngân sách bằng số cho lượt gọi `agy` ngoài của từng việc trong chat trước lượt trả phí đầu tiên (quy tắc này không đặt số nào); thí điểm một lượt cho mỗi agent phải được xem trước khi chạy lô; một lượt gọi ngoài chỉ tạo đúng một sản phẩm; không tự động hay thử lại mù (tối đa một lần làm lại cho mỗi loại tài sản, sau khi đổi một điều kiện liên quan); không âm thầm đổi model; tối đa hai agent `agy` song song, mỗi agent có thư mục ra riêng dưới `runs/`, không ghi chung. Ghi cho mỗi lượt: lệnh chính xác, session ID, SHA256 từng đầu ra, số lần gọi nội bộ quan sát được, thời gian. Số lần `generate_image` nội bộ trong một lượt ngoài không bị chặn (trần cứng UNKNOWN), nên ngân sách đếm theo lượt ngoài và số thực tế được báo cáo. Kiểm tra và xem trước cục bộ dùng 0 token model. Không đổi cấu hình toàn cục của Antigravity hay agent khác. Phân tích ảnh không thay thế tạo ảnh, và không chạy cả Inspector lẫn Designer nếu quy trình không cần cả hai. Mẫu brief và kế hoạch: specs/003-visual-rebuild/antigravity-brief-guide.md.
-- Quota Claude và worker bên ngoài được tính riêng. Quan sát và fixture trong Izu Office dùng 0 model token. Bỏ wrapper không đồng nghĩa tăng chất lượng model hay giảm token suy luận. Mức tiết kiệm và mức sử dụng thực tế vẫn UNKNOWN đến khi đo từ telemetry; không nêu phần trăm.
-- Chính sách chỉ áp dụng cho Izu Office. Áp dụng toàn cục (dự án khác, `~/.claude`, `~/.config/opencode`, cấu hình toàn cục của agent khác) cần OWNER cho phép riêng, rõ ràng và contract từng dự án.
-Người dùng giao task, xem contract và quyền, phê duyệt thao tác thực thi rồi xem log và kết quả. Mở dashboard, quan sát và fixture dùng 0 model token. Lượt chạy thật chỉ dùng phương thức subscription được xác minh và phê duyệt. Nghiệm thu cần bằng chứng riêng về scope, kết quả và tests.
+Bảng theo dõi 6 dự án (`watchRoots` trong `visual-office/session-watch.mjs`):
+
+| Khóa | Dự án | Thư mục | Runner Phase 4A |
+| --- | --- | --- | --- |
+| `hoc` | Hốc List | `G:\AI-Workstation\Projects\Hoc-List` | Có trong allowlist |
+| `cotk` | COTK | `G:\AI-Workstation\Projects\COTK` | Không |
+| `davinci` | Davinci-Edit | `G:\AI-Workstation\LocalAI\Davinci-edit` (không phải Git checkout) | Không |
+| `auto` | Auto Bot | `G:\AI-Workstation\Projects\COTK-Auto-Bot` | Có trong allowlist |
+| `ocr` | OCR | `G:\AI-Workstation\Projects\OCR` | Không |
+| `izu` | Izu Office | `G:\AI-Workstation\Izu Office` | Không |
+
+Allowlist runner Phase 4A (`projectRoots` trong `visual-office/cli-bridge.mjs`) chỉ có `hoc` và `auto`. Theo dõi một
+dự án không biến nó thành đích chạy. Runner chỉ vào bằng `?phase4a-runner` / `?phase4a-smoke`; fixture chạy tổng hợp,
+còn chạy Codex trên repo thật vẫn **BLOCKED** cho tới khi xác minh cách ly tool/hook. Mọi lượt chạy thật cần Owner duyệt.
+Quy tắc chỉ đọc của Hốc List và cổng duyệt riêng của từng repo được giữ nguyên. LoRA đã hủy (2026-12-01) và không còn
+trên bảng.
+
+## Phân vai (OWNER 2026-11-29, theo `SHARED_BRAIN/GLOBAL_RULES.md`)
+
+- **Coordinator:** Antigravity / Neon: khám phá, phản biện, brief bằng `graphify`, nghiệm thu tất định.
+- **Lead Coder:** Claude Opus 5.5 `medium`.
+- **Backend / Worker / Independent Review & Audit:** Codex `gpt-6.2-sol` `high`, tách khỏi người viết mã.
+- Fable chỉ dành cho Owner. Một người viết cho mỗi task/worktree; không ủy quyền lồng nhau, không âm thầm đổi model.
+  Gọi CLI Claude/Codex luôn có watchdog 5–10 phút.
+- **ĐÃ NGỪNG (hết hạn 2026-12-01):** DeepSeek, OpenCode-Go, OpenCode CLI, Flash-01/02, `Flash#max`, `/delegate-code`,
+  `/delegate-go`. Không gọi lại; việc đó chuyển cho Claude Opus hoặc Codex `gpt-6.2-sol`.
+
+Routing này không cấp quyền cho lượt chạy trả phí, commit, push, merge hay deploy; mỗi việc đó cần Owner duyệt riêng.
+Chi tiết dispatch: `AGENTS.md` và `docs/AI_WORKFLOW.md`.
 
 ## Backlog
 
-Claude, DeepSeek và Gemini background runner, phối hợp nhiều agent và remote runner chỉ được xem xét bằng feature spec riêng. Enterprise authorization, multi-tenant, cloud orchestration, Kubernetes, Hyper-V runner, API billing mới, agent thường trực và tự động merge/deploy nằm ngoài phạm vi Personal MVP.
+Background runner cho agent khác, phối hợp nhiều agent, remote runner và mọi tính năng ghi từ bảng chỉ được xem xét
+bằng feature spec riêng. Enterprise authorization, multi-tenant, cloud orchestration, agent thường trực và tự động
+merge/deploy nằm ngoài phạm vi Personal MVP.
 
 ## Quy trình
 
-Mỗi phase cần spec, plan và tasks với phạm vi, file dự kiến, acceptance, test và điều kiện dừng. Sau triển khai, rà diff và bằng chứng. Ghi ý tưởng ngoài phạm vi vào backlog, báo yêu cầu chưa đạt và dừng sau phase hiện tại.
+Mỗi phase có spec, plan và tasks: phạm vi, file dự kiến, acceptance, test và điều kiện dừng. Sau triển khai, rà diff
+và bằng chứng; chỉ báo PASS khi đã chạy kiểm tra. Ý tưởng ngoài phạm vi ghi vào backlog.
 
-Spec Kit project-local được scaffold bằng Specify 1.3.0 và tích hợp Codex/PowerShell. Chạy skill từ Codex. Feature pointer là state cục bộ. Không cần workflow dispatch tự động.
-
-Để chọn feature Phase 4A trong checkout mới, đặt
-`$env:SPECIFY_FEATURE_DIRECTORY = 'specs/001-approved-codex-background-runner'`
-trước khi chạy script kiểm tra hoặc mở Codex cho feature này.
-
-## OpenCode — quyết định OWNER 2026-11-11, áp dụng sau các dòng lịch sử trên
-
-OWNER đã mở toàn bộ quyền công cụ OpenCode toàn cục cho các project. Cấu hình V2 tại `~/.config/opencode/opencode.json` đặt Build mặc định, Build/General có quyền allow-all. Tuyến mới gọi trực tiếp trong checkout được giao, dùng `--standalone --agent build`, không dùng izu-ro hay cwd all-deny. Flash đã thực thi read/write/edit/shell thành công; Pro chưa chạy thật, nhưng không còn chờ phê duyệt quyền viết mã. Bằng chứng: `runs/deepseek-unlock-20261111/summary.json`.
-
-OpenCode được phép làm tuyến tạo ảnh bên cạnh Antigravity/công cụ cục bộ. Công cụ native `experimental_image_generate` đã có; catalog ảnh thực tế hiện trả `opencode/gpt-image-2.5-sunburst`. Chưa tạo ảnh ở lượt xác minh này, chưa xác minh khoản tính phí có nằm trong Go. Xem `runs/deepseek-unlock-20261111/REPORT.md`. Các quyết định này thay thế các giới hạn quyền/tuyến ảnh mâu thuẫn ở trên; phạm vi công việc, bảo mật thông tin và ràng buộc nghiệp vụ từng project vẫn giữ.
+Spec Kit project-local (Specify 1.3.0, tích hợp Codex/PowerShell). Để chọn feature Phase 4A trong checkout mới, đặt
+`$env:SPECIFY_FEATURE_DIRECTORY = 'specs/001-approved-codex-background-runner'` trước khi chạy script kiểm tra.

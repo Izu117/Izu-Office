@@ -1,14 +1,15 @@
 // Read-only watch module for spec 005: derive, per project room, whether a Claude
 // Code session is active and which delegations (Sol/DeepSeek/Gemini) it is running.
-// Data comes only from local transcript tails; nothing is written and no command,
-// prompt body, file content or stdout/stderr is ever returned.
+// Data comes only from local transcript tails (plus sanitized Shared Brain notes, see
+// shared-brain-reader.mjs); nothing is written and no command, prompt body, file content
+// or stdout/stderr is ever returned.
 import { execFileSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { defaultActivity, parseNotification } from "./agent-activity.mjs";
 import { CodexActivity } from "./codex-activity.mjs";
-import { projectRoots } from "./cli-bridge.mjs";
+import { createSharedBrainCache } from "./shared-brain-reader.mjs";
 
 const DEFAULT_READ_BYTES = 256 * 1024;
 const DEFAULT_ACTIVE_MS = 120000;
@@ -482,11 +483,20 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
   return project;
 }
 
-// Watch-only roots: the three project rooms plus Izu Office itself (shown in the hub room).
-// Kept apart from cli-bridge's projectRoots so the Codex runner allowlist is never widened.
+// Watch-only roots: the six board projects, in room order. Kept apart from cli-bridge's projectRoots
+// (the runner allowlist: hoc and auto only), so watching a project never makes it a runner target.
+// A root that is not a Git checkout (davinci) is watched as a plain folder: its worktree lookup returns [] and is not partial.
 const defaultCodex = new CodexActivity(defaultActivity);
 const defaultLedger = createDelegationLedger();
-export const watchRoots = new Map([...projectRoots, ["izu", "G:\\AI-Workstation\\Izu Office"]]);
+const defaultSharedBrain = createSharedBrainCache();
+export const watchRoots = new Map([
+  ["hoc", "G:\\AI-Workstation\\Projects\\Hoc-List"],
+  ["cotk", "G:\\AI-Workstation\\Projects\\COTK"],
+  ["davinci", "G:\\AI-Workstation\\LocalAI\\Davinci-edit"],
+  ["auto", "G:\\AI-Workstation\\Projects\\COTK-Auto-Bot"],
+  ["ocr", "G:\\AI-Workstation\\Projects\\OCR"],
+  ["izu", "G:\\AI-Workstation\\Izu Office"],
+]);
 
 export function watchProjects({
   roots = watchRoots,
@@ -501,12 +511,20 @@ export function watchProjects({
   codex = activity === defaultActivity ? defaultCodex : undefined,
   // Background-launch memory: shared for the live default activity, private to the call for injected test instances.
   ledger = activity === defaultActivity ? defaultLedger : createDelegationLedger(),
+  // Read-only Shared Brain notes (cached briefly): on for the shared default activity, off for injected test instances unless passed in.
+  sharedBrain = activity === defaultActivity ? defaultSharedBrain : undefined,
   since,
   epoch,
 } = {}) {
+  let brain;
+  try { brain = sharedBrain?.(now); } catch { brain = undefined; }
+  const notes = brain?.available === true && brain.projects && typeof brain.projects === "object" ? brain.projects : {};
   const projects = {};
   for (const [id, root] of roots) {
     projects[id] = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger });
+    // Additive only: the live claude/agents/delegations/lastDelegation fields never depend on it.
+    const note = Object.hasOwn(notes, id) ? notes[id] : null;
+    if (note && typeof note === "object") projects[id].sharedBrain = note;
   }
   return {
     projects,
