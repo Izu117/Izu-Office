@@ -1,6 +1,7 @@
 import "./office-board.css";
 import "./flow-map.css";
 import "./neon-composer.css";
+import "./motion-craft.css";
 import { createWatchFeed } from "./watch-feed.ts";
 import { boardRooms, boardView, projectDetail, type BoardView, type BrainDetail } from "./board-model.ts";
 import { createFlowMap } from "./flow-map.ts";
@@ -8,10 +9,10 @@ import { mountLegacyNotice } from "./legacy-notice.ts";
 import { createNeonComposer } from "./neon-composer.ts";
 import { routeFor, searchForView, type OfficeView } from "./route.ts";
 import { activityTime } from "./claude-activity.ts";
-import { createEventFeed, eventId, focusIndex, visibleEvents } from "./event-feed.ts";
+import { createEventFeed, eventId, focusIndex, freshEventIds, visibleEvents } from "./event-feed.ts";
 import { gatePillEnabled, nextPendingGateProject, pendingGateProjects, sessionStartPrompt, workspacePath } from "./project-actions.ts";
 import { applyTheme, resolveTheme, savedTheme, saveTheme, searchForTheme, type Theme } from "./theme.ts";
-import { resolveMotionOverride, savedMotionOverride, saveMotionOverride, searchForMotion } from "./motion-pref.ts";
+import { applyMotionOverride, resolveMotionOverride, savedMotionOverride, saveMotionOverride, searchForMotion } from "./motion-pref.ts";
 import { keepFocusVisible, resolveShortcut } from "./shortcuts.ts";
 import { tabTitle } from "./tab-title.ts";
 
@@ -223,7 +224,11 @@ for (const button of copyButtons) button.addEventListener("click", async () => {
 const events = createEventFeed();
 let demoSince = 0;
 let lastEvents = "";
+// Real events already shown (or absorbed while the preview was listed): only a first sighting gets the one-shot highlight.
+let seenEvents: ReadonlySet<string> = new Set();
 function paintEvents(): void {
+  const tracked = freshEventIds(seenEvents, events.events());
+  seenEvents = tracked.seen;
   const list = visibleEvents(view, flowMap.demo, events.events(), demoSince);
   const now = Date.now();
   const rows = list.map((event) => ({ ...event, id: eventId(event), time: activityTime(event.at, now) }));
@@ -235,13 +240,21 @@ function paintEvents(): void {
   const active = document.activeElement;
   const focusedAt = active instanceof HTMLButtonElement && eventList.contains(active) ? buttons().indexOf(active) : -1;
   const focusedId = focusedAt >= 0 ? (active as HTMLButtonElement).dataset.eventId! : null;
-  eventList.replaceChildren(...rows.map((row) => el("li", {}, el("button", { attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: row.projectId, demo: String(row.demo), eventId: row.id } },
+  eventList.replaceChildren(...rows.map((row) => el("li", {}, el("button", { attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: row.projectId, demo: String(row.demo), eventId: row.id, ...(tracked.fresh.has(row.id) && !row.demo ? { fresh: "true" } : {}) } },
     el("time", { text: row.time }),
     el("span", { class: "board-event-text", text: row.text }),
     ...(row.demo ? [el("span", { class: "board-event-tag", text: "Xem thử" })] : []),
     ...(row.seed ? [el("span", { class: "board-event-tag", data: { kind: "seed" }, text: "Gần đây" })] : [])))));
   eventEmpty.hidden = rows.length > 0;
   if (focusedId !== null) buttons()[focusIndex(rows.map((row) => row.id), focusedId, focusedAt)]?.focus({ preventScroll: true });
+}
+// Once played, the highlight is dropped, so moving the panel between views never replays it.
+eventList.addEventListener("animationend", (event) => {
+  if (event.animationName === "board-event-flash") delete (event.target as HTMLElement).dataset.fresh;
+});
+// Reparenting the panel or turning motion on would otherwise (re)play the flash on rows still marked fresh.
+function clearFreshEvents(): void {
+  for (const node of eventList.querySelectorAll<HTMLElement>("[data-fresh]")) delete node.dataset.fresh;
 }
 
 const composerTrigger = $<HTMLButtonElement>(".neon-composer-trigger");
@@ -252,14 +265,18 @@ composerTrigger.addEventListener("click", () => {
 });
 
 // One page, two layouts. Switching keeps the selection and the poller, and only rewrites the `view` query parameter.
+const initialMotionOverride = resolveMotionOverride(location.search, savedMotionOverride());
+applyMotionOverride(initialMotionOverride);
 const flowMap = createFlowMap(select, document, (demo) => {
   if (demo) demoSince = Date.now();
   paintEvents();
   paintComposerTelemetry();
 }, () => composer.open(selected), {
-  initialMotionOverride: resolveMotionOverride(location.search, savedMotionOverride()),
+  initialMotionOverride,
   onMotionOverrideChange: (on) => {
     saveMotionOverride(on);
+    clearFreshEvents();
+    applyMotionOverride(on);
     const search = searchForMotion(location.search, on);
     if (search !== location.search) history.replaceState(history.state, "", location.pathname + search + location.hash);
   },
@@ -272,6 +289,7 @@ function setView(next: OfficeView, updateUrl: boolean): void {
   view = next;
   layout.dataset.view = next;
   // The event panel sits under the flow map stage, or at the foot of the board's centre column.
+  clearFreshEvents();
   (next === "map" ? $(".flow-map") : $(".board-center")).append(eventsPanel);
   setText(heading, VIEW_TITLES[next]);
   paintTitle();

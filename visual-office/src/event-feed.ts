@@ -165,6 +165,19 @@ export function visibleEvents(view: "board" | "map", demo: boolean, real: FeedEv
 /** A dispatch with a known launch time already has a unique key. Other changes can recur at different poll times. */
 export const eventId = (event: FeedEvent) => /\|dispatch\|(?:claude|codex)\|-?\d+$/.test(event.key) ? event.key : `${event.key}@${event.at}`;
 
+export const SEEN_MAX = 32;
+
+/**
+ * Which listed events this page has never shown before, for a one-shot highlight. Seed (baseline) and preview events
+ * never count. `seen` comes back bounded: every id now listed, then the most recent earlier ids, at most SEEN_MAX.
+ */
+export function freshEventIds(seen: ReadonlySet<string>, events: readonly FeedEvent[]): { fresh: Set<string>; seen: Set<string> } {
+  const ids = events.map(eventId);
+  const fresh = new Set(ids.filter((id, i) => !events[i].seed && !events[i].demo && !seen.has(id)));
+  const next = new Set([...ids, ...seen]);
+  return { fresh, seen: new Set([...next].slice(0, Math.max(SEEN_MAX, ids.length))) };
+}
+
 /**
  * Where focus goes after the list is rebuilt: the same event if it is still listed, else the row now at the focused
  * row's old position (or the last row). -1 when the list is empty.

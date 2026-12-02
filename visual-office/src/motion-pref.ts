@@ -34,3 +34,9 @@ export function saveMotionOverride(on: boolean): void {
     else storage()?.removeItem(MOTION_KEY);
   } catch { /* private mode: the choice lasts for this page only */ }
 }
+
+/** Mirrors the opt-in on the root so page-wide micro-motions (motion-craft.css) also run when the system asks for reduced motion. */
+export function applyMotionOverride(on: boolean, root: HTMLElement = document.documentElement): void {
+  if (on) root.dataset.motionOverride = "true";
+  else delete root.dataset.motionOverride;
+}

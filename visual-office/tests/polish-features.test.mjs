@@ -4,7 +4,8 @@ import test from "node:test";
 import { officeSnapshot } from "../src/office-snapshot.ts";
 import { watchKeys } from "../src/office-rooms.ts";
 import { boardRooms } from "../src/board-model.ts";
-import { MOTION_KEY, resolveMotionOverride, savedMotionOverride, saveMotionOverride, searchForMotion } from "../src/motion-pref.ts";
+import { MOTION_KEY, applyMotionOverride, resolveMotionOverride, savedMotionOverride, saveMotionOverride, searchForMotion } from "../src/motion-pref.ts";
+import { SEEN_MAX, freshEventIds, demoEvents, eventId } from "../src/event-feed.ts";
 import { isEditableTarget, keepFocusVisible, resolveShortcut } from "../src/shortcuts.ts";
 import { MOTION_NOTE, createFlowMap } from "../src/flow-map.ts";
 
@@ -283,7 +284,8 @@ test("sources: storage stays in theme.ts / motion-pref.ts, and the page wires bo
   assert.doesNotMatch(shortcuts, /document\.|window\.|addEventListener/, "the resolver is pure");
   assert.match(source("motion-pref.ts"), /removeItem\(MOTION_KEY\)/);
   assert.equal(board.match(/document\.addEventListener\("keydown"/g)?.length, 1, "one global keydown handler");
-  assert.match(board, /initialMotionOverride: resolveMotionOverride\(location\.search, savedMotionOverride\(\)\)/);
+  assert.match(board, /const initialMotionOverride = resolveMotionOverride\(location\.search, savedMotionOverride\(\)\);\r?\napplyMotionOverride\(initialMotionOverride\);/);
+  assert.match(board, /\n  initialMotionOverride,\r?\n/);
   assert.match(board, /saveMotionOverride\(on\)/);
   assert.match(board, /resolveShortcut\(event, \{ composerOpen, projectIds \}\)/);
   assert.match(board, /if \(action\.kind === "next-gate" && !gotoNextGate\(\)\) return;/, "an inert G is not consumed");
@@ -292,4 +294,113 @@ test("sources: storage stays in theme.ts / motion-pref.ts, and the page wires bo
   const css = source("office-board.css");
   assert.equal(css.includes("transition"), false);
   assert.equal(css.match(/animation\s*:/g).length, 1);
+});
+
+// ---------- motion-craft: root opt-in, fresh event highlight, CSS gating ----------
+test("motion override: mirrors the opt-in on the root, like applyTheme", () => {
+  const root = { dataset: {} };
+  applyMotionOverride(true, root);
+  assert.deepEqual(root.dataset, { motionOverride: "true" });
+  applyMotionOverride(true, root);
+  assert.deepEqual(root.dataset, { motionOverride: "true" }, "idempotent");
+  applyMotionOverride(false, root);
+  assert.deepEqual(root.dataset, {}, "turning it off removes the attribute, not sets false");
+  applyMotionOverride(false, root);
+  assert.deepEqual(root.dataset, {});
+  const board = source("office-board.ts");
+  const change = board.slice(board.indexOf("onMotionOverrideChange: (on) => {"), board.indexOf("$(\".flow-map\").append(flowMap.root);"));
+  assert.match(change, /applyMotionOverride\(on\);/, "the toggle updates the root too");
+  assert.ok(change.indexOf("clearFreshEvents();") > 0 && change.indexOf("clearFreshEvents();") < change.indexOf("applyMotionOverride(on);"), "turning motion on never burst-flashes rows that arrived while it was off");
+  assert.equal(board.match(/applyMotionOverride\(/g).length, 2, "once on boot, once per toggle");
+});
+
+const real = (key, at = NOW) => ({ key, at, projectId: "hoc", text: key, demo: false });
+test("fresh events: only a first sighting of a real event is fresh; seed, preview and repeats never are", () => {
+  const seed = { ...real("seed|claude-hoc"), seed: true };
+  let { fresh, seen } = freshEventIds(new Set(), [seed]);
+  assert.equal(fresh.size, 0, "the baseline seed never flashes");
+  assert.ok(seen.has(eventId(seed)));
+
+  const first = real("claude-hoc|stop", NOW + 3000);
+  ({ fresh, seen } = freshEventIds(seen, [first, seed]));
+  assert.deepEqual([...fresh], [eventId(first)]);
+  ({ fresh, seen } = freshEventIds(seen, [first, seed]));
+  assert.equal(fresh.size, 0, "a 3s poll never re-flashes an existing row");
+
+  const second = real("codex-izu|start", NOW + 6000);
+  const third = real("izu|dispatch|codex|123", NOW + 6000);
+  ({ fresh, seen } = freshEventIds(seen, [third, second, first, seed]));
+  assert.deepEqual([...fresh].sort(), [eventId(second), eventId(third)].sort(), "several new events in one poll all flash once");
+
+  const demo = demoEvents(NOW);
+  assert.equal(freshEventIds(new Set(), demo).fresh.size, 0, "preview events never flash");
+  assert.equal(freshEventIds(new Set(), [{ ...real("x"), demo: true }]).fresh.size, 0);
+  const again = real("claude-hoc|stop", NOW + 9000);
+  assert.deepEqual([...freshEventIds(seen, [again]).fresh], [eventId(again)], "the same change at a later poll is a new event");
+});
+
+test("fresh events: the seen set is bounded and always keeps every listed id", () => {
+  let seen = new Set();
+  for (let i = 0; i < 200; i++) {
+    const listed = Array.from({ length: 8 }, (_, k) => real(`k${i - k}`, NOW + (i - k) * 3000));
+    const result = freshEventIds(seen, listed);
+    if (i > 0) assert.deepEqual([...result.fresh], [eventId(listed[0])], `poll ${i}: only the newest is fresh`);
+    seen = result.seen;
+    assert.ok(seen.size <= SEEN_MAX);
+    for (const event of listed) assert.ok(seen.has(eventId(event)));
+  }
+  assert.equal(SEEN_MAX, 32);
+  const input = new Set(["a"]);
+  freshEventIds(input, [real("b")]);
+  assert.deepEqual([...input], ["a"], "the input set is never mutated");
+});
+
+test("fresh events: the page marks only fresh real rows and drops the mark once played", () => {
+  const board = source("office-board.ts");
+  const paint = board.slice(board.indexOf("function paintEvents"), board.indexOf("const composerTrigger"));
+  assert.match(paint, /const tracked = freshEventIds\(seenEvents, events\.events\(\)\);\r?\n  seenEvents = tracked\.seen;/);
+  assert.ok(paint.indexOf("freshEventIds(") < paint.indexOf("if (key === lastEvents) return;"), "tracked even when the visible list is unchanged (preview on)");
+  assert.match(paint, /\.\.\.\(tracked\.fresh\.has\(row\.id\) && !row\.demo \? \{ fresh: "true" \} : \{\}\)/);
+  assert.match(paint, /eventList\.addEventListener\("animationend", \(event\) => \{\r?\n  if \(event\.animationName === "board-event-flash"\) delete \(event\.target as HTMLElement\)\.dataset\.fresh;/);
+  assert.match(paint, /function clearFreshEvents\(\): void \{\r?\n  for \(const node of eventList\.querySelectorAll<HTMLElement>\("\[data-fresh\]"\)\) delete node\.dataset\.fresh;/);
+  const setView = board.slice(board.indexOf("function setView"), board.indexOf("for (const [id, button] of viewButtons)"));
+  assert.ok(setView.indexOf("clearFreshEvents();") > 0 && setView.indexOf("clearFreshEvents();") < setView.indexOf(".append(eventsPanel);"), "switching views mid-flash never replays it");
+  assert.doesNotMatch(board, /setInterval/);
+});
+
+test("motion-craft.css: imported once, gated by reduced motion or the opt-in, no blur and no hover transforms", () => {
+  const board = source("office-board.ts");
+  assert.equal(board.match(/import "\.\/motion-craft\.css";/g)?.length, 1);
+  const css = source("motion-craft.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.doesNotMatch(css, /blur|backdrop-filter|filter\s*:/);
+  assert.doesNotMatch(css, /:hover/, "nothing moves on hover");
+  assert.doesNotMatch(css, /prefers-reduced-motion:\s*reduce/);
+  assert.doesNotMatch(css, /infinite|will-change/);
+  assert.equal(css.match(/@media/g).length, 1);
+  const open = css.indexOf("@media (prefers-reduced-motion: no-preference) {");
+  assert.ok(open > 0);
+  const close = css.indexOf("\n}\n", open);
+  const gated = css.slice(open, close);
+  const override = css.slice(close + 3);
+  const head = css.slice(0, open);
+  assert.doesNotMatch(head, /animation\s*:|transition\s*:|transform\s*:\s*scale/, "nothing moves outside the two gates");
+  const rules = (text, prefix) => [...text.matchAll(/^\s*(:root[^{]*)\{([^}]*)\}/gm)].map(([, sel, body]) => {
+    assert.ok(sel.startsWith(prefix), sel);
+    return sel.slice(prefix.length).trim() + "{" + body.replace(/\s+/g, " ").trim() + "}";
+  });
+  const a = rules(gated, ":root ");
+  const b = rules(override, ':root[data-motion-override="true"] ');
+  assert.equal(a.length, 7);
+  assert.deepEqual(b, a, "the opt-in block mirrors the system-preference block exactly");
+  for (const rule of b) assert.match(rule, /^(?:\.neon-composer\[open\]|:is\(|\.board-event-list)/);
+  for (const needle of [
+    "neon-composer-in 160ms cubic-bezier(0.22, 1, 0.36, 1)", "neon-composer-backdrop-in 140ms ease-out",
+    "translateY(6px) scale(0.975)", "transform:scale(0.97)", "transform:scale(0.98)", ":active:not(:disabled)",
+    "board-event-flash 450ms ease-out 1", "background-color 150ms cubic-bezier(0.22, 1, 0.36, 1)", "background-color 120ms ease-out",
+    ':root[data-theme="dark"] { --event-flash:',
+  ]) assert.ok(css.includes(needle), needle);
+  for (const selector of [".neon-composer-trigger", ".board-copy", ".board-gates", ".flow-demo", ".flow-motion-toggle", ".neon-composer-chip", ".neon-composer button", ".board-views, .board-theme"]) {
+    assert.ok(gated.includes(selector), selector);
+  }
+  assert.doesNotMatch(css, /board-rooms|board-layout|board-active|tbody/, "project switching and poll layout never animate");
 });
