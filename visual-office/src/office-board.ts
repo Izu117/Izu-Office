@@ -11,7 +11,7 @@ import { createNeonComposer } from "./neon-composer.ts";
 import { routeFor, searchForView, type OfficeView } from "./route.ts";
 import { activityTime } from "./claude-activity.ts";
 import { createEventFeed, eventId, focusIndex, freshEventIds, visibleEvents } from "./event-feed.ts";
-import { gatePillEnabled, nextPendingGateProject, pendingGateProjects, sessionStartPrompt, workspacePath } from "./project-actions.ts";
+import { compactPrompt, gatePillEnabled, nextPendingGateProject, pendingGateProjects, sessionStartPrompt, workspacePath } from "./project-actions.ts";
 import { applyTheme, resolveTheme, savedTheme, saveTheme, searchForTheme, type Theme } from "./theme.ts";
 import { applyMotionOverride, resolveMotionOverride, savedMotionOverride, saveMotionOverride, searchForMotion } from "./motion-pref.ts";
 import { keepFocusVisible, resolveShortcut } from "./shortcuts.ts";
@@ -77,6 +77,7 @@ document.body.innerHTML = `
         <div class="board-actions">
           <button type="button" class="board-copy" data-copy="prompt"><span>Copy lệnh mở phiên</span><span>Đã chép</span><span>Không chép được</span></button>
           <button type="button" class="board-copy" data-copy="path"><span>Copy đường dẫn</span><span>Đã chép</span><span>Không chép được</span></button>
+          <button type="button" class="board-copy" data-copy="compact"><span>Copy lệnh compact-all</span><span>Đã chép</span><span>Không chép được</span></button>
         </div>
         <div class="board-detail-body" aria-live="polite"></div>
       </section>
@@ -125,6 +126,7 @@ const setText = (node: HTMLElement, text: string) => { if (node.textContent !== 
 // The six fixed projects, then any project the watcher discovered from the Shared Brain index (roomsFor), appended in order.
 let projects = boardRooms();
 let selected = projects.find((room) => room.id === "hoc")?.id ?? projects[0].id;
+let selectionSeq = 0;
 const navButtons = new Map<string, HTMLButtonElement>();
 
 function addNavButton(room: RoomConfig): void {
@@ -160,6 +162,7 @@ function syncProjects(): void {
 
 function select(id: string): void {
   if (id !== selected) for (const button of copyButtons) resetCopy(button);
+  selectionSeq++;
   selected = id;
   paintSelection();
   paintDetail();
@@ -212,13 +215,13 @@ function resetCopy(button: HTMLButtonElement): void {
   delete button.dataset.copyState;
 }
 let copySeq = 0;
-async function writeClipboard(text: string): Promise<boolean> {
+async function writeClipboard(text: string, boardSelection?: number): Promise<boolean> {
   const seq = ++copySeq;
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
-    if (seq !== copySeq) return false;
+    if (seq !== copySeq || (boardSelection !== undefined && boardSelection !== selectionSeq)) return false;
     // Keep the temporary textarea inside the active dialog so native modality allows selection.
     const active = document.activeElement as HTMLElement | SVGElement | null;
     const host = document.querySelector(".neon-composer[open]") ?? document.body;
@@ -236,10 +239,14 @@ async function writeClipboard(text: string): Promise<boolean> {
 for (const button of copyButtons) button.addEventListener("click", async () => {
   // A copy that resolves after the selection moved on reports nothing: select() already cleared the old project's state.
   const project = selected;
+  const selection = selectionSeq;
   const catalog = feed.snapshot?.catalog;
-  const text = button.dataset.copy === "prompt" ? sessionStartPrompt(project, catalog) : workspacePath(project, catalog);
-  const done = text !== null && await writeClipboard(text);
+  const action = button.dataset.copy;
+  const text = action === "compact" ? compactPrompt(project, catalog)
+    : action === "prompt" ? sessionStartPrompt(project, catalog) : workspacePath(project, catalog);
+  const done = text !== null && await writeClipboard(text, selection);
   if (project !== selected) return;
+  if (selection !== selectionSeq) return;
   resetCopy(button);
   button.dataset.copyState = done ? "done" : "failed";
   copyTimers.set(button, window.setTimeout(() => resetCopy(button), 1800));
@@ -428,16 +435,30 @@ function paintDetail(): void {
 // Shared Brain notes for the selected project only (read-only, already sanitized by the watcher). Text only, no links.
 function brainSection(brain: BrainDetail | null): HTMLElement {
   const head = el("div", { class: "board-brain-head" }, el("h4", { text: "Trạng thái Shared Brain" }));
-  if (!brain) return el("section", { class: "board-brain", attrs: { "aria-label": "Shared Brain" } }, head, el("p", { class: "board-brain-none", text: "Chưa có dữ liệu Shared Brain" }));
-  if (brain.updated) head.append(el("time", { text: "Cập nhật " + brain.updated }));
+  const section = el("section", { class: "board-brain", attrs: { "aria-label": "Shared Brain" } }, head);
+  if (brain?.updated) head.append(el("time", { text: "Cập nhật " + brain.updated }));
+  const hygiene = brain?.hygiene;
+  if (hygiene) {
+    const meta = [];
+    if (hygiene.handoffLines !== null) meta.push(`${hygiene.handoffLines}/60 dòng`);
+    if (hygiene.dirtyCount) meta.push(`+${hygiene.dirtyCount} chưa commit`);
+    if (hygiene.aheadCount) meta.push(`ahead ${hygiene.aheadCount}`);
+    section.append(el("div", { class: "board-hygiene", attrs: { "aria-label": "Brain Hygiene", role: "group" } },
+      el("span", { class: "board-hygiene-badge", text: hygiene.label, data: { status: hygiene.status, stale: String(brain.hygieneStale) } }),
+      ...(meta.length ? [el("span", { class: "board-hygiene-meta", text: meta.join(" · ") })] : [])));
+  }
+  if (!brain?.status) {
+    if (!hygiene) section.append(el("p", { class: "board-brain-none", text: "Chưa có dữ liệu Shared Brain" }));
+    return section;
+  }
   // null: no recognized handoff, so the list is unknown rather than empty.
   const list = (tag: "ul" | "ol", items: string[] | null, empty: string) =>
     items?.length ? el(tag, {}, ...items.map((item) => el("li", { text: item }))) : el("p", { class: "board-brain-none", text: items ? empty : "Chưa có dữ liệu" });
-  return el("section", { class: "board-brain", attrs: { "aria-label": "Shared Brain" } },
-    head,
+  section.append(
     el("p", { class: "board-brain-status", text: brain.status }),
     el("div", { class: "board-brain-gates", data: { pending: String((brain.gates?.length ?? 0) > 0) } }, el("h4", { text: "Cổng đang chờ" }), list("ul", brain.gates, "Không có")),
     el("div", { class: "board-brain-next" }, el("h4", { text: "Bước tiếp theo" }), list("ol", brain.nextSteps, "Chưa ghi")));
+  return section;
 }
 
 function render(): void {

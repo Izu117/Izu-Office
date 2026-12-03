@@ -25,6 +25,7 @@ export type Desk = {
   lastDelegation?: Handoff;
   /** Read-only Shared Brain note for this project (Packet 2); absent when none or malformed. */
   sharedBrain?: BrainNote;
+  brainHygiene?: BrainHygiene;
   /** Per-agent role summary for the flow map; absent when the watcher sent none or it was malformed. */
   roles?: Roles;
 };
@@ -165,6 +166,58 @@ function brainNote(value: unknown): BrainNote | null {
   if (!status && !updatedAt && !summary.length && !gates?.length && !nextSteps?.length) return null;
   return { status, updatedAt, summary, gates, nextSteps };
 }
+
+const HYGIENE_LABELS = {
+  fresh: "Khớp", stale: "Lệch commit", dirty: "Chưa commit",
+  oversized: "Vượt 60 dòng", missing: "Thiếu handoff", unknown: "Chưa kiểm",
+} as const;
+const HYGIENE_ISSUES = ["missing", "oversized", "stale", "dirty", "unpushed"] as const;
+type HygieneStatus = keyof typeof HYGIENE_LABELS;
+type HygieneIssue = typeof HYGIENE_ISSUES[number];
+export type BrainHygiene = {
+  status: HygieneStatus;
+  label: typeof HYGIENE_LABELS[HygieneStatus];
+  issues: HygieneIssue[];
+  handoffLines: number | null;
+  headSha: string | null;
+  dirtyCount: number | null;
+  aheadCount: number | null;
+};
+const HYGIENE_FIELDS = ["status", "label", "issues", "handoffLines", "headSha", "dirtyCount", "aheadCount"] as const;
+const hygieneCount = (value: unknown): value is number | null =>
+  value === null || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+const hygieneIssue = (value: unknown): value is HygieneIssue => HYGIENE_ISSUES.some((issue) => issue === value);
+
+function brainHygiene(value: unknown): BrainHygiene | null {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v !== "object" || Array.isArray(v) ||
+      Object.keys(v).length !== HYGIENE_FIELDS.length || !HYGIENE_FIELDS.every((field) => Object.hasOwn(v, field))) return null;
+  if (typeof v.status !== "string" || !Object.hasOwn(HYGIENE_LABELS, v.status)) return null;
+  const status = v.status as HygieneStatus;
+  const label = HYGIENE_LABELS[status];
+  const { issues, handoffLines, headSha, dirtyCount, aheadCount } = v;
+  if (v.label !== label || !Array.isArray(issues) || issues.length > HYGIENE_ISSUES.length ||
+      ![...issues].every(hygieneIssue) || new Set(issues).size !== issues.length) return null;
+  if (!hygieneCount(handoffLines) || !hygieneCount(dirtyCount) || !hygieneCount(aheadCount) ||
+      (headSha !== null && (typeof headSha !== "string" || !/^[0-9a-f]{7,12}$/.test(headSha)))) return null;
+  if (status === "unknown" || handoffLines === 0) {
+    if (headSha !== null || dirtyCount !== null || aheadCount !== null) return null;
+    if (status === "unknown") {
+      if (handoffLines !== null || issues.length !== 0) return null;
+    } else if (status !== "missing" || issues.length !== 1 || issues[0] !== "missing") return null;
+  } else {
+    if (headSha === null || dirtyCount === null ||
+        issues.includes("missing") !== (handoffLines === null) ||
+        issues.includes("oversized") !== (handoffLines !== null && handoffLines > 60) ||
+        (issues.includes("stale") && handoffLines === null) ||
+        issues.includes("dirty") !== (dirtyCount > 0) ||
+        issues.includes("unpushed") !== (aheadCount !== null && aheadCount > 0)) return null;
+    const primary = HYGIENE_ISSUES.find((issue) => issue !== "unpushed" && issues.includes(issue)) ?? "fresh";
+    if (status !== primary) return null;
+  }
+  return { status, label, issues: [...issues], handoffLines, headSha, dirtyCount, aheadCount };
+}
+
 export type HandoffOutcome = "pending" | "completed" | "failed" | "killed" | "unknown";
 export type Handoff = { cli: string; mode: "foreground" | "background"; launchedAt: number; live: boolean; outcome: HandoffOutcome };
 const HANDOFF_OUTCOMES: readonly unknown[] = ["pending", "completed", "failed", "killed", "unknown"];
@@ -255,10 +308,12 @@ function deskOf(project: unknown): Desk | null {
   const lastActivity = parseIsoTimestamp(claude.lastActivity);
   const last = handoff((project as { lastDelegation?: unknown }).lastDelegation);
   const brain = brainNote((project as { sharedBrain?: unknown }).sharedBrain);
+  const hygiene = brainHygiene((project as { brainHygiene?: unknown }).brainHygiene);
   const role = roles((project as { roles?: unknown }).roles);
   return { state, recent: claude.active, ...(Number.isFinite(lastActivity) ? { lastActivityAt: lastActivity } : {}), workers, delegations: runningDelegations,
     ...(last ? { lastDelegation: last } : {}),
     ...(brain ? { sharedBrain: brain } : {}),
+    ...(hygiene ? { brainHygiene: hygiene } : {}),
     ...(role ? { roles: role } : {}),
     ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed } } : {}),
     ...(atLeast.workers || atLeast.delegations ? { atLeast } : {}) };

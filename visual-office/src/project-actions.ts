@@ -7,6 +7,7 @@ import type { Connection, OfficeSnapshot } from "./office-snapshot.ts";
  * page copies what these return. Paths match session-watch's watchRoots; brain names match shared-brain-reader.
  */
 export const BRAIN_INDEX = "G:\\AI-Workstation\\SHARED_BRAIN\\BRAIN_INDEX.md";
+const COMPACT_SKILL = "G:\\AI-Workstation\\SHARED_BRAIN\\skills\\compact-all\\SKILL.md";
 const PROJECTS: Record<string, { root: string; brain: string }> = {
   hoc: { root: "G:\\AI-Workstation\\Projects\\Hoc-List", brain: "Hoc-List" },
   cotk: { root: "G:\\AI-Workstation\\Projects\\COTK", brain: "COTK" },
@@ -33,6 +34,17 @@ export function sessionStartPrompt(projectId: string, catalog?: Catalog): string
     `Đọc ${BRAIN_INDEX}, sau đó GLOBAL_RULES.md nếu cần.`,
     `Chỉ mở handoffs/${name}.md và projects/${name}.md của workspace hiện hành.`,
     "Giữ cổng Owner và cập nhật snapshot của dự án theo HANDOVER_PROTOCOL.md.",
+  ].join("\n");
+}
+
+/** A project-scoped prompt for the Owner to paste into their session. */
+export function compactPrompt(projectId: string, catalog?: Catalog): string | null {
+  const name = brainName(projectId, catalog);
+  if (!name || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) return null;
+  return [
+    `Đọc ${COMPACT_SKILL}.`,
+    `Áp dụng /compact-all cho riêng dự án ${name} và snapshot handoffs/${name}.md.`,
+    "Giữ cổng Owner và quy trình bàn giao của dự án.",
   ].join("\n");
 }
 

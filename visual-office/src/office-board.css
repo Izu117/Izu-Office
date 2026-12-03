@@ -108,6 +108,13 @@ main[data-connection="stale"] .board-latest, main[data-connection="stale"] .boar
 .board-brain h4 { margin:0; font-size:15px; font-weight:650; letter-spacing:.01em; color:var(--quiet); }
 .board-brain-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 16px; }
 .board-brain-head time { color:var(--quiet); font-size:15px; font-variant-numeric:tabular-nums; }
+.board-hygiene { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; font-size:14px; }
+.board-hygiene-badge { padding:2px 8px; border:1px solid var(--rule); border-radius:999px; color:var(--quiet); font-weight:650; }
+.board-hygiene-badge[data-status="fresh"]:not([data-stale="true"]) { border-color:var(--line-live); background:var(--active); color:var(--green); }
+.board-hygiene-badge:not([data-stale="true"]):is([data-status="stale"], [data-status="dirty"], [data-status="oversized"], [data-status="missing"]) {
+  border-color:var(--warn-rule); background:var(--warn-bg); color:var(--amber);
+}
+.board-hygiene-meta { color:var(--quiet); font-variant-numeric:tabular-nums; }
 .board-brain-status { font-size:16px; line-height:1.55; }
 .board-brain ul, .board-brain ol { margin:8px 0 0; padding-left:22px; display:grid; gap:6px; font-size:16px; line-height:1.5; }
 .board-brain li::marker { color:var(--quiet); }

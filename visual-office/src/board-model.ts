@@ -1,6 +1,6 @@
 import { rooms, type RoomConfig } from "./office-rooms.ts";
 import { activityTime } from "./claude-activity.ts";
-import type { Connection, OfficeSnapshot } from "./office-snapshot.ts";
+import type { BrainHygiene, Connection, OfficeSnapshot } from "./office-snapshot.ts";
 import { connectionText, deskFacts, handoffStatus, roomState, stateLine, syncText, type RoomState } from "./studio-live.ts";
 
 /**
@@ -70,10 +70,13 @@ export function boardView(connection: Connection, snapshot: OfficeSnapshot | nul
 }
 
 /**
- * The Shared Brain block of the detail panel; null when the watcher sent no valid note for this project. `gates` and
+ * The Shared Brain block of the detail panel; null when the watcher sent neither a note nor hygiene for this project. `gates` and
  * `nextSteps` are null when no handoff was recognized (shown as no data), [] when the handoff lists none.
  */
-export type BrainDetail = { status: string; updated: string | null; gates: string[] | null; nextSteps: string[] | null };
+export type BrainDetail = {
+  status: string | null; updated: string | null; gates: string[] | null; nextSteps: string[] | null;
+  hygiene?: BrainHygiene; hygieneStale?: boolean;
+};
 export type ProjectDetail = { id: string; name: string; label: string; tone: Tone; handoff: BoardHandoff | null; rows: [string, string][]; brain: BrainDetail | null };
 
 /** A handoff header date reads as dd/MM/yyyy; a file time uses the board's GMT+7 activity format. */
@@ -95,7 +98,15 @@ export function projectDetail(room: RoomConfig, connection: Connection, snapshot
     ["Hoạt động Claude gần nhất", facts.claude],
     ["Dữ liệu", facts.sync],
   ];
-  const note = snapshot?.desks[room.watchKey!]?.sharedBrain;
-  const brain = note ? { status: note.status ?? note.summary[0] ?? "Chưa ghi trạng thái", updated: brainUpdated(note.updatedAt, now), gates: note.gates, nextSteps: note.nextSteps } : null;
+  const desk = snapshot?.desks[room.watchKey!];
+  const note = desk?.sharedBrain;
+  const hygiene = desk?.brainHygiene;
+  const brain = note || hygiene ? {
+    status: note ? note.status ?? note.summary[0] ?? "Chưa ghi trạng thái" : null,
+    updated: brainUpdated(note?.updatedAt ?? null, now),
+    gates: note?.gates ?? null,
+    nextSteps: note?.nextSteps ?? null,
+    ...(hygiene ? { hygiene, hygieneStale: connection === "stale" || connection === "unavailable" } : {}),
+  } : null;
   return { id: room.id, name: room.name, label: stateLine(room, connection, snapshot), tone: toneOf(roomState(room, connection, snapshot)), handoff, rows, brain };
 }

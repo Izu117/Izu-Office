@@ -12,6 +12,7 @@ import { defaultActivity, parseNotification } from "./agent-activity.mjs";
 import { createAntigravityActivity, segments, simpleCommandDispatch } from "./antigravity-activity.mjs";
 import { ACTIVITY_LABELS, CodexActivity, SESSION_RECENT_MS, cleanModel, isCoreCodexModel, modelLane } from "./codex-activity.mjs";
 import { createProcessSensor } from "./process-sensor.mjs";
+import { createBrainHygiene, readOnlyGitArgs, readOnlyGitOptions } from "./brain-hygiene.mjs";
 import { BRAIN_PROJECTS, createBrainDiscovery, createSharedBrainCache, safeWorkspace } from "./shared-brain-reader.mjs";
 import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
@@ -601,9 +602,8 @@ export function parseWorktreeList(output) {
 
 function gitWorktrees(root) {
   try {
-    const out = execFileSync("git", ["-C", String(root), "worktree", "list", "--porcelain", "-z"], {
-      timeout: GIT_TIMEOUT_MS, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 1024 * 1024,
+    const out = execFileSync("git", [...readOnlyGitArgs, "-C", String(root), "worktree", "list", "--porcelain", "-z"], {
+      ...readOnlyGitOptions(), stdio: ["ignore", "pipe", "ignore"],
     });
     return parseWorktreeList(out);
   } catch {
@@ -622,15 +622,20 @@ function cachedWorktrees(root, now) {
   return paths;
 }
 
-export function createWorktreeCache({ ttlMs = WORKTREE_CACHE_MS, timeoutMs = GIT_TIMEOUT_MS, execGit = execFile, onChange } = {}) {
+const readWorktrees = (file, args, options, finish) =>
+  execFile(file, [...readOnlyGitArgs, ...args], { ...options, ...readOnlyGitOptions() }, finish);
+
+export function createWorktreeCache({ ttlMs = WORKTREE_CACHE_MS, timeoutMs = GIT_TIMEOUT_MS, execGit = readWorktrees, onChange, signal } = {}) {
   const entries = new Map();
   return (root, now = Date.now()) => {
+    if (signal?.aborted) return [];
     const hit = entries.get(root);
     if (hit && (hit.pending || (now >= hit.at && now - hit.at < ttlMs))) return hit.paths;
     const entry = { at: now, paths: hit?.paths ?? [], lastOkAt: hit?.lastOkAt ?? now, pending: true };
     entries.set(root, entry);
     const finish = (error, stdout) => {
       entry.pending = false;
+      if (signal?.aborted) return;
       if (error && now - entry.lastOkAt < 3 * ttlMs) return;
       if (!error) entry.lastOkAt = now;
       const paths = error ? [] : parseWorktreeList(stdout);
@@ -641,6 +646,7 @@ export function createWorktreeCache({ ttlMs = WORKTREE_CACHE_MS, timeoutMs = GIT
     try {
       execGit("git", ["-C", String(root), "worktree", "list", "--porcelain", "-z"], {
         timeout: timeoutMs, windowsHide: true, encoding: "utf8", maxBuffer: 1024 * 1024,
+        ...(signal ? { signal } : {}),
       }, finish);
     } catch (error) { finish(error); }
     return hit?.paths ?? [];
@@ -999,6 +1005,8 @@ export const watchRoots = new Map([
   ["ocr", "G:\\AI-Workstation\\Projects\\OCR"],
   ["izu", "G:\\AI-Workstation\\Izu Office"],
 ]);
+// BRAIN_INDEX.md designates this worktree. The watch root is read-only and is never a hygiene fallback.
+const HOC_HYGIENE_CHECKOUT = "G:\\AI-Workstation\\Projects\\Hoc-List-wt\\food-tower-v2";
 
 export function watchProjects({
   roots = watchRoots,
@@ -1016,6 +1024,8 @@ export function watchProjects({
   runStarts = activity === defaultActivity ? defaultRunStarts : new Map(),
   // Read-only Shared Brain notes (cached briefly): on for the shared default activity, off for injected test instances unless passed in.
   sharedBrain = activity === defaultActivity ? defaultSharedBrain : undefined,
+  // Hygiene performs background probes only when the live middleware or an explicit caller supplies its cache.
+  brainHygiene,
   // Read-only Antigravity (Neon) source: on for the shared default activity, off for injected test instances unless passed in.
   antigravity = activity === defaultActivity ? defaultAntigravity : undefined,
   // office-agents.json registry ((now) => entries): on for the shared default activity, off for injected test instances.
@@ -1077,6 +1087,13 @@ export function watchProjects({
     // Additive only: the live claude/agents/delegations/lastDelegation fields never depend on it.
     const note = Object.hasOwn(notes, id) ? notes[id] : null;
     if (note && typeof note === "object") projects[id].sharedBrain = note;
+    const brainName = (brainNames ?? BRAIN_PROJECTS).get(id);
+    if (brainName && brainHygiene) {
+      try {
+        const hygiene = brainHygiene(brainName, id === "hoc" ? HOC_HYGIENE_CHECKOUT : roots.get(id), now);
+        if (hygiene) projects[id].brainHygiene = hygiene;
+      } catch { /* hygiene is independent of the other sources */ }
+    }
     // Additive role summary for the flow map; derived after every other field, never feeding back into them.
     projects[id].roles = projectRoles(projects[id], Object.hasOwn(neonByProject, id) ? neonByProject[id] : null, neonPartial, watched.run,
       { now, activeMs, agents: registry, processes });
@@ -1110,8 +1127,12 @@ export function sessionWatch(options = {}) {
         pendingTick = setImmediate(() => { pendingTick = undefined; tick(); });
         pendingTick.unref();
       };
-      const worktrees = options.listWorktrees ?? createWorktreeCache({ onChange: notify });
-      const read = (query = {}) => watchProjects({ discover: defaultDiscovery, ...options, runStarts, listWorktrees: worktrees, processSensor: sensor, ...query });
+      const worktreeController = new AbortController();
+      const worktrees = options.listWorktrees ?? createWorktreeCache({ onChange: notify, signal: worktreeController.signal });
+      const hygiene = options.brainHygiene === undefined && server.httpServer && !options.roots
+        ? createBrainHygiene({ onChange: notify }) : options.brainHygiene;
+      const read = (query = {}) => watchProjects({ discover: defaultDiscovery, ...options, runStarts,
+        listWorktrees: worktrees, processSensor: sensor, brainHygiene: hygiene, ...query });
       // Each static root gets a head start. Newly discovered roots refresh on their first read.
       if (!options.listWorktrees) for (const root of (options.roots ?? watchRoots).values()) worktrees(root, options.now);
 
@@ -1217,6 +1238,8 @@ export function sessionWatch(options = {}) {
       server.httpServer?.on?.("close", () => {
         if (closed) return;
         closed = true;
+        worktreeController.abort();
+        hygiene?.close?.();
         clearTimeout(pollLease);
         pollLease = undefined;
         for (const client of clients) client.close(true);

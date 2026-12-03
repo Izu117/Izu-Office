@@ -45,6 +45,7 @@ function fixture() {
   const source = join(root, "source");
   const files = {
     "package.json": "{}", "tsconfig.json": "{}", "index.html": "<html>", "session-watch.mjs": "watch", "agent-activity.mjs": "agent",
+    "brain-hygiene.mjs": "hygiene",
     "src/office-board.ts": "page", "src/deep/helper.ts": "helper", "tests/a.test.mjs": "test",
     "node_modules/dep/index.js": "dep", "src/debug.log": "log",
   };
@@ -113,6 +114,17 @@ test("a missing required file and a partial manual sync are both reported", () =
     rmSync(join(f.lab, "session-watch.mjs"));
     writeFileSync(join(f.lab, "src/office-board.ts"), "stale page");
     assert.deepEqual(drift(f), ["session-watch.mjs", "src/office-board.ts"]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("Brain Hygiene is required in the lab and checked by content", () => {
+  const f = fixture();
+  try {
+    const module = join(f.lab, "brain-hygiene.mjs");
+    rmSync(module);
+    assert.deepEqual(drift(f), ["brain-hygiene.mjs"]);
+    writeFileSync(module, "HYGIENE"); // same length, different content
+    assert.deepEqual(drift(f), ["brain-hygiene.mjs"]);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
