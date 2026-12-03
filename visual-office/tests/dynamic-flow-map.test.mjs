@@ -98,7 +98,7 @@ test("catalog: an unsafe workspace path never reaches the copy action", () => {
 test("flow model: a running or recent lane joins the agent column with its slot; idle lanes never clutter the map", () => {
   const live = flowMapModel("connected", snap({ izu: withLane([astra()], { active: false, dispatch: { target: "model-gpt-6-2-astra", label: "Giao việc Astra 6.2", live: true, launchedAt: at(NOW - 84_000) } }) }), NOW);
   assert.deepEqual(live.agents.map((agent) => [agent.id, agent.name, agent.slot]), [
-    ["neon", "Antigravity · Neon", undefined], ["claude", "Claude · Opus 5.5", undefined], ["codex", "Codex · gpt-6.2-sol", undefined], ["model-gpt-6-2-astra", "Astra 6.2", 0]]);
+    ["neon", "Antigravity · Neon", undefined], ["claude", "Claude · Sonnet", undefined], ["codex", "Codex · gpt-6.2-sol", undefined], ["model-gpt-6-2-astra", "Astra 6.2", 0]]);
   const lane = live.agents[3];
   assert.deepEqual([lane.tone, lane.focus, lane.elapsedMs, lane.count, lane.statusText], ["running", "Đang đọc mã", 84_000, 1, "Đang chạy · 1 dự án"]);
   assert.deepEqual(live.links.find((link) => link.id === "neon-model-gpt-6-2-astra"),
@@ -130,6 +130,17 @@ test("flow model: lanes are sorted by id and capped; core names follow the newes
   assert.deepEqual(named.agents.slice(1, 3).map((agent) => agent.name), ["Claude · Sonnet 5.5", "Codex · gpt-6.2-sol-high"]);
 });
 
+test("flow model: an active room's model beats recent ones, and a stale idle room never names the agent", () => {
+  const claudeRoles = (claude) => ({ roles: { ...quietRoles(), claude: { workers: 0, ...claude } } });
+  const names = (patch) => flowMapModel("connected", snap(patch), NOW).agents[1];
+  const stale = names({ hoc: claudeRoles({ active: false, model: "claude-opus-5-5", lastActivity: at(NOW - 2 * 3600_000) }), izu: claudeRoles({ active: true }) });
+  assert.deepEqual([stale.name, stale.short], ["Claude · Sonnet", "Sonnet"]);
+  const activeWins = names({ hoc: claudeRoles({ active: true, model: "claude-sonnet-5-5", lastActivity: at(NOW - 1000) }), izu: claudeRoles({ active: false, model: "claude-opus-5-5", lastActivity: at(NOW - 60_000) }) });
+  assert.equal(activeWins.name, "Claude · Sonnet 5.5");
+  const recent = names({ hoc: claudeRoles({ active: true }), izu: claudeRoles({ active: false, model: "claude-opus-5-5", lastActivity: at(NOW - 60_000) }) });
+  assert.equal(recent.name, "Claude · Opus 5.5");
+});
+
 test("discovered projects: appended after the fixed six on the board, map, title and number keys (fixed keys keep 1–6)", () => {
   const s = snap({ "ode-to-heroes": { claude: { active: true }, roles: { ...quietRoles(), claude: { active: true, workers: 1 } }, agents: [{ agentId: "a1", parentSessionId: "s", agentType: "x", mode: "thread", state: "running", outcome: null, label: null, startedAt: null, lastActivityAt: null, endedAt: null, delivery: "unknown", deliveredAt: null }] } }, { catalog: [ODE] });
   const list = boardRooms(roomsFor(s));
@@ -137,7 +148,7 @@ test("discovered projects: appended after the fixed six on the board, map, title
   assert.equal(roomsFor(s).at(-1).id, "unassigned", "the workshop stays last");
   assert.equal(roomsFor(snap()), roomsFor(null), "no catalog: the fixed rooms themselves");
   const map = flowMapModel("connected", s, NOW);
-  assert.deepEqual(map.projects.at(-1), { id: "ode-to-heroes", name: "Ode To Heroes", tone: "running", activeAgents: ["claude"], gateCount: 0, shortStatus: "Opus đang chạy" });
+  assert.deepEqual(map.projects.at(-1), { id: "ode-to-heroes", name: "Ode To Heroes", tone: "running", activeAgents: ["claude"], gateCount: 0, shortStatus: "Sonnet đang chạy" });
   assert.equal(tabTitle("connected", s, NOW, "Sơ đồ luồng"), "● 1 chạy · Izu Office");
   const ids = list.map((room) => room.id);
   assert.deepEqual(resolveShortcut({ key: "7" }, { composerOpen: false, projectIds: ids }), { kind: "select-project", projectId: "ode-to-heroes" });

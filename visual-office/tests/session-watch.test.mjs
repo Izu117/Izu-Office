@@ -1,23 +1,25 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { AgentActivity } from "../agent-activity.mjs";
 import { projectRoots, verifyGitRoot } from "../cli-bridge.mjs";
 import { CodexActivity } from "../codex-activity.mjs";
 import { execFileSync } from "node:child_process";
 import { officeSnapshot } from "../src/office-snapshot.ts";
 import { watchKeys } from "../src/office-rooms.ts";
-import { parseTranscriptTail, parseWorktreeList, pathIdentity, sessionWatch as liveSessionWatch, watchProjects as liveWatchProjects, watchRoots } from "../session-watch.mjs";
+import { createDelegationLedger, createWorktreeCache, parseTranscriptTail, parseWorktreeList, pathIdentity, sessionWatch as liveSessionWatch, watchProjects as liveWatchProjects, watchRoots } from "../session-watch.mjs";
 
 // Unit fixtures never read the host's real Shared Brain, ~/.codex or ~/.gemini; a test that targets one passes its own.
 const ISOLATED = { sharedBrain: null, codex: null, antigravity: null };
 // The additive role summary of a project with no activity at all.
 const QUIET_ROLES = { neon: { active: false }, claude: { active: false, workers: 0 }, codex: { active: false, workers: 0 } };
 const watchProjects = (options) => liveWatchProjects({ ...ISOLATED, ...options });
-const sessionWatch = (options) => liveSessionWatch({ ...ISOLATED, ...options });
+const sessionWatch = (options) => liveSessionWatch({ ...ISOLATED, processSensor: null, ...options });
 
 // Synthetic fixtures only; every test injects its own claudeHome under os.tmpdir().
 const iso = (ms) => new Date(ms).toISOString();
@@ -239,6 +241,19 @@ test("A2: delegation targets, running/ended, TASK labels, redaction and length c
   assert.equal(payload.includes("STDOUT_SENTINEL"), false);
 });
 
+test("TASK labels redact profile paths and UUIDs while retaining the tool-use identifier", () => {
+  const at = Date.parse("2026-12-03T08:00:00Z");
+  const paths = [String.raw`C:\Users\Test User\private.txt`, "~/private file.txt", "/Users/fixture/private.txt", "/home/fixture/private.txt"];
+  for (const path of paths) {
+    const command = `codex exec "\nTASK: Check '${path}' for run-${SESSION}\n"`;
+    const records = [assistant(command, { id: SESSION, at }), result(SESSION, { at: at + 1 })];
+    const [delegation] = parseTranscriptTail(records.map(line).join(""), { fromStart: true }).delegations;
+    assert.equal(delegation.id, SESSION);
+    assert.equal(delegation.label, "Check '[đã ẩn]' for run-[đã ẩn]");
+    assert.equal(delegation.ok, true);
+  }
+});
+
 test("A3: two simultaneous sessions in two projects show independent delegations", () => {
   const home = mkdtempSync(join(tmpdir(), "izu-watch-a3-"));
   const now = Date.now();
@@ -369,6 +384,276 @@ test("watch middleware is loopback-only, GET-only and exact-host/origin", async 
   assert.equal((await call({ remoteAddress: "192.168.1.10" })).code, 403);
   assert.equal((await call({ url: "/other" })).code, 404);
   assert.equal((await call({ url: "/" })).code, 200);
+});
+
+function streamWorld(t, options = {}) {
+  const claudeHome = mkdtempSync(join(tmpdir(), "izu-stream-"));
+  const httpServer = new EventEmitter();
+  const handlers = new Map();
+  t.after(() => { httpServer.emit("close"); rmSync(claudeHome, { recursive: true }); });
+  sessionWatch({ claudeHome, roots: new Map([["izu", "izu-project"]]), listWorktrees: () => [], activity: new AgentActivity(), ...options })
+    .configureServer({ httpServer, middlewares: { use: (path, fn) => handlers.set(path, fn) } });
+  const connect = ({ endpoint = "/__izu/stream", host = "127.0.0.1:4173", origin, url = "/", remoteAddress = "127.0.0.1", method = "GET" } = {}) => {
+    const req = Object.assign(new EventEmitter(), { url, method, socket: { remoteAddress }, headers: { host, origin } });
+    const res = Object.assign(new EventEmitter(), { frames: [], writeHead(code, headers) { this.code = code; this.headers = headers; },
+      flushHeaders() { this.flushed = true; }, write(frame) { this.frames.push(frame); return true; }, end(body) { this.body = body; this.ended = true; } });
+    handlers.get(endpoint)(req, res);
+    return { req, res };
+  };
+  return { connect, httpServer, handlers, claudeHome };
+}
+
+function streamPayload(frame) {
+  assert.match(frame, /^event: snapshot\ndata: .+\n\n$/);
+  return JSON.parse(frame.split("\n")[1].slice(6));
+}
+
+test("stream shares watch loopback policy and honors configurable host and the client cap", (t) => {
+  const host = "127.0.0.1:4174";
+  const { connect, handlers, httpServer } = streamWorld(t, { allowedHost: host });
+  assert.deepEqual([...handlers.keys()], ["/__izu/stream", "/__izu/watch"]);
+  for (const config of [{ host: "localhost:4174" }, { host, method: "POST" }, { host, origin: "https://evil.example" }, { host, remoteAddress: "::1" }]) {
+    assert.equal(connect(config).res.code, 403);
+  }
+  assert.equal(connect({ host, url: "/other" }).res.code, 404);
+  assert.equal(connect({ endpoint: "/__izu/watch", host, origin: `http://${host}` }).res.code, 200);
+  const active = Array.from({ length: 16 }, () => connect({ host, url: "", origin: `http://${host}` }));
+  assert.equal(connect({ host }).res.code, 503);
+  active[0].req.emit("close");
+  assert.equal(connect({ host }).res.code, 200);
+  httpServer.emit("close");
+  assert.equal(active[1].res.ended, true);
+  assert.equal(connect({ host }).res.code, 503);
+});
+
+test("stream frames immediate snapshots, pushes process changes early and stops on the last disconnect", async (t) => {
+  let sample = new Map();
+  let changed;
+  let stopped = 0;
+  let started = 0;
+  const processSensor = {
+    start: (notify) => { changed = notify; started++; }, stop: () => { stopped++; },
+    read: ({ roots, now }) => {
+      assert.deepEqual(roots.get("izu"), ["izu-project", "registered-worktree"]);
+      return { available: true, checkedAt: now, stale: false, byProject: sample, seenExit: new Map() };
+    },
+  };
+  const now = Date.now();
+  const { connect } = streamWorld(t, { processSensor, listWorktrees: () => ["registered-worktree"] });
+  assert.equal(started, 0, "configureServer does not start sampling");
+  const { req, res } = connect();
+  assert.equal(res.code, 200);
+  assert.deepEqual(res.headers, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-store",
+    Connection: "keep-alive", "X-Accel-Buffering": "no" });
+  assert.equal(res.flushed, true);
+  assert.equal(started, 1);
+  assert.deepEqual(streamPayload(res.frames[0]).projects.izu.roles, QUIET_ROLES);
+  const proc = { target: "claude", mode: "headless", model: "claude-opus-4-6", pid: 987654, startedAtMs: now };
+  sample = new Map([["izu", { claude: [proc], codex: [], extras: [] }]]);
+  changed();
+  await setImmediate();
+  const second = streamPayload(res.frames[1]);
+  assert.equal(second.projects.izu.roles.claude.active, true);
+  assert.equal(second.projects.izu.roles.claude.startedAt, iso(now));
+  assert.doesNotMatch(res.frames[1], /987654|registered-worktree/);
+  const polling = connect({ endpoint: "/__izu/watch" });
+  assert.deepEqual(JSON.parse(polling.res.body).projects, second.projects);
+  sample = new Map();
+  changed();
+  await setImmediate();
+  assert.equal(streamPayload(res.frames[2]).projects.izu.roles.claude.active, false);
+  res.emit("close");
+  req.emit("close");
+  changed();
+  await setImmediate();
+  assert.equal(res.frames.length, 3);
+  assert.equal(stopped, 1);
+});
+
+test("stream refreshes observedAt on a periodic snapshot and consumes transcript changes on a watch tick", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: new Date("2026-12-03T08:00:00Z") });
+  const { connect, claudeHome } = streamWorld(t);
+  const { req, res } = connect();
+  const first = streamPayload(res.frames[0]);
+  t.mock.timers.tick(1000);
+  assert.equal(res.frames.length, 1, "observedAt alone does not trigger a change snapshot");
+  t.mock.timers.tick(1000);
+  assert.notEqual(streamPayload(res.frames[1]).observedAt, first.observedAt);
+  writeTranscript(claudeHome, "izu-project", [assistant("git status", { id: "fixture", at: Date.now() })], Date.now());
+  t.mock.timers.tick(1000);
+  assert.equal(streamPayload(res.frames[2]).projects.izu.roles.claude.active, true);
+  req.emit("close");
+  t.mock.timers.tick(3000);
+  assert.equal(res.frames.length, 3);
+});
+
+test("live Claude trusts newest desktop turn boundaries and keeps quit time for the recent lane", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "izu-proc-claude-"));
+  t.after(() => rmSync(home, { recursive: true }));
+  let live = [], exits = [];
+  const processSensor = { read: ({ now }) => ({ available: true, stale: false, checkedAt: now,
+    byProject: new Map([["izu", { claude: live }]]), seenExit: new Map([["izu", { claude: exits }]]) }) };
+  const now = Date.now();
+  const proc = { target: "claude", mode: "headless", model: "claude-opus-4-6", pid: 9, startedAtMs: now };
+  const room = (at) => watchProjects({ roots: new Map([["izu", "test"]]), claudeHome: home, activity: new AgentActivity(), listWorktrees: () => [], now: at, processSensor }).projects.izu;
+  live = [proc];
+  assert.deepEqual(room(now + 200).roles.claude, { active: true, workers: 0, activity: "Đang xử lý", lastActivity: iso(now), startedAt: iso(now), model: proc.model });
+  writeTranscript(home, "test", [{ type: "assistant", timestamp: iso(now - 500), message: { model: "claude-sonnet-4-6", stop_reason: "end_turn" } },
+    { type: "cost-state", timestamp: iso(now + 100) }], now + 100);
+  assert.equal(room(now + 200).roles.claude.model, proc.model, "old turn bookkeeping does not replace the process model");
+  assert.equal(room(now + 200).roles.claude.startedAt, iso(now));
+  const user = { type: "user", timestamp: iso(now + 300), message: { content: "PRIVATE_PROMPT" } };
+  const ending = { type: "assistant", timestamp: iso(now + 400), message: { stop_reason: "end_turn", content: [{ type: "text", text: "private" }] } };
+  const transcript = [user, ending, ...["last-prompt", "atis-latch", "cost-state"].map((type) => ({ type, timestamp: iso(now + 450) }))];
+  writeTranscript(home, "test", transcript, now + 450);
+  assert.equal(parseTranscriptTail(transcript.map(line).join(""), { fromStart: true }).turnOpen, false);
+  assert.equal(room(now + 500).roles.claude.active, true, "headless still running after end_turn");
+  live = [];
+  exits = [{ ...proc, exitedAtMs: now + 600 }];
+  assert.equal(room(now + 600).roles.claude.active, false);
+  assert.equal(room(now + 600).roles.claude.lastActivity, iso(now + 600));
+  writeTranscript(home, "test", [user, { type: "user", timestamp: iso(now + 650), origin: { kind: "task-notification" },
+    message: { content: "<task-notification><task-id>other</task-id><status>completed</status></task-notification>" } }], now + 650);
+  assert.equal(room(now + 650).roles.claude.active, false, "a task notice does not reopen a turn after a CLI quit");
+  transcript.push({ ...user, timestamp: iso(now + 700) });
+  writeTranscript(home, "test", transcript, now + 700);
+  assert.equal(room(now + 700).roles.claude.active, true, "a later desktop turn still opens after a recorded CLI exit");
+  assert.equal(parseTranscriptTail([ending, result("id", { at: now + 800 })].map(line).join(""), { fromStart: true }).turnOpen, true);
+});
+
+test("a headless Claude exit settles its own open turn while an older Desktop turn stays open", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "izu-proc-claude-exit-"));
+  t.after(() => rmSync(home, { recursive: true }));
+  const at = Date.parse("2026-12-03T08:00:00Z");
+  const proc = { target: "claude", mode: "headless", model: null, pid: 9, startedAtMs: at + 1000, exitedAtMs: at + 1600 };
+  const processSensor = { read: ({ now }) => ({ available: true, stale: false, checkedAt: now,
+    byProject: new Map(), seenExit: new Map([["izu", { claude: [proc] }]]) }), canConfirm: () => false };
+  const room = (now) => watchProjects({ roots: new Map([["izu", "test"]]), claudeHome: home, activity: new AgentActivity(),
+    listWorktrees: () => [], now, processSensor }).projects.izu;
+  const desktop = assistant("do work", { id: "desktop", at });
+  const desktopOutput = result("desktop", { at: at + 1500 });
+  const file = writeTranscript(home, "test", [desktop, desktopOutput], at + 1500);
+  assert.equal(room(proc.exitedAtMs).claude.active, true, "Desktop remains active even when its last write was during the CLI run");
+
+  const ending = { type: "assistant", timestamp: iso(at + 1700), message: { stop_reason: "end_turn" } };
+  appendFileSync(file, line(ending));
+  utimesSync(file, new Date(at + 1700), new Date(at + 1700));
+  assert.equal(room(at + 1700).claude.active, false);
+
+  writeTranscript(home, "test", [assistant("do work", { id: "headless", at: at + 1100 })], at + 1100);
+  assert.equal(room(proc.exitedAtMs).claude.active, false, "matched exit settles without waiting for end_turn or confirmation");
+});
+
+test("confirmed delegation exit settles to unknown and a later notification supplies the actual outcome", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "izu-proc-delegation-"));
+  t.after(() => rmSync(home, { recursive: true }));
+  const at = Date.now();
+  const launch = assistant("codex exec -s read-only go", { id: "ftool", at });
+  launch.message.content[0].input.run_in_background = true;
+  const ack = result("ftool", { at: at + 100 });
+  ack.toolUseResult.backgroundTaskId = "ftask";
+  const file = writeTranscript(home, "test", [launch, ack], at + 100);
+  const activity = new AgentActivity();
+  let seenExit = new Map();
+  const processSensor = { read: ({ now }) => ({ available: true, checkedAt: now, stale: false, byProject: new Map(), seenExit }) };
+  const room = (now) => watchProjects({ roots: new Map([["izu", "test"]]), claudeHome: home, activity, listWorktrees: () => [], now, processSensor }).projects.izu;
+  assert.equal(room(at + 2999).lastDelegation.live, true);
+  seenExit = new Map([["izu", { codex: [{ target: "codex", mode: "exec", model: null, startedAtMs: at + 100, exitedAtMs: at + 1500 }] }]]);
+  const stopped = room(at + 1500);
+  assert.equal(stopped.delegations[0].state, "ended");
+  assert.equal(stopped.delegations[0].outcome, "unknown");
+  assert.equal(stopped.lastDelegation.live, false);
+  assert.equal(stopped.lastDelegation.outcome, "unknown");
+  assert.equal(stopped.roles.codex.active, false);
+  appendFileSync(file, line({ type: "user", timestamp: iso(at + 1600), origin: { kind: "task-notification" },
+    message: { content: "<task-notification><task-id>ftask</task-id><tool-use-id>ftool</tool-use-id><status>completed</status></task-notification>" } }));
+  utimesSync(file, new Date(at + 1600), new Date(at + 1600));
+  assert.equal(room(at + 1600).lastDelegation.outcome, "completed");
+});
+
+test("dispatch absence uses the sample's grace boundary and a late process restores background liveness", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "izu-proc-grace-"));
+  t.after(() => rmSync(home, { recursive: true }));
+  const at = Date.parse("2026-12-03T08:00:00Z");
+  const launch = assistant("codex exec go", { id: "ftool", at });
+  launch.message.content[0].input.run_in_background = true;
+  const ack = result("ftool", { at: at + 100 });
+  ack.toolUseResult.backgroundTaskId = "ftask";
+  const file = writeTranscript(home, "test", [launch, ack], at + 100);
+  let checkedAt = at + 2999;
+  let byProject = new Map();
+  const ledger = createDelegationLedger();
+  const processSensor = { read: () => ({ available: true, checkedAt, stale: false, byProject }) };
+  const activity = new AgentActivity();
+  const room = (now) => watchProjects({ roots: new Map([["izu", "test"]]), claudeHome: home, activity, ledger,
+    listWorktrees: () => [], now, processSensor }).projects.izu;
+  assert.equal(room(at + 4000).lastDelegation.live, true);
+  checkedAt = at + 3000;
+  const missing = room(at + 4000);
+  assert.equal(missing.delegations[0].outcome, "unknown");
+  assert.equal(missing.lastDelegation.live, false);
+
+  checkedAt = at + 4500;
+  byProject = new Map([["izu", { codex: [{ target: "codex", mode: "exec", model: null, startedAtMs: at + 4000 }] }]]);
+  const live = room(at + 4500);
+  assert.equal(live.delegations[0].state, "running");
+  assert.equal(live.lastDelegation.live, true);
+
+  appendFileSync(file, line({ type: "user", timestamp: iso(at + 4600), origin: { kind: "task-notification" },
+    message: { content: "<task-notification><task-id>ftask</task-id><status>completed</status></task-notification>" } }));
+  utimesSync(file, new Date(at + 4600), new Date(at + 4600));
+  assert.equal(room(at + 4600).lastDelegation.outcome, "completed");
+  writeTranscript(home, "test", [launch, ack], at + 100);
+  assert.equal(room(at + 4600).lastDelegation.live, false, "a terminal notification survives leaving the transcript tail");
+});
+
+test("worktree cache returns promptly, refreshes once per root and preserves the last readable list on failure", () => {
+  const calls = [], changes = [];
+  const cache = createWorktreeCache({ ttlMs: 3000, timeoutMs: 500, execGit: (...args) => calls.push(args), onChange: (root) => changes.push(root) });
+  const root = "G:\\fixture\\example";
+  assert.deepEqual(cache(root, 0), []);
+  assert.deepEqual(cache(root, 8000), []);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(cache("other", 8000), []);
+  assert.equal(calls.length, 2);
+  const [exe, args, options, finish] = calls[0];
+  assert.equal(exe, "git");
+  assert.deepEqual(args, ["-C", root, "worktree", "list", "--porcelain", "-z"]);
+  assert.deepEqual(options, { timeout: 500, windowsHide: true, encoding: "utf8", maxBuffer: 1024 * 1024 });
+  finish(null, "worktree G:/fixture/wt đ\0\0worktree G:/pruned\0prunable stale\0\0");
+  assert.deepEqual(cache(root, 2999), ["G:/fixture/wt đ"]);
+  assert.deepEqual(changes, [root]);
+  assert.deepEqual(cache(root, 3000), ["G:/fixture/wt đ"]);
+  calls[2][3](new Error("temporary git error"));
+  assert.deepEqual(cache(root, 5999), ["G:/fixture/wt đ"]);
+  cache(root, 6000);
+  calls[3][3](null, "");
+  assert.deepEqual(cache(root, 6000), []);
+  assert.deepEqual(changes, [root, root]);
+});
+
+test("worktree cache drops stale paths after three TTLs of git errors and can recover", () => {
+  const calls = [], changes = [];
+  const ttlMs = 30_000;
+  const root = "G:\\fixture\\example";
+  const path = "G:/fixture/wt";
+  const cache = createWorktreeCache({ ttlMs, execGit: (_file, _args, _opts, finish) => calls.push(finish),
+    onChange: (changed) => changes.push(changed) });
+  cache(root, 0);
+  calls.shift()(null, `worktree ${path}\0\0`);
+  for (const time of [ttlMs, 2 * ttlMs, 3 * ttlMs]) {
+    assert.deepEqual(cache(root, time), [path]);
+    calls.shift()(new Error("git error"));
+  }
+  assert.deepEqual(cache(root, 3 * ttlMs), []);
+  assert.deepEqual(changes, [root, root]);
+  cache(root, 4 * ttlMs);
+  calls.shift()(new Error("git error"));
+  assert.deepEqual(changes, [root, root]);
+  cache(root, 5 * ttlMs);
+  calls.shift()(null, `worktree ${path}\0\0`);
+  assert.deepEqual(cache(root, 5 * ttlMs), [path]);
+  assert.deepEqual(changes, [root, root, root]);
 });
 
 test("real-world command shapes: shell variables, compound commands, wrappers; heredoc bodies and look-alikes are not delegations", () => {

@@ -7,7 +7,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'runs/phase3a-lab/app'
 $items = 'package.json', 'package-lock.json', 'tsconfig.json', 'index.html', 'src', 'tests',
     'vite.config.mjs', 'cli-bridge.mjs', 'Test-ClaudeProcess.ps1',
-    'runner-host.py', 'background-runner.mjs', 'session-watch.mjs', 'agent-activity.mjs', 'codex-activity.mjs',
+    'runner-host.py', 'background-runner.mjs', 'session-watch.mjs', 'process-sensor.mjs', 'agent-activity.mjs', 'codex-activity.mjs',
     'shared-brain-reader.mjs', 'antigravity-activity.mjs'
 $optionalItems = @('office-agents.json')
 # Exit codes: 0 launched or already running with a matching lab; 1 any failure (throw); 3 already running, but the

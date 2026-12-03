@@ -115,6 +115,118 @@ test("a first failed read is unavailable; a stale-aged snapshot is marked stale 
   assert.equal(h.feed.connection, "connected");
 });
 
+function sseHarness({ failStreamOnce = false } = {}) {
+  const calls = []; const timers = []; const sources = []; const handlers = {};
+  let clock = 1_000; let changes = 0;
+  const doc = { hidden: false, addEventListener: (type, fn) => { handlers[type] = fn; } };
+  const fetchImpl = async (url) => { calls.push(url); return { ok: true, status: 200, json: async () => payload({ hoc: running }) }; };
+  const eventSourceFactory = (url) => {
+    const listeners = {};
+    const source = { url, closed: false, onerror: null, addEventListener: (type, fn) => { listeners[type] = fn; }, close() { this.closed = true; }, emit: (type, data) => listeners[type]?.({ data }) };
+    sources.push(source);
+    return source;
+  };
+  const feed = createWatchFeed(() => { changes += 1; }, { fetchImpl, now: () => clock, doc, every: (run, ms) => timers.push({ run, ms }), eventSourceFactory });
+  return { feed, doc, handlers, timers, calls, sources, tick: (ms) => { clock += ms; }, changes: () => changes };
+}
+
+test("SSE is primary: snapshots arrive over /__izu/stream and the 3 s tick makes no redundant /__izu/watch call", async () => {
+  const h = sseHarness();
+  h.feed.start(); await flush();
+  assert.deepEqual(h.sources.map((s) => s.url), ["/__izu/stream"]);
+  assert.equal(h.calls.length, 0);
+  h.sources[0].emit("snapshot", "{not json"); assert.equal(h.feed.snapshot, null, "malformed frames are ignored");
+  h.sources[0].emit("snapshot", JSON.stringify(payload({ hoc: running })));
+  assert.equal(h.feed.connection, "connected");
+  assert.equal(h.feed.snapshot.desks.hoc.state, "running");
+  h.tick(POLL_MS); h.timers[0].run(); await flush();
+  assert.equal(h.calls.length, 0, "a fresh stream suppresses the poll");
+  assert.equal(h.sources.length, 1);
+});
+
+test("SSE error falls back to /__izu/watch at once, then the next tick reopens the stream", async () => {
+  const h = sseHarness();
+  h.feed.start();
+  h.sources[0].onerror({});
+  await flush();
+  assert.equal(h.sources[0].closed, true);
+  assert.deepEqual(h.calls, ["/__izu/watch"]);
+  assert.equal(h.feed.connection, "connected");
+  h.tick(POLL_MS); h.timers[0].run(); await flush();
+  assert.equal(h.sources.length, 2, "the tick retries the stream");
+  assert.equal(h.calls.length, 1, "no poll while the new stream is within its grace window");
+  h.tick(STALE_AFTER_MS + 1); h.timers[0].run(); await flush();
+  assert.equal(h.sources[1].closed, true, "a stream that never delivers is dropped");
+  assert.equal(h.calls.length, 2, "and the watch endpoint is polled at once");
+  assert.equal(h.sources.length, 3, "while the stream is retried");
+});
+
+test("a hung stream (no snapshot, no error) polls /__izu/watch every tick while retrying, until SSE delivers", async () => {
+  const h = sseHarness();
+  h.feed.start();
+  assert.equal(h.calls.length, 0);
+  h.tick(STALE_AFTER_MS - 1); h.timers[0].run(); await flush();
+  assert.equal(h.calls.length, 0, "still inside the grace window");
+  h.tick(2); h.timers[0].run(); await flush();
+  assert.equal(h.sources[0].closed, true);
+  assert.deepEqual(h.calls, ["/__izu/watch"], "polls immediately at STALE_AFTER_MS");
+  assert.equal(h.sources.length, 2, "and retries the stream");
+  h.tick(POLL_MS); h.timers[0].run(); await flush();
+  assert.equal(h.calls.length, 2, "keeps the 3 s cadence while the new stream is silent");
+  assert.equal(h.sources.length, 2);
+  h.tick(STALE_AFTER_MS); h.timers[0].run(); await flush();
+  assert.equal(h.sources[1].closed, true);
+  assert.equal(h.calls.length, 3);
+  assert.equal(h.sources.length, 3, "every hung stream is replaced");
+  h.sources[2].emit("snapshot", JSON.stringify(payload({ hoc: running })));
+  h.tick(POLL_MS); h.timers[0].run(); await flush();
+  assert.equal(h.calls.length, 3, "a real snapshot stops the redundant polling");
+  assert.equal(h.feed.connection, "connected");
+});
+
+test("a slow in-flight poll that lands after a newer SSE snapshot does not overwrite it", async () => {
+  const timers = []; const sources = []; let release; let clock = 1_000;
+  const doc = { hidden: false, addEventListener() {} };
+  const fetchImpl = () => new Promise((resolve) => { release = (ok) => resolve({ ok, status: ok ? 200 : 500, json: async () => payload({ hoc: running }) }); });
+  const eventSourceFactory = () => {
+    const listeners = {};
+    const source = { onerror: null, closed: false, addEventListener: (type, fn) => { listeners[type] = fn; }, close() { this.closed = true; }, emit: (type, data) => listeners[type]?.({ data }) };
+    sources.push(source);
+    return source;
+  };
+  const feed = createWatchFeed(() => {}, { fetchImpl, now: () => clock, doc, every: (run, ms) => timers.push({ run, ms }), eventSourceFactory });
+  feed.start();
+  clock += STALE_AFTER_MS + 1; timers[0].run();
+  assert.equal(sources.length, 2);
+  sources[1].emit("snapshot", JSON.stringify(payload({ cotk: running })));
+  const fromSse = feed.snapshot;
+  assert.equal(feed.connection, "connected");
+  release(false); await flush();
+  assert.equal(feed.connection, "connected", "a failing late poll does not mark the fresh stream stale");
+  assert.equal(feed.snapshot, fromSse);
+  clock += POLL_MS; timers[0].run();
+  sources[1].emit("snapshot", JSON.stringify(payload({ auto: running })));
+  const newer = feed.snapshot;
+  release(true); await flush();
+  assert.equal(feed.snapshot, newer, "a succeeding late poll does not replace the SSE snapshot");
+});
+
+test("a hidden tab closes the stream and a returning tab reopens it", async () => {
+  const h = sseHarness();
+  h.feed.start();
+  h.sources[0].emit("snapshot", JSON.stringify(payload({ hoc: running })));
+  h.doc.hidden = true; h.handlers.visibilitychange();
+  assert.equal(h.sources[0].closed, true);
+  h.timers[0].run(); await flush();
+  assert.equal(h.sources.length, 1); assert.equal(h.calls.length, 0, "no stream or poll while hidden");
+  h.tick(STALE_AFTER_MS + 1);
+  h.doc.hidden = false; h.handlers.visibilitychange();
+  assert.equal(h.feed.connection, "stale");
+  assert.equal(h.sources.length, 2);
+  h.sources[1].emit("snapshot", JSON.stringify(payload({ hoc: running })));
+  assert.equal(h.feed.connection, "connected");
+});
+
 test("the watch feed has one poller endpoint, and the retired Studio files and art are gone", () => {
   const feed = readFileSync(new URL("../src/watch-feed.ts", import.meta.url), "utf8");
   assert.equal(feed.match(/fetchImpl\("\/__izu\/watch"/g).length, 1);

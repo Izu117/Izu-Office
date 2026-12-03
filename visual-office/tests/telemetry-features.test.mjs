@@ -25,12 +25,12 @@ const delegation = (outcome, live, launched = NOW - 60000, cli = "Codex CLI") =>
 test("event feed: the first connected snapshot is a baseline; start and finish transitions are recorded newest first", () => {
   const feed = createEventFeed();
   feed.observe("connected", snap({ hoc: running("claude") }));
-  const seed = { key: "seed|claude-hoc", at: NOW, projectId: "hoc", text: "Opus · Hốc List · đang chạy", demo: false, seed: true };
+  const seed = { key: "seed|claude-hoc", at: NOW, projectId: "hoc", text: "Sonnet · Hốc List · đang chạy", demo: false, seed: true };
   assert.deepEqual(feed.events(), [seed]);
   feed.observe("connected", snap({ hoc: running("claude"), izu: running("codex") }, NOW + 3000));
   feed.observe("connected", snap({ izu: running("codex") }, NOW + 60000));
   const events = feed.events();
-  assert.deepEqual(events.map((e) => e.text), ["Opus · Hốc List · vừa xong", "Codex · Izu Office · đang chạy", seed.text]);
+  assert.deepEqual(events.map((e) => e.text), ["Sonnet · Hốc List · vừa xong", "Codex · Izu Office · đang chạy", seed.text]);
   assert.deepEqual(events.map((e) => e.projectId), ["hoc", "izu", "hoc"]);
   assert.deepEqual(events.map((e) => e.seed), [undefined, undefined, true]);
   assert.equal(events[0].at, NOW + 60000, "stamped with the snapshot's observed time");
@@ -58,8 +58,8 @@ test("event feed: only the first connected poll seeds the four newest fully read
   assert.deepEqual(seeds.map(({ key, at, text, seed, demo }) => [key, at, text, seed, demo]), [
     ["seed|neon-hoc", NOW - 1000, "Neon · Hốc List · đang chạy", true, false],
     ["seed|codex-izu", NOW - 2000, "Codex · Izu Office · đang chạy", true, false],
-    ["seed|claude-hoc", NOW - 3000, "Opus · Hốc List · hoạt động gần đây", true, false],
-    ["seed|claude-izu", NOW - 4000, "Opus · Izu Office · hoạt động gần đây", true, false],
+    ["seed|claude-hoc", NOW - 3000, "Sonnet · Hốc List · hoạt động gần đây", true, false],
+    ["seed|claude-izu", NOW - 4000, "Sonnet · Izu Office · hoạt động gần đây", true, false],
   ]);
   feed.observe("connected", snap(live, NOW + 3000));
   assert.deepEqual(feed.events(), seeds);
@@ -96,7 +96,7 @@ test("event feed: delegations (new live, completed, failed) and Neon dispatches 
   feed.observe("connected", snap({ cotk: delegation("failed", false, NOW + 8000), davinci: dispatch }, NOW + 18000));
   const texts = feed.events().map((e) => e.text);
   assert.deepEqual(texts, [
-    "Neon → Opus · Davinci-Edit · giao việc mới",
+    "Neon → Sonnet · Davinci-Edit · giao việc mới",
     "Neon · Davinci-Edit · đang chạy",
     "Claude → Codex CLI · COTK · giao việc thất bại",
     "Claude → Codex CLI · COTK · giao việc hoàn tất",
@@ -174,12 +174,12 @@ test("event feed: a partial source keeps its last observed state, so connected -
   assert.deepEqual(feed.events(), seeds, "no spurious vừa xong / đang chạy / giao việc mới");
   // A healthy poll that really shows the change still records it.
   feed.observe("connected", snap({ ...live, hoc: {} }, NOW + 12000));
-  assert.deepEqual(feed.events().map((e) => e.text), ["Opus · Hốc List · vừa xong", ...seeds.map((e) => e.text)]);
+  assert.deepEqual(feed.events().map((e) => e.text), ["Sonnet · Hốc List · vừa xong", ...seeds.map((e) => e.text)]);
   // A positive reading under a partial source is held too, then recorded once the source is healthy.
   feed.observe("connected", snap({ ...live, hoc: { ...running("claude"), partial: ["agents"] } }, NOW + 15000));
   assert.equal(feed.events().length, seeds.length + 1);
   feed.observe("connected", snap({ ...live, hoc: running("claude") }, NOW + 18000));
-  assert.equal(feed.events()[0].text, "Opus · Hốc List · đang chạy");
+  assert.equal(feed.events()[0].text, "Sonnet · Hốc List · đang chạy");
 });
 
 test("event feed: transcript gaps hold worker state and the first complete read establishes a baseline for a source", () => {
@@ -666,4 +666,17 @@ test("board page: events, gate pill and copy actions render through textContent,
   for (const sink of ["localStorage", "sessionStorage", "fetch(", "document", "innerHTML"]) assert.equal(feed.includes(sink), false, sink);
   const actions = readFileSync(new URL("../src/project-actions.ts", import.meta.url), "utf8");
   for (const sink of ["localStorage", "fetch(", "document.", "innerHTML", "navigator"]) assert.equal(actions.includes(sink), false, sink);
+});
+
+test("event feed: Claude events read Sonnet by default and Opus when the transcript runs Opus", () => {
+  const roles = (model) => ({ roles: { ...quietRoles(), claude: { active: true, workers: 1, ...(model ? { model } : {}) } } });
+  const texts = (model) => {
+    const feed = createEventFeed();
+    feed.observe("connected", snap());
+    feed.observe("connected", snap({ hoc: roles(model) }));
+    return feed.events().map((e) => e.text);
+  };
+  assert.deepEqual(texts(), ["Sonnet · Hốc List · đang chạy"]);
+  assert.deepEqual(texts("claude-opus-5-5"), ["Opus · Hốc List · đang chạy"]);
+  assert.deepEqual(texts("sonnet"), ["Sonnet · Hốc List · đang chạy"]);
 });

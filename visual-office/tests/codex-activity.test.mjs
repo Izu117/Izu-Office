@@ -54,6 +54,29 @@ const started = (turn, trigger, extra = {}) => ({ type: "event_msg", payload: { 
 const complete = (turn, error) => ({ type: "event_msg", payload: { type: "task_complete", turn_id: turn, last_agent_message: SECRET, ...(error ? { error: { message: SECRET, codex_error_info: "x" } } : {}) } });
 const fromChild = (author = "/root/helper") => ({ type: "response_item", payload: { type: "agent_message", author, recipient: "/root", content: [{ type: "input_text", text: SECRET }] } });
 
+test("bare Codex CLI aliases stay idle at session_meta and follow turn starts, completions and aborts", () => {
+  for (const meta of [{ originator: "codex_cli_rs", source: "terminal" }, { originator: "fixture", source: "cli" }]) {
+    const w = world();
+    const cli = rollout(w, EXEC, meta);
+    const rooms = (now) => w.poll(now).projects.p0.roles;
+    const session = (now) => w.codex.observe("p0", [ROOT], now).sessions[0];
+    w.touch(cli.file, T);
+    assert.equal(session(T).kind, "cli");
+    assert.equal(rooms(T).codex.active, false);
+    cli.add(T + 100, started(PARENT));
+    assert.equal(rooms(T + 100).codex.active, true);
+    assert.equal(rooms(T + 100).codex.startedAt, iso(T + 100));
+    cli.add(T + 200, complete(PARENT));
+    assert.equal(rooms(T + 200).codex.active, false);
+    cli.add(T + 300, started(CHILD));
+    assert.equal(rooms(T + 300).codex.active, true);
+    cli.add(T + 400, { type: "event_msg", payload: { type: "turn_aborted", turn_id: CHILD, reason: SECRET } });
+    assert.equal(rooms(T + 400).codex.active, false);
+    assert.equal(w.poll(T + 400).projects.p0.lastPrompt, null);
+    assert.doesNotMatch(JSON.stringify(w.poll(T + 400)), /CODEX_REPORT_SECRET/);
+  }
+});
+
 // Claude side (same shapes as tests/agent-activity.test.mjs).
 function claudeSession(w) {
   const dir = join(w.claudeHome, "projects", slug(ROOT));

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AgentActivity } from "../agent-activity.mjs";
-import { DISPATCH_LABELS, FOCUS_LABELS, MAX_LINE, analyzeCommand, createAntigravityActivity, dispatchTarget, matchRoots, parseAntigravityTail, readAntigravityActivity } from "../antigravity-activity.mjs";
+import { DISCOVERY_TTL_MS, DISPATCH_LABELS, FOCUS_LABELS, MAX_LINE, analyzeCommand, createAntigravityActivity, dispatchTarget, matchRoots, parseAntigravityTail, readAntigravityActivity } from "../antigravity-activity.mjs";
 import { watchProjects } from "../session-watch.mjs";
 
 // Synthetic Antigravity homes only, under os.tmpdir(); the host ~/.gemini is never read.
@@ -271,6 +271,44 @@ test("an oversized raw line is skipped before parsing; a torn first line of a ta
   assert.deepEqual(torn.projects, {}, "without fromStart the first line may be partial and is dropped");
 });
 
+test("oversized run_command records survive both the parser limit and the live 64 KiB tail boundary", () => {
+  const command = run("codex exec " + PROMPT_SENTINEL, { Cwd: HOC, Blocking: true });
+  const fake = planner(NOW + 2, [{ name: "update_focus", args: { Path: OCR } }], { content: "run_command", thinking: "x".repeat(MAX_LINE) });
+  const user = { ...planner(NOW + 3, [run("claude -p go", { Cwd: OCR })], { content: "y".repeat(MAX_LINE) }), type: "USER_INPUT" };
+  for (const size of [MAX_LINE + 1, 70 * 1024, 250 * 1024]) {
+    const real = planner(NOW, [command, { name: "update_focus", args: { Path: OCR } }], { content: "x".repeat(size) });
+    const result = parseAntigravityTail(jsonl([real, fake, user]), ROOTS, { fromStart: true });
+    assert.deepEqual(result.dispatches.hoc, { target: "codex", at: NOW, done: false });
+    assert.deepEqual(Object.keys(result.projects), ["hoc"]);
+    assert.equal(result.newest, NOW);
+    const root = home();
+    conversation(root, "large", [system(NOW - 1), real, fake, user], NOW + 3);
+    const live = read(root, { now: NOW + 3 });
+    assert.deepEqual(live.projects.hoc.dispatch, { target: "codex", label: DISPATCH_LABELS.codex, launchedAt: at(NOW), live: true });
+    assert.equal(live.projects.ocr, undefined);
+    assert.doesNotMatch(JSON.stringify(live), /PROMPT_SENTINEL|AI-Workstation/);
+  }
+});
+
+test("parser and file tail apply the same 256 KiB limit to UTF-8 dispatch lines", (t) => {
+  const root = home();
+  t.after(() => rmSync(root, { recursive: true }));
+  const record = planner(NOW, [run("codex exec go", { Cwd: HOC })], { content: "" });
+  const limit = 256 * 1024;
+  const baseBytes = Buffer.byteLength(JSON.stringify(record), "utf8");
+  for (const bytes of [limit - 1, limit, limit + 1]) {
+    const padding = bytes - baseBytes;
+    const text = JSON.stringify({ ...record, content: "ệ".repeat(Math.floor(padding / 3)) + "a".repeat(padding % 3) });
+    assert.equal(Buffer.byteLength(text, "utf8"), bytes);
+    assert.ok(text.length < limit);
+    const records = [system(NOW - 1), text];
+    const parsed = parseAntigravityTail(jsonl(records), ROOTS, { fromStart: true });
+    conversation(root, "utf8", records, NOW);
+    assert.equal(parsed.dispatches.hoc?.target, bytes <= limit ? "codex" : undefined);
+    assert.equal(read(root).projects.hoc?.dispatch?.target, parsed.dispatches.hoc?.target);
+  }
+});
+
 test("missing, null, file-instead-of-folder and transcript-less homes are empty and not partial, never a throw", () => {
   assert.deepEqual(readAntigravityActivity({ roots: ROOTS, now: NOW }), { projects: {} }, "no root given: nothing is read");
   assert.deepEqual(read(null), { projects: {} });
@@ -319,15 +357,18 @@ test("cached reader: an unchanged poll re-lists nothing within the TTL and parse
   const first = reader({ roots: ROOTS, now: NOW });
   assert.equal(first.projects.hoc.active, true);
   assert.deepEqual([calls.readdir, reader.stats().parses], [1, 3]);
-  const second = reader({ roots: ROOTS, now: NOW + 3000 });
+  assert.equal(DISCOVERY_TTL_MS, 3000);
+  const second = reader({ roots: ROOTS, now: NOW + 2999 });
   assert.deepEqual(second, first);
-  assert.deepEqual([calls.readdir, reader.stats().parses], [1, 3], "3 s later: no listing, no parse");
+  assert.deepEqual([calls.readdir, reader.stats().parses], [1, 3], "before 3 s: no listing, no parse");
+  reader({ roots: ROOTS, now: NOW + 3000 });
+  assert.deepEqual([calls.readdir, reader.stats().parses], [2, 3], "at 3 s: re-list, reuse unchanged parses");
   conversation(root, "k1", [planner(NOW + 4000, [run("claude -p go", { Cwd: HOC })])], NOW + 4000);
   const third = reader({ roots: ROOTS, now: NOW + 6000 });
   assert.equal(reader.stats().parses, 4, "only the changed transcript is parsed again");
   assert.equal(third.projects.hoc.dispatch.live, true);
   reader({ roots: ROOTS, now: NOW + 11000 });
-  assert.equal(calls.readdir, 2, "the brain/ listing refreshes after its 10 s TTL");
+  assert.equal(calls.readdir, 4, "the brain/ listing refreshes after each 3 s TTL");
   assert.equal(reader.stats().cached, files.length);
   assert.deepEqual(createAntigravityActivity({ root, io }).stats(), { parses: 0, cached: 0 }, "each instance starts empty");
 });

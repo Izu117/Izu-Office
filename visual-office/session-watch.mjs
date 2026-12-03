@@ -3,7 +3,7 @@
 // Data comes only from local transcript tails (plus sanitized Shared Brain notes, see
 // shared-brain-reader.mjs); nothing is written and no command, prompt body, file content
 // or stdout/stderr is ever returned.
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { defaultActivity, parseNotification } from "./agent-activity.mjs";
 import { createAntigravityActivity, segments, simpleCommandDispatch } from "./antigravity-activity.mjs";
 import { ACTIVITY_LABELS, CodexActivity, SESSION_RECENT_MS, cleanModel, isCoreCodexModel, modelLane } from "./codex-activity.mjs";
+import { createProcessSensor } from "./process-sensor.mjs";
 import { BRAIN_PROJECTS, createBrainDiscovery, createSharedBrainCache, safeWorkspace } from "./shared-brain-reader.mjs";
 import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
@@ -21,6 +22,13 @@ const MAX_SESSIONS = 5;
 const MAX_LABEL = 80;
 const GIT_TIMEOUT_MS = 2000;
 const WORKTREE_CACHE_MS = 30000;
+const CLI_SPAWN_GRACE_MS = 2000;
+const CODEX_SPAWN_WINDOW_MS = 60_000;
+const DISPATCH_GRACE_MS = 3000;
+const MAX_SSE_CLIENTS = 16;
+const SSE_TICK_MS = 1000;
+const SSE_HEARTBEAT_MS = 3000;
+const POLL_ACTIVE_MS = 4500;
 const GENERIC_LABEL = "đang xử lý";
 // Background CLI delegations: a launch acknowledgement is not a result. Terminal task notifications settle it.
 const TERMINAL_STATUS = new Set(["completed", "failed", "killed"]);
@@ -190,6 +198,8 @@ function redactSecrets(text) {
     .replace(/\bghp_[A-Za-z0-9]{4,}/g, "[đã ẩn]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/g, "[đã ẩn]")
     .replace(/\b(?:password|passwd|token|secret|api[_-]?key)\s*[:=]\s*\S+/gi, "[đã ẩn]")
+    .replace(/(?:(?<![A-Za-z])[A-Za-z]:[\\/]+users[\\/]|(?<![\w/~.-])(?:~[\\/]|\/(?:home|users)\/))(?:(?![;,](?=\s|$))[^|)\]`'"\r\n])*/gi, "[đã ẩn]")
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "[đã ẩn]")
     .replace(/\b[0-9a-f]{32,}\b/gi, "[đã ẩn]")
     .replace(/\b[A-Za-z0-9+/_-]{40,}={0,2}\b/g, "[đã ẩn]");
 }
@@ -228,6 +238,9 @@ export function parseTranscriptTail(text, { fromStart = false, gapMs = DEFAULT_A
   let runStartedAt = null;
   let firstTimestampMs = 0;
   let runPrevMs = 0;
+  let turnOpen = null;
+  let turnEvidenceMs = 0;
+  const markTurn = (open, ms) => { turnOpen = open; turnEvidenceMs = Number.isFinite(ms) ? ms : 0; };
 
   for (let i = fromStart ? 0 : 1; i < lines.length; i++) {
     const line = lines[i];
@@ -257,6 +270,9 @@ export function parseTranscriptTail(text, { fromStart = false, gapMs = DEFAULT_A
 
     const parts = Array.isArray(record.message?.content) ? record.message.content : [];
     if (type === "assistant") {
+      const stop = record.message?.stop_reason;
+      if (stop === "end_turn") markTurn(false, ms);
+      else if (parts.some((part) => part?.type === "tool_use") || stop === "tool_use") markTurn(true, ms);
       const seenModel = cleanModel(record.message?.model);
       if (seenModel && (Number.isFinite(ms) ? ms : 0) >= modelMs) { model = seenModel; modelMs = Number.isFinite(ms) ? ms : 0; }
       for (const part of parts) {
@@ -281,6 +297,9 @@ export function parseTranscriptTail(text, { fromStart = false, gapMs = DEFAULT_A
     } else {
       const interrupted = Boolean(record.toolUseResult?.interrupted);
       const notice = taskNotification(record, stamp);
+      if (parts.some((part) => part?.type === "tool_result") ||
+          (!notice && !record.isMeta && !record.isSidechain && record.origin?.kind !== "task-notification" &&
+            ((typeof record.message?.content === "string" && record.message.content.trim()) || parts.some((part) => part?.type === "text" || part?.type === "image")))) markTurn(true, ms);
       if (notice) {
         notifications.push(notice);
         const launch = byTask.get(notice.taskId);
@@ -325,6 +344,8 @@ export function parseTranscriptTail(text, { fromStart = false, gapMs = DEFAULT_A
     runStartedAt,
     firstTimestampMs,
     model,
+    turnOpen,
+    turnEvidenceMs,
     externals: [...externals.values()],
   };
 }
@@ -389,12 +410,20 @@ export function createDelegationLedger({ max = LEDGER_MAX, ttlMs = LEDGER_TTL_MS
         entries.set(key, { project, file, id: delegation.id, target: delegation.target, label: delegation.label, startedAt: delegation.startedAt,
           acknowledgedAt: delegation.acknowledgedAt ?? null, taskId: delegation.taskId, outcome: delegation.outcome, ok: delegation.ok,
           notifiedAt: delegation.notifiedAt ?? null, startedMs: timestampMs(delegation.startedAt), firstSeenMs: known?.firstSeenMs ?? now,
-          evidenceMs: Math.max(known?.evidenceMs ?? 0, delegation.evidenceMs ?? 0), ...(delegation.audit ? { audit: true } : {}) });
+          evidenceMs: Math.max(known?.evidenceMs ?? 0, delegation.evidenceMs ?? 0),
+          ...(delegation.audit ? { audit: true } : {}) });
       }
       for (const notice of parsed.notifications ?? []) {
         const entry = entries.get(keyOf(project, file, notice.taskId));
         if (entry) observe(entry, notice); // entries carry the same fields observe() reads and writes
       }
+      const withNotification = (delegation) => {
+        const entry = delegation.taskId ? entries.get(keyOf(project, file, delegation.taskId)) : null;
+        if (delegation.outcome === "pending" && entry && entry.outcome !== "pending") {
+          return { ...delegation, state: "ended", outcome: entry.outcome, ok: entry.ok, notifiedAt: entry.notifiedAt };
+        }
+        return delegation;
+      };
       const extra = [];
       for (const entry of entries.values()) {
         if (entry.project !== project || pathIdentity(entry.file) !== pathIdentity(file) || inTail.has(entry.id)) continue;
@@ -404,7 +433,7 @@ export function createDelegationLedger({ max = LEDGER_MAX, ttlMs = LEDGER_TTL_MS
           ...(entry.outcome === "pending" ? {} : { ok: entry.ok, notifiedAt: entry.notifiedAt }) });
       }
       prune(now);
-      return { ...parsed, delegations: [...parsed.delegations, ...extra] };
+      return { ...parsed, delegations: [...parsed.delegations, ...extra].map(withNotification) };
     },
     /**
      * The newest observed delegation of a project, foreground included, kept in RAM so the summary survives its parent
@@ -452,6 +481,78 @@ function settleLiveness(delegation, now, activeMs, sessionActive) {
   delete ended.ok;
   if (ended.background) ended.outcome = "unknown"; // launched, outcome unknown; a later matched terminal notice can still settle it
   return ended;
+}
+
+function processEvidence(snapshot, id, registry, canConfirm) {
+  if (!snapshot?.available || snapshot.stale) return null;
+  const live = snapshot.byProject.get(id) ?? {};
+  const exits = snapshot.seenExit?.get(id) ?? {};
+  const extras = new Set(["gemini", ...registry.map((agent) => agent.id)]);
+  const gone = (target, since, allowAbsence = true) => {
+    if (since <= 0 || typeof target !== "string") return false;
+    const coreCodex = target === "codex" || target === "sol";
+    const modelTarget = target.startsWith("model-");
+    const group = target === "claude" ? "claude" : coreCodex || modelTarget ? "codex" : "extras";
+    if (group === "extras" && !extras.has(target)) return false;
+    const matches = (item) => {
+      if (item.startedAtMs && item.startedAtMs < since - CLI_SPAWN_GRACE_MS) return false;
+      if (group !== "codex") return item.target === target;
+      return coreCodex ? isCoreCodexModel(item.model) : modelLane(item.model)?.id === target;
+    };
+    if (live[group]?.some(matches)) return false;
+    return exits[group]?.some((item) => item.exitedAtMs >= since && matches(item)) ||
+      (allowAbsence && canConfirm(group) && snapshot.checkedAt - since >= DISPATCH_GRACE_MS);
+  };
+  return { live, exits, gone, canConfirm, checkedAt: snapshot.checkedAt };
+}
+
+function settleProcessDelegation(delegation, processes) {
+  if (delegation.state !== "running" || !processes?.gone(delegation.target, timestampMs(delegation.startedAt))) return delegation;
+  return { ...delegation, state: "ended", outcome: "unknown" };
+}
+
+function codexWithProcesses(sessions, processes) {
+  if (!processes) return sessions;
+  const live = processes.live.codex ?? [];
+  const exits = processes.exits.codex ?? [];
+  const activityStart = (session) => Math.max(session.createdMs || 0, session.turnMs || session.startedMs || 0) || session.lastMs;
+  const candidates = [];
+  for (const proc of [...live, ...exits]) {
+    if (!proc.startedAtMs) continue;
+    for (const session of sessions) {
+      if (session.kind !== proc.mode || (session.model && proc.model && session.model.toLowerCase() !== proc.model.toLowerCase())) continue;
+      if (proc.exitedAtMs && proc.exitedAtMs < activityStart(session)) continue;
+      const distance = Math.abs((session.createdMs || session.startedMs || session.turnMs || session.lastMs) - proc.startedAtMs);
+      if (distance <= CODEX_SPAWN_WINDOW_MS) candidates.push({ proc, session, distance });
+    }
+  }
+  // Prefer the closest pair across both live processes and exits. A rollout and a process can each be claimed once.
+  candidates.sort((a, b) => a.distance - b.distance);
+  const matched = new Map();
+  const claimed = new Set();
+  for (const { proc, session } of candidates) {
+    if (matched.has(session) || claimed.has(proc)) continue;
+    matched.set(session, proc);
+    claimed.add(proc);
+  }
+  const canConfirm = processes.canConfirm("codex");
+  const reconciled = sessions.map((session) => {
+    if (session.kind !== "exec" && session.kind !== "cli") return session;
+    const proc = matched.get(session);
+    if (proc && !proc.exitedAtMs) {
+      const active = !session.hasEnd && (proc.mode === "exec" || session.running || session.turnMs > 0);
+      return { ...session, model: session.model ?? proc.model, running: active,
+        startedMs: active ? session.startedMs || session.turnMs || proc.startedAtMs : 0 };
+    }
+    if (!session.running || (!proc && (!canConfirm || processes.checkedAt - activityStart(session) < CLI_SPAWN_GRACE_MS))) return session;
+    return { ...session, running: false, startedMs: 0 };
+  });
+  for (const proc of live) {
+    if (claimed.has(proc)) continue;
+    reconciled.push({ model: proc.model, running: true, startedMs: proc.startedAtMs, lastMs: proc.startedAtMs, label: ACTIVITY_LABELS.other });
+  }
+  for (const proc of exits) reconciled.push({ model: proc.model, running: false, lastMs: proc.exitedAtMs });
+  return reconciled;
 }
 
 /** One optional, privacy-minimal summary of a project's newest delegation: no command, prompt, output, path, id or model. */
@@ -521,6 +622,31 @@ function cachedWorktrees(root, now) {
   return paths;
 }
 
+export function createWorktreeCache({ ttlMs = WORKTREE_CACHE_MS, timeoutMs = GIT_TIMEOUT_MS, execGit = execFile, onChange } = {}) {
+  const entries = new Map();
+  return (root, now = Date.now()) => {
+    const hit = entries.get(root);
+    if (hit && (hit.pending || (now >= hit.at && now - hit.at < ttlMs))) return hit.paths;
+    const entry = { at: now, paths: hit?.paths ?? [], lastOkAt: hit?.lastOkAt ?? now, pending: true };
+    entries.set(root, entry);
+    const finish = (error, stdout) => {
+      entry.pending = false;
+      if (error && now - entry.lastOkAt < 3 * ttlMs) return;
+      if (!error) entry.lastOkAt = now;
+      const paths = error ? [] : parseWorktreeList(stdout);
+      const changed = paths.length !== entry.paths.length || paths.some((path, i) => path !== entry.paths[i]);
+      entry.paths = paths;
+      if (changed) onChange?.(root);
+    };
+    try {
+      execGit("git", ["-C", String(root), "worktree", "list", "--porcelain", "-z"], {
+        timeout: timeoutMs, windowsHide: true, encoding: "utf8", maxBuffer: 1024 * 1024,
+      }, finish);
+    } catch (error) { finish(error); }
+    return hit?.paths ?? [];
+  };
+}
+
 // Read only the last `readBytes` of a file via the low-level fs API; never the whole file.
 function readTail(file, readBytes) {
   const fd = openSync(file, "r");
@@ -537,13 +663,10 @@ function readTail(file, readBytes) {
   }
 }
 
-function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger, runStarts, activeStarts, agents = [] }) {
-  let extra = [];
-  try { extra = listWorktrees(root, now); } catch { extra = []; }
-  if (!Array.isArray(extra)) extra = [];
+function watchProject(id, paths, claudeHome, { now, activeMs, readBytes, caseInsensitive, activity, codex, ledger, runStarts, activeStarts, agents, processes, useSensor }) {
   const directories = [];
   const seenDirectories = new Set();
-  for (const p of [root, ...extra.filter((value) => typeof value === "string" && value)]) {
+  for (const p of paths) {
     const directory = transcriptDirectory(claudeHome, p);
     const key = pathIdentity(directory, caseInsensitive);
     if (seenDirectories.has(key)) continue;
@@ -591,7 +714,7 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
   }
   try {
     // Codex Desktop threads (read-only, distinct "codex-" ids): merged into the same additive fields.
-    const seen = codex?.observe(id, [root, ...extra.filter((value) => typeof value === "string" && value)], now, activeMs);
+    const seen = codex?.observe(id, paths, now, activeMs, processes?.live.codex);
     if (seen) {
       project.agents = [...project.agents, ...seen.agents].sort((a, b) => timestampMs(b.startedAt) - timestampMs(a.startedAt)).slice(0, 20);
       const later = (value) => timestampMs(value?.at);
@@ -604,6 +727,13 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     // An unreadable Codex home never breaks the watch payload, but the worker count is partial.
     failed.add("agents");
   }
+  run.sessions = codexWithProcesses(run.sessions, processes);
+  const claudeCli = processes?.live.claude?.reduce((best, proc) => !best || proc.startedAtMs > best.startedAtMs ? proc : best, null);
+  const claudeExits = processes?.exits.claude ?? [];
+  const claudeExit = claudeExits.reduce((last, proc) => Math.max(last, proc.exitedAtMs), 0);
+  let newestTurn;
+  let newestTurnMs = 0;
+  let newestSessionStartedMs = 0;
 
   project.claude.sessions = files.length;
   if (files.length) {
@@ -620,8 +750,15 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     try {
       const { text, fromStart, size, identity } = readTail(file, readBytes);
       const tail = parseTranscriptTail(text, { fromStart, gapMs: activeMs, agents });
+      const last = timestampMs(tail.lastTimestamp);
+      const matchesCliStart = !claudeCli || last >= claudeCli.startedAtMs;
+      if (file === files[0].file) {
+        newestTurn = tail.turnOpen;
+        newestTurnMs = tail.turnEvidenceMs;
+        if (fromStart) newestSessionStartedMs = tail.firstTimestampMs;
+      }
       // Files are newest first: the first model seen names the current Claude model.
-      if (!run.claudeModel && tail.model) run.claudeModel = tail.model;
+      if (!run.claudeModel && tail.model && matchesCliStart) run.claudeModel = tail.model;
       for (const launch of tail.externals) {
         const startedMs = timestampMs(launch.startedAt);
         const endedMs = timestampMs(launch.endedAt);
@@ -632,7 +769,6 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
       if (sessionActive) {
         const key = `${id}\0${pathIdentity(file, caseInsensitive)}`;
         const previous = runStarts.get(key);
-        const last = timestampMs(tail.lastTimestamp);
         let startedAt = tail.runStartedAt;
         // Join a truncated tail to previously verified evidence only when it still overlaps or follows within the run gap.
         if (!startedAt && !fromStart && previous?.identity === identity && size >= previous.size &&
@@ -641,7 +777,9 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
         }
         if (startedAt) activeStarts.set(key, { startedAt, last, size, identity });
         // Files are newest first, so the first active session is the one the activity label describes.
-        if (!run.claude) run.claude = { tool: tail.lastTool, startedAt, truncated: !fromStart };
+        if (!run.claude && (!useSensor || (file === files[0].file && matchesCliStart))) {
+          run.claude = { tool: tail.lastTool, startedAt, truncated: !fromStart };
+        }
       }
       parsed = ledger.reconcile(id, file, tail, now).delegations;
     } catch {
@@ -651,18 +789,36 @@ function watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWork
     for (const delegation of parsed) {
       // A dangling foreground tool_use whose session stopped updating is not "running" anymore; a background launch
       // is judged by its own evidence and kept as "launched, outcome unknown" (see settleLiveness).
-      const effective = settleLiveness(delegation, now, activeMs, sessionActive);
+      const liveness = settleLiveness(delegation, now, activeMs, sessionActive);
+      const effective = settleProcessDelegation(liveness, processes);
       const { taskId: _taskId, evidenceMs: _evidenceMs, audit: _audit, ...visible } = effective;
       if (effective.target === "sol" && effective.state === "running" && timestampMs(effective.startedAt) >= timestampMs(run.sol?.startedAt)) {
         run.sol = { startedAt: effective.startedAt, audit: effective.audit === true };
       }
-      if (sessionActive || effective !== delegation) collected.push(visible);
-      everySeen.push({ file, delegation: effective });
+      if (sessionActive || liveness !== delegation) collected.push(visible);
+      everySeen.push({ file, delegation: liveness });
     }
   }
+  // A project can contain both a Desktop transcript and an independent headless process.
+  const newestTurnExited = newestSessionStartedMs > 0 && claudeExits.some((proc) =>
+    proc.startedAtMs > 0 && newestSessionStartedMs >= proc.startedAtMs &&
+    newestSessionStartedMs - proc.startedAtMs <= CLI_SPAWN_GRACE_MS && newestTurnMs <= proc.exitedAtMs);
+  run.claudeDesktop = project.claude.active && newestTurn === true && !newestTurnExited;
+  if (processes) {
+    project.claude.active = Boolean(claudeCli || run.claudeDesktop ||
+      (!claudeExit && newestTurn !== false && !processes.canConfirm("claude") && project.claude.active));
+    const activityMs = Math.max(timestampMs(project.claude.lastActivity), claudeCli?.startedAtMs ?? 0, claudeExit);
+    if (activityMs > 0) project.claude.lastActivity = new Date(activityMs).toISOString();
+    if (claudeCli) {
+      run.claude ??= {};
+      run.claude.startedAt ??= claudeCli.startedAtMs > 0 ? new Date(claudeCli.startedAtMs).toISOString() : null;
+      run.claudeModel ??= claudeCli.model;
+    }
+  } else if (newestTurn === false) project.claude.active = false;
+  run.claudeExitedAt = !project.claude.active ? claudeExit : 0;
   // Keyed by transcript home as well as project, so a different Claude home never inherits another home's summary.
   const latest = ledger.latest(`${pathIdentity(claudeHome, caseInsensitive)}\0${id}`, everySeen, now, activeMs);
-  if (latest) project.lastDelegation = summarize(latest);
+  if (latest) project.lastDelegation = summarize(settleProcessDelegation(latest, processes));
 
   project.delegations = collected
     .sort((a, b) => timestampMs(b.startedAt) - timestampMs(a.startedAt))
@@ -689,9 +845,10 @@ const defaultDiscovery = createBrainDiscovery();
  * A running Claude or Codex role also carries `activity` (one of ACTIVITY_LABELS, never free text) and, when known,
  * `startedAt` (ISO) for the flow map's elapsed timer.
  */
-function projectRoles(project, neon, neonPartial, run = {}, { now = Date.now(), activeMs = DEFAULT_ACTIVE_MS, agents = [] } = {}) {
-  const running = project.agents.filter((agent) => agent?.state === "running");
+function projectRoles(project, neon, neonPartial, run, { now, activeMs, agents, processes }) {
   const isCodex = (agent) => typeof agent?.agentId === "string" && agent.agentId.startsWith("codex-");
+  const running = project.agents.filter((agent) => agent?.state === "running" &&
+    (isCodex(agent) || !run.claudeExitedAt || timestampMs(agent.startedAt) > run.claudeExitedAt));
   const codexAgents = project.agents.filter(isCodex);
   const codexWorkers = running.filter(isCodex).length;
   const solLive = project.delegations.some((d) => d.target === "sol" && d.state === "running") ||
@@ -731,7 +888,14 @@ function projectRoles(project, neon, neonPartial, run = {}, { now = Date.now(), 
     const completed = coreSessions.reduce((last, session) => Math.max(last, completionMs(session)), 0);
     if (completed >= launchMs && !coreRunning.some((session) => (session.startedMs || session.lastMs) > completed)) dispatch.live = false;
   }
-  const extras = extraRoles({ sessions, dispatch: neonRole.dispatch ? { ...dispatch, agent: dispatchAgent, done: dispatchDone } : null, externals: run.externals ?? [], agents, now, activeMs });
+  const desktopActive = dispatch.target === "claude" ? run.claudeDesktop :
+    sessions.some((item) => item.kind === "parent" && item.running &&
+      (dispatch.target === "codex" ? isCoreCodexModel(item.model) : dispatch.target === modelLane(item.model)?.id)) ||
+      (dispatch.target === "codex" && codexWorkers > 0);
+  const processEnded = dispatch.live && processes?.gone(dispatch.target, launchMs, !desktopActive);
+  if (processEnded) dispatch.live = false;
+  const extras = extraRoles({ sessions, dispatch: neonRole.dispatch ? { ...dispatch, agent: dispatchAgent, done: dispatchDone || processEnded } : null,
+    externals: run.externals, agents, now, activeMs, processes });
   return {
     // `partial`: the Antigravity home exists but could not be fully read, so a quiet Neon is unverified.
     neon: { ...neonRole, ...(neonRole.dispatch ? { dispatch } : {}), ...(neonPartial ? { partial: true } : {}) },
@@ -749,7 +913,7 @@ const MAX_EXTRAS = 8;
  * and Neon or Claude launches of those models or registry CLIs (with the optional logDir mtime as liveness). Every
  * text comes from modelLane() or the validated registry; a lane idle for longer than SESSION_RECENT_MS is dropped.
  */
-function extraRoles({ sessions, dispatch, externals, agents, now, activeMs }) {
+function extraRoles({ sessions, dispatch, externals, agents, now, activeMs, processes }) {
   const lanes = new Map();
   const lane = (identity) => {
     let entry = lanes.get(identity.id);
@@ -778,6 +942,14 @@ function extraRoles({ sessions, dispatch, externals, agents, now, activeMs }) {
     }
   }
   const registry = new Map(agents.map((agent) => [agent.id, agent]));
+  for (const proc of processes?.live.extras ?? []) {
+    const identity = registry.get(proc.target);
+    if (identity) touch(lane(identity), { running: true, startedMs: proc.startedAtMs });
+  }
+  for (const proc of processes?.exits.extras ?? []) {
+    const identity = registry.get(proc.target);
+    if (identity) touch(lane(identity), { running: false, lastMs: proc.exitedAtMs });
+  }
   if (dispatch?.agent && typeof dispatch.agent.id === "string" && dispatch.agent.id === dispatch.target) {
     const identity = registry.get(dispatch.target) ?? (dispatch.target.startsWith("model-") ? modelLane(dispatch.agent.model) : null);
     const at = timestampMs(dispatch.launchedAt);
@@ -793,7 +965,7 @@ function extraRoles({ sessions, dispatch, externals, agents, now, activeMs }) {
     if (!identity) continue;
     const entry = lane(identity);
     entry.launchMs = Math.max(entry.launchMs, launch.startedMs);
-    if (launch.endedMs) entry.completeMs = Math.max(entry.completeMs, launch.endedMs);
+    if (launch.endedMs || processes?.gone(launch.agent, launch.startedMs)) entry.completeMs = Math.max(entry.completeMs, launch.endedMs || launch.startedMs);
   }
   for (const launch of externals) {
     const entry = lanes.get(launch.agent);
@@ -851,6 +1023,7 @@ export function watchProjects({
   // Shared Brain project discovery ((now) => [{ id, name, root, brain, core? }]): off unless passed in. The live
   // /__izu/watch middleware passes it; discovered projects are watch-only and never runner targets (cli-bridge).
   discover,
+  processSensor,
   since,
   epoch,
 } = {}) {
@@ -880,26 +1053,33 @@ export function watchProjects({
   let brain;
   try { brain = sharedBrain?.(now, brainNames); } catch { brain = undefined; }
   const notes = brain?.available === true && brain.projects && typeof brain.projects === "object" ? brain.projects : {};
+  const watchedRoots = new Map([...roots].map(([id, root]) => {
+    let worktrees;
+    try { worktrees = listWorktrees(root, now); } catch { /* root-only on failure */ }
+    return [id, [root, ...(Array.isArray(worktrees) ? worktrees.filter((path) => typeof path === "string" && path) : [])]];
+  }));
+  let snapshot;
+  try { snapshot = processSensor?.read({ roots: watchedRoots, agents: registry, now }); } catch { /* retain transcript evidence */ }
+  const canConfirm = (group) => processSensor?.canConfirm?.(group) ?? true;
   let neon;
   try {
-    if (antigravity) {
-      // Each root plus its Git-registered worktrees (the same cached membership the Claude transcripts use).
-      const worktrees = (root) => { try { const list = listWorktrees(root, now); return Array.isArray(list) ? list.filter((p) => typeof p === "string" && p) : []; } catch { return []; } };
-      neon = antigravity({ roots: new Map([...roots].map(([id, root]) => [id, [root, ...worktrees(root)]])), now, activeMs, agents: registry });
-    }
+    neon = antigravity?.({ roots: watchedRoots, now, activeMs, agents: registry });
   } catch { neon = undefined; }
   const neonByProject = neon?.projects && typeof neon.projects === "object" ? neon.projects : {};
   const neonPartial = neon?.partial === true;
   const projects = {};
   const activeStarts = new Map();
-  for (const [id, root] of roots) {
-    const watched = watchProject(id, root, claudeHome, { now, activeMs, readBytes, listWorktrees, caseInsensitive, activity, codex, ledger, runStarts, activeStarts, agents: registry });
+  for (const [id, paths] of watchedRoots) {
+    const processes = processEvidence(snapshot, id, registry, canConfirm);
+    const watched = watchProject(id, paths, claudeHome, { now, activeMs, readBytes, caseInsensitive, activity, codex, ledger, runStarts, activeStarts,
+      agents: registry, processes, useSensor: Boolean(processSensor) });
     projects[id] = watched.project;
     // Additive only: the live claude/agents/delegations/lastDelegation fields never depend on it.
     const note = Object.hasOwn(notes, id) ? notes[id] : null;
     if (note && typeof note === "object") projects[id].sharedBrain = note;
     // Additive role summary for the flow map; derived after every other field, never feeding back into them.
-    projects[id].roles = projectRoles(projects[id], Object.hasOwn(neonByProject, id) ? neonByProject[id] : null, neonPartial, watched.run, { now, activeMs, agents: registry });
+    projects[id].roles = projectRoles(projects[id], Object.hasOwn(neonByProject, id) ? neonByProject[id] : null, neonPartial, watched.run,
+      { now, activeMs, agents: registry, processes });
   }
   // Only readable active sessions from this poll survive, at most MAX_SESSIONS per watched project.
   runStarts.clear();
@@ -915,30 +1095,133 @@ export function watchProjects({
 }
 
 export function sessionWatch(options = {}) {
-  const runStarts = new Map();
   return {
     name: "izu-session-watch",
     configureServer(server) {
-      server.middlewares.use("/__izu/watch", (req, res) => {
-        const reply = (code, payload) => {
-          res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-          res.end(JSON.stringify(payload));
-        };
+      const clients = new Set();
+      const runStarts = options.runStarts ?? new Map();
+      const sensor = options.processSensor === undefined && server.httpServer ? createProcessSensor() : options.processSensor;
+      const activity = options.activity ?? defaultActivity;
+      const host = options.allowedHost ?? "127.0.0.1:4173";
+      let interval, pendingTick, pollLease;
+      let closed = false;
+      const notify = () => {
+        if (closed || !clients.size || pendingTick) return;
+        pendingTick = setImmediate(() => { pendingTick = undefined; tick(); });
+        pendingTick.unref();
+      };
+      const worktrees = options.listWorktrees ?? createWorktreeCache({ onChange: notify });
+      const read = (query = {}) => watchProjects({ discover: defaultDiscovery, ...options, runStarts, listWorktrees: worktrees, processSensor: sensor, ...query });
+      // Each static root gets a head start. Newly discovered roots refresh on their first read.
+      if (!options.listWorktrees) for (const root of (options.roots ?? watchRoots).values()) worktrees(root, options.now);
+
+      const reply = (res, code, payload) => {
+        res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(payload));
+      };
+      const reject = (req, res) => {
         const origin = req.headers.origin;
-        if (req.socket.remoteAddress !== "127.0.0.1" ||
-            req.headers.host !== "127.0.0.1:4173" ||
-            (origin !== undefined && origin !== "http://127.0.0.1:4173") ||
-            req.method !== "GET") {
-          return reply(403, { error: "Chỉ cho phép ứng dụng localhost." });
+        if (req.socket.remoteAddress !== "127.0.0.1" || req.headers.host !== host ||
+            (origin !== undefined && origin !== `http://${host}`) || req.method !== "GET") {
+          reply(res, 403, { error: "Chỉ cho phép ứng dụng localhost." });
+          return true;
         }
-        const path = (req.url || "").split("?")[0];
-        if (path !== "/" && path !== "") {
-          return reply(404, { error: "Không tìm thấy." });
-        }
+        const path = (req.url || "").split("?", 1)[0];
+        if (path === "/" || path === "") return false;
+        reply(res, 404, { error: "Không tìm thấy." });
+        return true;
+      };
+      const cursorFrom = (req) => {
         const query = new URLSearchParams((req.url || "").split("?")[1] || "");
-        const since = /^[0-9]{1,9}$/.test(query.get("since") || "") ? Number(query.get("since")) : undefined;
-        const epoch = /^[0-9a-f]{12}$/.test(query.get("epoch") || "") ? query.get("epoch") : undefined;
-        return reply(200, watchProjects({ runStarts, discover: defaultDiscovery, ...options, since, epoch }));
+        return {
+          since: /^[0-9]{1,9}$/.test(query.get("since") || "") ? Number(query.get("since")) : undefined,
+          epoch: /^[0-9a-f]{12}$/.test(query.get("epoch") || "") ? query.get("epoch") : undefined,
+        };
+      };
+      const stopStream = () => {
+        clearInterval(interval);
+        clearImmediate(pendingTick);
+        interval = pendingTick = undefined;
+        if (!pollLease) sensor?.stop?.();
+      };
+      const fingerprint = ({ observedAt, ...state }) => JSON.stringify(state);
+      const push = (client, payload, key) => {
+        const events = activity.eventsSince(client.since, client.epoch);
+        const data = { ...payload, activity: { ...payload.activity, events } };
+        client.since = payload.activity.cursor;
+        client.epoch = payload.activity.epoch;
+        client.key = key;
+        client.sentAt = Date.now();
+        client.blocked = client.res.write(`event: snapshot\ndata: ${JSON.stringify(data)}\n\n`) === false;
+      };
+      const tick = () => {
+        if (closed || !clients.size) return;
+        const payload = read();
+        const key = fingerprint(payload);
+        const now = Date.now();
+        for (const client of clients) {
+          if (client.blocked) {
+            if (now - client.sentAt >= 2 * SSE_HEARTBEAT_MS) client.close(true);
+            continue;
+          }
+          if (key !== client.key || now - client.sentAt >= SSE_HEARTBEAT_MS - SSE_TICK_MS) push(client, payload, key);
+        }
+      };
+
+      server.middlewares.use("/__izu/stream", (req, res) => {
+        if (reject(req, res)) return;
+        if (closed || clients.size >= MAX_SSE_CLIENTS) return reply(res, 503, { error: "Luồng theo dõi hiện không khả dụng." });
+        const client = { res, ...cursorFrom(req), close: (end = false) => {
+          if (!clients.delete(client)) return;
+          req.removeListener?.("close", disconnect);
+          res.removeListener?.("close", disconnect);
+          res.removeListener?.("drain", drain);
+          if (end) {
+            if (client.blocked && res.destroy) res.destroy();
+            else res.end();
+          }
+          if (!clients.size) stopStream();
+        } };
+        const disconnect = () => client.close();
+        const drain = () => { client.blocked = false; notify(); };
+        clients.add(client);
+        req.on?.("close", disconnect);
+        res.on?.("close", disconnect);
+        res.on?.("drain", drain);
+        res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-store",
+          Connection: "keep-alive", "X-Accel-Buffering": "no" });
+        res.flushHeaders?.();
+        const payload = read();
+        push(client, payload, fingerprint(payload));
+        if (clients.size && !interval) {
+          clearTimeout(pollLease);
+          pollLease = undefined;
+          sensor?.start?.(notify);
+          interval = setInterval(tick, SSE_TICK_MS);
+          interval.unref();
+        }
+      });
+
+      server.middlewares.use("/__izu/watch", (req, res) => {
+        if (reject(req, res)) return;
+        const payload = read(cursorFrom(req));
+        if (!closed && !clients.size && server.httpServer && sensor) {
+          // Legacy clients poll every 3 seconds. Release sampling shortly after a missed poll.
+          if (!pollLease) sensor.start?.(notify);
+          clearTimeout(pollLease);
+          pollLease = setTimeout(() => { pollLease = undefined; if (!clients.size) sensor.stop?.(); }, POLL_ACTIVE_MS);
+          pollLease.unref();
+        }
+        return reply(res, 200, payload);
+      });
+      server.httpServer?.on?.("close", () => {
+        if (closed) return;
+        closed = true;
+        clearTimeout(pollLease);
+        pollLease = undefined;
+        for (const client of clients) client.close(true);
+        stopStream();
+        sensor?.close?.();
       });
     },
   };

@@ -15,9 +15,11 @@ const MAX_FILES = 8;
 const TAIL_BYTES = 64 * 1024;
 // A raw line longer than this is dropped before JSON.parse (write_file bodies and the like), so parsing stays linear.
 export const MAX_LINE = 16384;
+const MAX_DISPATCH_LINE = 256 * 1024;
+const DISPATCH_TOKEN = '"run_command"';
 const DEFAULT_ACTIVE_MS = 120000;
 /** How long one folder listing of brain/ is reused; transcripts themselves are re-stat'ed on every poll. */
-export const DISCOVERY_TTL_MS = 10000;
+export const DISCOVERY_TTL_MS = 3000;
 export const DISPATCH_LABELS = Object.freeze({ claude: "Giao việc Claude", codex: "Giao việc Codex" });
 export const FOCUS_LABELS = Object.freeze({
   coordinate: "Đang điều phối", verify: "Đang kiểm chứng", survey: "Đang khảo sát", write: "Đang soạn thảo", other: "Đang xử lý",
@@ -275,10 +277,13 @@ export function parseAntigravityTail(text, roots, { fromStart = false, gapMs = D
   let lastPlanner = -1;
   for (let i = fromStart ? 0 : 1; i < lines.length; i++) {
     const line = lines[i];
-    if (!line || line.length > MAX_LINE || !line.trim()) continue;
+    const bytes = Buffer.byteLength(line, "utf8");
+    const oversized = bytes > MAX_LINE;
+    if (!line || bytes > MAX_DISPATCH_LINE || (oversized && !line.includes(DISPATCH_TOKEN)) || !line.trim()) continue;
     let record;
     try { record = JSON.parse(line); } catch { continue; }
     if (!record || typeof record !== "object" || record.type === "USER_INPUT") continue;
+    if (oversized && (!Array.isArray(record.tool_calls) || !record.tool_calls.some((call) => call?.name === "run_command"))) continue;
     seq += 1;
     const parsed = parseIsoTimestamp(record.created_at);
     const at = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
@@ -287,6 +292,7 @@ export function parseAntigravityTail(text, roots, { fromStart = false, gapMs = D
     else if (record.type === "PLANNER_RESPONSE") lastPlanner = seq;
     if ((record.created_at !== undefined && !at) || !Array.isArray(record.tool_calls)) continue;
     for (const call of record.tool_calls) {
+      if (oversized && call?.name !== "run_command") continue;
       const args = call?.args;
       if (!args || typeof args !== "object") continue;
       const labels = new Map(); // project key -> label of this call
@@ -333,8 +339,26 @@ function readTail(file) {
     const fromStart = size <= TAIL_BYTES;
     const length = fromStart ? size : TAIL_BYTES;
     const buffer = Buffer.alloc(length);
-    const count = readSync(fd, buffer, 0, length, fromStart ? 0 : size - TAIL_BYTES);
-    return { text: buffer.toString("utf8", 0, count), fromStart };
+    const start = size - length;
+    const count = readSync(fd, buffer, 0, length, start);
+    const text = buffer.toString("utf8", 0, count);
+    if (fromStart || buffer[0] === 10) return { text, fromStart };
+
+    // Keep the 64 KiB history window. Recover just the oversized dispatch record intersecting its boundary.
+    const before = Buffer.alloc(Math.min(start, MAX_DISPATCH_LINE + 1));
+    const read = readSync(fd, before, 0, before.length, start - before.length);
+    if (read !== before.length) return { text, fromStart };
+    const newline = before.lastIndexOf(10);
+    if (newline === -1 && start > before.length) return { text, fromStart };
+    const end = buffer.subarray(0, count).indexOf(10);
+    const suffixLength = end === -1 ? count : end;
+    const lineLength = before.length - newline - 1 + suffixLength;
+    if (newline === before.length - 1) return { text: "\n" + text, fromStart };
+    if (lineLength <= MAX_LINE || lineLength > MAX_DISPATCH_LINE) return { text, fromStart };
+    const line = Buffer.concat([before.subarray(newline + 1), buffer.subarray(0, suffixLength)]).toString("utf8");
+    if (!line.includes(DISPATCH_TOKEN)) return { text, fromStart };
+    const recovered = line + (end === -1 ? "" : buffer.toString("utf8", end, count));
+    return start === before.length && newline === -1 ? { text: recovered, fromStart: true } : { text: "\n" + recovered, fromStart };
   } finally {
     closeSync(fd);
   }

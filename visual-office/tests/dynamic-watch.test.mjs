@@ -46,9 +46,9 @@ function world(initialBytes, t) {
 }
 
 // A `codex exec` rollout: session_meta (originator codex_exec, source exec), then appended records.
-function execRollout(w, id, { originator = "codex_exec", source = "exec", threadSource } = {}) {
+function execRollout(w, id, { originator = "codex_exec", source = "exec", threadSource, createdAt = T } = {}) {
   const file = join(w.dir, `rollout-2026-12-02T17-00-00-${id}.jsonl`);
-  writeFileSync(file, line({ timestamp: iso(T), type: "session_meta", payload: { id, cwd: ROOT, originator, source, thread_source: threadSource, instructions: SECRET } }));
+  writeFileSync(file, line({ timestamp: iso(createdAt), type: "session_meta", payload: { id, cwd: ROOT, originator, source, thread_source: threadSource, instructions: SECRET } }));
   return {
     file,
     add(at, ...records) { appendFileSync(file, records.map((r) => line({ timestamp: iso(at), ...r })).join("")); utimesSync(file, new Date(at), new Date(at)); },
@@ -183,6 +183,105 @@ test("a truncated tail without task_started keeps the safe mtime rule and claims
   assert.equal(fresh.active, true, "written within activeMs");
   assert.equal("startedAt" in fresh, false, "the start fell outside the read window");
   assert.equal(w.poll(T + 2000 + 120_001).projects.p0.roles.extras[0].active, false, "no open turn in view: plain recency only");
+});
+
+const processGroup = (overrides = {}) => ({ codex: [], claude: [], extras: [], ...overrides });
+const processInfo = (target, mode, model = null) => ({ target, mode, model, pid: 42, startedAtMs: T });
+const samples = () => {
+  let state = {};
+  return {
+    read: ({ now }) => ({ available: true, stale: false, checkedAt: now, byProject: new Map(), seenExit: new Map(), ...state }),
+    set: (next) => { state = next; },
+  };
+};
+const forProject = (group) => new Map([["p0", processGroup(group)]]);
+
+test("process-only Codex and registry agents start immediately, and keep their recent state after exit", (t) => {
+  const w = world(undefined, t);
+  const processSensor = samples();
+  const codex = processInfo("codex", "exec", "gpt-6.2-astra");
+  const fable = processInfo("fable", "cli");
+  processSensor.set({ byProject: forProject({ codex: [codex], extras: [fable] }) });
+  const roles = (now) => w.poll(now, { processSensor, agents: () => REGISTRY }).projects.p0.roles;
+  const live = roles(T + 1000);
+  assert.equal(live.codex.active, false);
+  assert.deepEqual(live.extras.map((lane) => [lane.id, lane.active, lane.startedAt]), [["fable", true, iso(T)], [modelLane(codex.model).id, true, iso(T)]]);
+  processSensor.set({ seenExit: forProject({ codex: [{ ...codex, exitedAtMs: T + 1500 }], extras: [{ ...fable, exitedAtMs: T + 1500 }] }) });
+  assert.deepEqual(roles(T + 1500).extras.map((lane) => [lane.active, lane.lastActivity]), [[false, iso(T + 1500)], [false, iso(T + 1500)]]);
+});
+
+test("interactive Codex with a live process obeys idle and end-of-turn state; a killed exec settles without completion", (t) => {
+  const w = world(undefined, t);
+  const processSensor = samples();
+  const cli = processInfo("codex", "cli");
+  processSensor.set({ byProject: forProject({ codex: [cli] }) });
+  const roles = (now) => w.poll(now, { processSensor }).projects.p0.roles;
+  assert.equal(roles(T).codex.startedAt, iso(T), "process exists before its rollout");
+  const r = execRollout(w, EXEC, { originator: "codex_cli_rs", source: "cli" });
+  r.add(T + 1500);
+  assert.equal(roles(T + 1500).codex.active, false, "prompt with no turn stays idle");
+  r.add(T + 1510, started(EXEC));
+  assert.equal(roles(T + 1510).codex.startedAt, iso(T + 1510));
+  r.add(T + 1520, complete(EXEC));
+  assert.equal(roles(T + 1520).codex.active, false, "the shell can stay open after its turn ended");
+  assert.equal(roles(T + 16 * 60_000).codex.active, false, "the same idle shell stays quiet after the recent window");
+
+  const exec = processInfo("codex", "exec");
+  const daemon = execRollout(w, EXEC2);
+  daemon.add(T + 1600, started(EXEC2));
+  processSensor.set({ byProject: forProject({ codex: [exec] }) });
+  assert.equal(roles(T + 3000).codex.active, true);
+  processSensor.set({ seenExit: forProject({ codex: [{ ...exec, exitedAtMs: T + 3100 }] }) });
+  assert.equal(roles(T + 3100).codex.active, false, "seen exit settles even inside the spawn grace");
+  processSensor.set({ stale: true });
+  assert.equal(roles(T + 3200).codex.active, true, "stale sample is never proof of absence");
+  processSensor.set({});
+  assert.equal(roles(T + 3600).codex.active, false, "missing process settles even without an observed exit");
+});
+
+test("a surviving Codex exec keeps only its own rollout running", (t) => {
+  const w = world(undefined, t);
+  const processSensor = samples();
+  let canConfirm = true;
+  processSensor.canConfirm = () => canConfirm;
+  const model = "gpt-6.2-sol";
+  const oldProc = processInfo("codex", "exec", model);
+  const newProc = { ...oldProc, pid: 43, startedAtMs: T + 5000 };
+  const oldTurn = T + 100;
+  const newTurn = T + 5100;
+  execRollout(w, EXEC).add(oldTurn, context(model), started(EXEC));
+  execRollout(w, EXEC2, { createdAt: newProc.startedAtMs }).add(newTurn, context(model), started(EXEC2));
+  const role = (now) => w.poll(now, { processSensor }).projects.p0.roles.codex;
+
+  processSensor.set({ byProject: forProject({ codex: [oldProc, newProc] }) });
+  assert.equal(role(newTurn).startedAt, iso(newTurn));
+
+  const byProject = forProject({ codex: [oldProc] });
+  processSensor.set({ byProject });
+  assert.equal(role(newTurn + 2000).startedAt, iso(oldTurn), "the newer unclaimed rollout settles after spawn grace");
+
+  canConfirm = false;
+  processSensor.set({ byProject, seenExit: forProject({ codex: [{ ...newProc, exitedAtMs: newTurn + 100 }] }) });
+  assert.equal(role(newTurn + 100).startedAt, iso(oldTurn), "the matching exit settles before grace even with ambiguous absences");
+});
+
+test("CLI absence leaves Desktop parents open and settles Neon dispatches only after grace or a matching exit", (t) => {
+  const w = world(undefined, t);
+  const processSensor = samples();
+  const at = T + 10;
+  const dispatch = (command, now) => w.poll(now, { processSensor, antigravity: neonLaunch(command, at), agents: () => REGISTRY }).projects.p0.roles;
+  assert.equal(dispatch("codex exec go", at + 2999).neon.dispatch.live, true);
+  assert.equal(dispatch("codex exec go", at + 3000).neon.dispatch.live, false);
+  processSensor.set({ seenExit: forProject({ codex: [{ ...processInfo("codex", "exec", "gpt-6.2-astra"), exitedAtMs: at + 500 }] }) });
+  assert.equal(dispatch("codex exec -m gpt-6.2-astra go", at + 500).neon.dispatch.live, false);
+  assert.equal(dispatch("codex exec go", at + 500).neon.dispatch.live, true, "another model's exit does not settle Sol");
+  assert.equal(dispatch("fable go", at + 3000).extras.find((lane) => lane.id === "fable").active, false);
+  assert.equal(dispatch("claude -p go", at + 3000).neon.dispatch.live, false);
+  const parent = parentRollout(w, EXEC);
+  parent.add(at + 4000, started(EXEC));
+  const desktop = dispatch("codex exec go", at + 5000);
+  assert.equal(desktop.codex.active, true);
+  assert.equal(desktop.neon.dispatch.live, true);
 });
 
 test("Codex Desktop parent turns count as sessions; a turn that spawned subagents is left to those children", () => {

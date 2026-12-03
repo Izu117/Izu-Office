@@ -35,7 +35,7 @@ test("live routing: Neon → Opus 5.5 → Hốc List and Neon → Codex → Izu 
   const map = flowMapModel("connected", snap(LIVE), NOW);
   assert.equal(map.isDemo, false);
   assert.deepEqual(map.agents.map((item) => [item.id, item.name, item.role]), [
-    ["neon", "Antigravity · Neon", "Điều phối"], ["claude", "Claude · Opus 5.5", "Lead Coder"], ["codex", "Codex · gpt-6.2-sol", "Backend & Audit"]]);
+    ["neon", "Antigravity · Neon", "Điều phối"], ["claude", "Claude · Sonnet", "Lead Coder"], ["codex", "Codex · gpt-6.2-sol", "Backend & Audit"]]);
   assert.deepEqual(map.projects.map((item) => item.id), ["hoc", "cotk", "davinci", "auto", "ocr", "izu"]);
   assert.deepEqual(link(map, "neon-claude"), { id: "neon-claude", from: "neon", to: "claude", state: "running", label: "Giao việc Claude" });
   assert.deepEqual(link(map, "neon-codex"), { id: "neon-codex", from: "neon", to: "codex", state: "running", label: "Giao việc Codex", elapsedMs: 300_000, watchdog: true });
@@ -46,7 +46,7 @@ test("live routing: Neon → Opus 5.5 → Hốc List and Neon → Codex → Izu 
   assert.equal(link(map, "claude-cotk").state, "recent");
   assert.equal(link(map, "claude-ocr").state, "quiet");
   assert.deepEqual(project(map, "hoc").activeAgents, ["neon", "claude"]);
-  assert.equal(project(map, "hoc").shortStatus, "Neon · Opus đang chạy");
+  assert.equal(project(map, "hoc").shortStatus, "Neon · Sonnet đang chạy");
   assert.deepEqual(project(map, "izu").activeAgents, ["codex"]);
   assert.equal(project(map, "cotk").tone, "recent");
   assert.equal(project(map, "ocr").tone, "quiet");
@@ -438,4 +438,17 @@ test("sources: no markup sinks in the map, motion respects reduced motion, and t
   assert.match(board, /data-view="map" aria-pressed="false">Sơ đồ luồng</);
   assert.match(board, /history\.replaceState\(/);
   assert.equal(board.match(/createWatchFeed\(/g).length, 1, "both views share one poller");
+});
+
+test("Claude label: Sonnet by default, and the model the transcript actually ran (full id or CLI alias) overrides name and short", () => {
+  const withModel = (model) => snap({ hoc: { roles: { ...quietRoles(), claude: { active: true, workers: 0, lastActivity: at(NOW - 1000), ...(model ? { model } : {}) } } } });
+  const claude = (model) => agent(flowMapModel("connected", withModel(model), NOW), "claude");
+  const cases = [
+    [undefined, "Claude · Sonnet", "Sonnet"], ["claude-opus-5-5", "Claude · Opus 5.5", "Opus"], ["opus", "Claude · Opus", "Opus"],
+    ["claude-sonnet-5-5", "Claude · Sonnet 5.5", "Sonnet"], ["sonnet", "Claude · Sonnet", "Sonnet"],
+    ["claude-haiku-4-5", "Claude · Haiku 4.5", "Haiku"], ["haiku", "Claude · Haiku", "Haiku"], ["my-model", "Claude · my-model", "Claude"],
+  ];
+  for (const [model, name, short] of cases) assert.deepEqual([claude(model).name, claude(model).short], [name, short], String(model));
+  const map = flowMapModel("connected", withModel("claude-opus-5-5"), NOW);
+  assert.equal(project(map, "hoc").shortStatus, "Opus đang chạy");
 });

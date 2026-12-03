@@ -163,9 +163,9 @@ export function demoEvents(since: number): FeedEvent[] {
     [0, "izu", "Codex · Izu Office · đang chạy"],
     [1, "izu", "Neon → Codex · Izu Office · giao việc mới"],
     [1, "ocr", "Astra · OCR · đang chạy"],
-    [2, "hoc", "Opus · Hốc List · đang chạy"],
-    [3, "hoc", "Neon → Opus · Hốc List · giao việc mới"],
-    [6, "cotk", "Opus · COTK · vừa xong"],
+    [2, "hoc", "Sonnet · Hốc List · đang chạy"],
+    [3, "hoc", "Neon → Sonnet · Hốc List · giao việc mới"],
+    [6, "cotk", "Sonnet · COTK · vừa xong"],
   ];
   return rows.map(([ago, projectId, text], i) => ({ key: "demo|" + i, at: since - ago * minute, projectId, text, demo: true }));
 }

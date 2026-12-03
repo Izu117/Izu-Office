@@ -40,7 +40,7 @@ export type FlowMap = {
 
 export const AGENTS: readonly (AgentSpec & { id: CoreAgentId })[] = [
   { id: "neon", name: "Antigravity · Neon", short: "Neon", role: "Điều phối" },
-  { id: "claude", name: "Claude · Opus 5.5", short: "Opus", role: "Lead Coder" },
+  { id: "claude", name: "Claude · Sonnet", short: "Sonnet", role: "Lead Coder" },
   { id: "codex", name: "Codex · gpt-6.2-sol", short: "Codex", role: "Backend & Audit" },
 ];
 /** At most this many dynamic lanes are drawn (8 agents in all), sorted by id. */
@@ -85,10 +85,19 @@ export function linkIds(list: readonly RoomConfig[] = rooms, agents: readonly { 
 const fresh = (lastAt: number | undefined, now: number) => lastAt !== undefined && now - lastAt >= 0 && now - lastAt <= RECENT_MS;
 const byRecency = (active: boolean, lastAt: number | undefined, now: number): LinkState => (active ? "running" : fresh(lastAt, now) ? "recent" : "quiet");
 
-/** "claude-opus-5-5" → "Opus 5.5"; any other allowlisted model is shown as is. */
+const titleCase = (word: string) => word[0].toUpperCase() + word.slice(1).toLowerCase();
+
+/** "claude-opus-5-5" → "Opus 5.5", CLI alias "opus" → "Opus"; any other allowlisted model is shown as is. */
 const claudeModelName = (model: string) => {
   const match = /^claude-([a-z]+)-(\d+)-(\d+)(?:$|-)/i.exec(model);
-  return match ? `${match[1][0].toUpperCase()}${match[1].slice(1).toLowerCase()} ${match[2]}.${match[3]}` : model;
+  if (match) return `${titleCase(match[1])} ${match[2]}.${match[3]}`;
+  return /^(opus|sonnet|haiku)$/i.test(model) ? titleCase(model) : model;
+};
+
+/** The short label: the model family when it is one Claude ships, else a bounded fallback that never echoes unknown text. */
+const claudeModelShort = (model: string) => {
+  const family = /^(?:claude-)?(opus|sonnet|haiku)(?:$|-)/i.exec(model);
+  return family ? titleCase(family[1]) : "Claude";
 };
 
 /**
@@ -97,11 +106,18 @@ const claudeModelName = (model: string) => {
  */
 export function flowAgents(snapshot: OfficeSnapshot | null, now: number, list: readonly RoomConfig[] = roomsFor(snapshot)): AgentSpec[] {
   const desks = boardRooms(list).map((room) => snapshot?.desks[room.watchKey!]).filter((desk): desk is Desk => Boolean(desk));
-  const newestModel = (role: "claude" | "codex") => desks.map((desk) => desk.roles?.[role]).filter((item) => item?.model)
-    .sort((a, b) => (b!.lastActivityAt ?? 0) - (a!.lastActivityAt ?? 0))[0]?.model;
+  /** Running roles win, then recently active ones; an old idle room never names the agent, and an undated model is the last resort. */
+  const newestModel = (role: "claude" | "codex") => {
+    const items = desks.flatMap((desk) => desk.roles?.[role] ?? []);
+    const isActive = (item: (typeof items)[number]) => item.active || (role === "claude" && item.workers > 0);
+    const newest = (list: typeof items) => list.filter((item) => item.model).sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0]?.model;
+    const active = items.filter(isActive);
+    return newest(active) ?? newest(items.filter((item) => !isActive(item) && fresh(item.lastActivityAt, now)))
+      ?? (active.length ? undefined : newest(items.filter((item) => item.lastActivityAt === undefined)));
+  };
   const claude = newestModel("claude");
   const codex = newestModel("codex");
-  const core = AGENTS.map((agent): AgentSpec => agent.id === "claude" && claude ? { ...agent, name: "Claude · " + claudeModelName(claude), model: claude }
+  const core = AGENTS.map((agent): AgentSpec => agent.id === "claude" && claude ? { ...agent, name: "Claude · " + claudeModelName(claude), short: claudeModelShort(claude), model: claude }
     : agent.id === "codex" && codex ? { ...agent, name: "Codex · " + codex, model: codex } : { ...agent });
   const extras = new Map<string, AgentSpec>();
   const running = new Set<string>();

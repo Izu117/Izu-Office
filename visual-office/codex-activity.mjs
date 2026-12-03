@@ -60,7 +60,7 @@ export const EXEC_LIVE_MS = 600000;
 /** A finished or quiet session is still reported as recent for this long (the flow map's RECENT_MS). */
 export const SESSION_RECENT_MS = 15 * 60 * 1000;
 const DEFAULT_ACTIVE_MS = 120000;
-const MAX_SESSIONS = 6; // newest parent/exec rollouts read per project
+const MAX_SESSIONS = 6; // newest rollouts read per project
 
 export { cleanModel, MODEL_PATTERN } from "./src/model-name.mjs";
 /** The core Codex lane's model: absent (default) or gpt-6.2-sol. */
@@ -144,14 +144,17 @@ function readMeta(path, size) {
   const meta = record?.type === "session_meta" ? record.payload : null;
   if (!meta || typeof meta !== "object" || !THREAD_ID.test(String(meta.id ?? ""))) return null;
   const exec = EXEC_ORIGINS.has(meta.originator) || (meta.source === "exec" && !DESKTOP.has(meta.originator));
-  if (!DESKTOP.has(meta.originator) && !exec) return null; // other origins are not read here
-  // An exec rollout is a session only: never a parent (no prompts, no cues) and never a subagent.
-  if (exec) return { id: meta.id, cwd: typeof meta.cwd === "string" ? meta.cwd : "", at: ms(record.timestamp), kind: "exec" };
+  const desktop = DESKTOP.has(meta.originator);
+  const cli = !desktop && (meta.originator === "codex_cli_rs" || meta.source === "cli");
+  if (!desktop && !exec && !cli) return null;
   const base = { id: meta.id, cwd: typeof meta.cwd === "string" ? meta.cwd : "", at: ms(record.timestamp) };
   const spawn = meta.source?.subagent?.thread_spawn;
   if (meta.thread_source === "subagent" && spawn && THREAD_ID.test(String(spawn.parent_thread_id ?? "")) && typeof spawn.agent_path === "string" && spawn.agent_path.startsWith("/")) {
     return { ...base, kind: "child", parentId: spawn.parent_thread_id, agentPath: spawn.agent_path.slice(0, 200) };
   }
+  if (meta.thread_source === "subagent" || meta.source?.subagent) return null;
+  if (exec) return { ...base, kind: "exec" };
+  if (cli) return { ...base, kind: "cli" };
   if (meta.source === "vscode" && (meta.thread_source === "user" || meta.thread_source === "agent_created_thread")) return { ...base, kind: "parent" };
   return null;
 }
@@ -212,7 +215,7 @@ export class CodexActivity {
     this.stats = { listed: 0, statted: 0 }; // counters for the regression tests
     this.parents = new Map(); // thread id -> state
     this.children = new Map(); // thread id -> state
-    this.sessions = new Map(); // parent or exec thread id -> session state (model, open turn, tool)
+    this.sessions = new Map(); // Desktop or CLI thread id -> session state (model, open turn, tool)
     this.seenProjects = new Set();
     this.bad = new Map(); // unreadable path -> day folder it was listed from (null for a day folder itself)
   }
@@ -285,8 +288,8 @@ export class CodexActivity {
     for (const entry of [...this.index.values()]) if (entry.dir === dir && !alive.has(entry.path)) this.index.delete(entry.path);
   }
 
-  // Observe the Codex Desktop threads whose working folder is inside `roots` and return this project's state.
-  observe(project, roots, now, activeMs = DEFAULT_ACTIVE_MS) {
+  // Observe Codex sessions whose working folder is inside `roots`.
+  observe(project, roots, now, activeMs = DEFAULT_ACTIVE_MS, liveCli = []) {
     this.scan(now);
     const within = (cwd) => {
       const normal = folder(cwd);
@@ -330,19 +333,31 @@ export class CodexActivity {
         }
       }
     }
-    // Sessions: the newest parent and exec rollouts of this project written within the recent window.
+    // Keep an idle CLI rollout available for process matching while its prompt is still open.
+    const possiblyLive = (entry) => entry.meta.kind === "cli" && liveCli.some((proc) => proc.mode === "cli" && proc.startedAtMs <= entry.mtime);
     const sessions = [];
-    const recentSessions = entries.filter((entry) => (entry.meta.kind === "parent" || entry.meta.kind === "exec") && within(entry.meta.cwd) &&
-      now - entry.mtime <= SESSION_RECENT_MS).sort((a, b) => b.mtime - a.mtime);
+    const recentSessions = entries.filter((entry) => entry.meta.kind !== "child" && within(entry.meta.cwd) &&
+      (now - entry.mtime <= SESSION_RECENT_MS || possiblyLive(entry))).sort((a, b) => b.mtime - a.mtime);
     const candidates = recentSessions.filter((entry, index) => {
       if (index < MAX_SESSIONS) return true;
       const parent = chosen.has(entry.id) && this.sessions.get(entry.id);
       return parent && openTurn(parent) && now - entry.mtime <= EXEC_LIVE_MS;
     });
     for (const entry of candidates) {
+      // Discovery is cached across rooms. Re-stat known CLI rollouts so a rapid start or end
+      // is visible on the current poll even when the session directory was just scanned.
+      if (entry.meta.kind !== "parent" && this.scanAt !== now) {
+        try {
+          const stat = statSync(entry.path);
+          entry.size = stat.size;
+          entry.mtime = stat.mtimeMs;
+          this.stats.statted++;
+          this.bad.delete(entry.path);
+        } catch (error) { this.note(entry.path, error, entry.dir); continue; }
+      }
       const state = this.sessionState(entry, now);
       this.readSession(state, entry);
-      const view = this.sessionView(state, now, activeMs, runningChildren.get(entry.id));
+      const view = this.sessionView(state, now, activeMs, entry.meta.at, runningChildren.get(entry.id), possiblyLive(entry));
       if (view) sessions.push(view);
     }
     for (const [id, state] of this.sessions) if (now - state.lastSeen > FILE_TTL_MS) this.sessions.delete(id);
@@ -378,6 +393,7 @@ export class CodexActivity {
     const { records, dropFirst } = readLines(entry.path, state, entry.size, SESSION_TOKENS, this.initialBytes);
     // A skipped region can hide a turn boundary. Keep verified closure until a newer start is observed.
     if (state.baselined && dropFirst) state.turnMs = 0;
+    if (!state.baselined || dropFirst) state.tailTruncated = dropFirst;
     state.baselined = true;
     state.activityMs = Math.max(state.activityMs, entry.mtime);
     for (const record of records) {
@@ -399,20 +415,24 @@ export class CodexActivity {
   }
 
   // running: an open turn written to within EXEC_LIVE_MS, or (no turn start in view) a write within activeMs with no turn
-  // end seen. recent: anything else written within SESSION_RECENT_MS. Older sessions are not reported.
-  sessionView(state, now, activeMs, spawnedMs = 0) {
+  // end seen. Recent activity uses SESSION_RECENT_MS; an idle interactive CLI can stay open longer.
+  sessionView(state, now, activeMs, createdMs, spawnedMs = 0, keepForProcess = false) {
     const last = Math.max(state.activityMs, state.turnMs, state.toolMs, state.completeMs, state.abortMs);
-    if (last <= 0 || now - last > SESSION_RECENT_MS) return null;
+    if (last <= 0 || (!keepForProcess && now - last > SESSION_RECENT_MS)) return null;
     const open = openTurn(state);
     const covered = spawnedMs > 0 && (state.turnMs === 0 || spawnedMs >= state.turnMs);
+    const idleCli = state.kind === "cli" && !state.tailTruncated && !state.turnMs && !state.toolMs;
     const running = covered ? false : state.turnMs > 0 ? open && now - last <= EXEC_LIVE_MS
-      : state.completeMs === 0 && state.abortMs === 0 && now - last <= activeMs;
+      : !idleCli && state.completeMs === 0 && state.abortMs === 0 && now - last <= activeMs;
     return {
       kind: state.kind,
       model: state.model,
       running,
+      createdMs,
       label: running ? codexActivity(state.toolMs >= state.turnMs ? state.toolName : null) : null,
       startedMs: running && open ? state.turnMs : 0,
+      turnMs: state.turnMs,
+      hasEnd: Math.max(state.completeMs, state.abortMs) > 0 && !open,
       lastMs: last,
       completeMs: state.completeMs,
     };
