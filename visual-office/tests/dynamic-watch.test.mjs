@@ -9,7 +9,9 @@ import { projectRoots } from "../cli-bridge.mjs";
 import { cleanModel, CodexActivity, EXEC_LIVE_MS, modelLane } from "../codex-activity.mjs";
 import { createOfficeAgents, parseOfficeAgents, parseTranscriptTail, watchProjects, watchRoots } from "../session-watch.mjs";
 import { discoverBrainProjects, parseBrainIndex, safeWorkspace } from "../shared-brain-reader.mjs";
-import { flowMapModel } from "../src/flow-map-model.ts";
+import { boardView, projectDetail } from "../src/board-model.ts";
+import { flowMapModel, projectLinkId } from "../src/flow-map-model.ts";
+import { rooms } from "../src/office-rooms.ts";
 import { officeSnapshot } from "../src/office-snapshot.ts";
 
 // Synthetic fixtures only: every home is a fresh folder under os.tmpdir(); the real ~/.claude, ~/.codex, ~/.gemini and
@@ -139,14 +141,86 @@ test("codex exec with gpt-6.2-sol (or no model) reports into the core Codex lane
   const w = world();
   const exec = execRollout(w, EXEC);
   exec.add(T + 1000, context("gpt-6.2-sol"), started("turn-s"), tool("apply_patch"));
-  const codex = w.poll(T + 2000).projects.p0.roles.codex;
+  const { codex, extras } = w.poll(T + 2000).projects.p0.roles;
   assert.deepEqual(codex, { active: true, workers: 0, lastActivity: iso(T + 1000), activity: "Đang sửa mã", startedAt: iso(T + 1000), model: "gpt-6.2-sol" });
+  assert.equal(extras, undefined);
   const bare = world();
   execRollout(bare, EXEC2).add(T + 1000, started("turn-x"));
   const role = bare.poll(T + 2000).projects.p0.roles;
   assert.equal(role.codex.active, true);
   assert.equal("model" in role.codex, false, "no model claimed when none was observed");
   assert.equal("extras" in role, false);
+});
+
+test("concurrent Sol rollouts reach the snapshot, Flow Map, Work Board and Project Detail", (t) => {
+  const w = world(undefined, t);
+  const model = "gpt-6.2-sol";
+  const roots = new Map([...watchRoots.keys()].map((key) => [key, key === "izu" ? ROOT : "fixture-" + key]));
+  const first = execRollout(w, EXEC);
+  first.add(T + 1000, context(model), started(EXEC), tool("apply_patch"));
+  const before = w.poll(T + 2000, { roots }).projects.izu.roles;
+  assert.equal(Object.hasOwn(before, "extras"), false);
+
+  const second = execRollout(w, EXEC2, { createdAt: T + 4000 });
+  second.add(T + 5000, context(model), started(EXEC2));
+  second.add(T + 6000, tool("shell_command"));
+  const now = T + 8000;
+  const raw = w.poll(now, { roots });
+  const { codex, extras } = raw.projects.izu.roles;
+  const slot = { id: "codex-slot-2", name: "Codex · Sol 2", short: "Sol 2", role: "Luồng song song", active: true, model,
+    activity: "Đang chạy lệnh", startedAt: iso(T + 5000), lastActivity: iso(T + 6000) };
+  assert.deepEqual(codex, before.codex, "the first rollout keeps the core card and its own timing");
+  assert.deepEqual(extras, [slot]);
+  assert.doesNotMatch(JSON.stringify(raw), new RegExp(`${SECRET}|shell_command|${EXEC}|${EXEC2}`));
+
+  const snapshot = officeSnapshot(raw, now);
+  const { startedAt, lastActivity, ...identity } = slot;
+  assert.deepEqual(snapshot.desks.izu.roles.extras, [{ ...identity, startedAt: Date.parse(startedAt), lastActivityAt: Date.parse(lastActivity) }]);
+  const map = flowMapModel("connected", snapshot, now);
+  for (const [id, label, elapsedMs] of [["codex", "Đang sửa mã", 7000], [slot.id, slot.activity, 3000]]) {
+    const card = map.agents.find((item) => item.id === id);
+    assert.deepEqual([card?.tone, card?.focus, card?.elapsedMs], ["running", label, elapsedMs]);
+    const link = map.links.find((item) => item.id === projectLinkId(id, "izu"));
+    assert.deepEqual([link?.state, link?.label, link?.elapsedMs], ["running", label, elapsedMs]);
+  }
+  const room = rooms.find((item) => item.id === "izu");
+  const board = boardView("connected", snapshot, now);
+  assert.equal(board.active.find((item) => item.id === room.id)?.label, "Codex · Sol 2 đang chạy");
+  const detail = projectDetail(room, "connected", snapshot, now);
+  assert.equal(Object.fromEntries(detail.rows)["Agent đang chạy"], "Codex (Đang sửa mã) · Sol 2 (Đang chạy lệnh)");
+
+  second.add(T + 9000, complete(EXEC2));
+  const afterSecond = w.poll(T + 10000, { roots }).projects.izu.roles;
+  assert.equal(afterSecond.codex.active, true);
+  assert.equal(afterSecond.codex.startedAt, iso(T + 1000));
+  assert.equal(afterSecond.codex.activity, "Đang sửa mã");
+  assert.equal(Object.hasOwn(afterSecond, "extras"), false);
+
+  second.add(T + 11000, started("turn-2"), tool("shell_command"));
+  assert.equal(w.poll(T + 12000, { roots }).projects.izu.roles.extras[0].startedAt, iso(T + 11000));
+  first.add(T + 13000, complete(EXEC));
+  const afterFirst = w.poll(T + 14000, { roots }).projects.izu.roles;
+  assert.equal(afterFirst.codex.active, true);
+  assert.equal(afterFirst.codex.startedAt, iso(T + 11000));
+  assert.equal(afterFirst.codex.activity, "Đang chạy lệnh");
+  assert.equal(afterFirst.codex.model, model);
+  assert.equal(Object.hasOwn(afterFirst, "extras"), false);
+});
+
+test("three concurrent core rollouts use the creation-time tie-break and omit unknown models", (t) => {
+  const w = world(undefined, t);
+  const first = execRollout(w, EXEC, { createdAt: T });
+  first.add(T + 2000, context("gpt-6.2-sol"), started(EXEC), tool("apply_patch"));
+  const second = execRollout(w, EXEC2, { createdAt: T + 1000 });
+  second.add(T + 2000, started(EXEC2), tool("shell_command"));
+  second.add(T + 4000, tool("shell_command"));
+  execRollout(w, "0a1b2c3d-0000-4000-8000-0000000000e3").add(T + 3000, started("third"), tool("read_file"));
+  const roles = w.poll(T + 5000).projects.p0.roles;
+  assert.equal(roles.codex.activity, "Đang sửa mã");
+  assert.deepEqual(roles.extras.map(({ id, activity, startedAt }) => [id, activity, startedAt]), [
+    ["codex-slot-2", "Đang chạy lệnh", iso(T + 2000)], ["codex-slot-3", "Đang đọc mã", iso(T + 3000)],
+  ]);
+  assert.ok(roles.extras.every((item) => !Object.hasOwn(item, "model")));
 });
 
 test("deep-reasoning liveness: an open turn stays running up to EXEC_LIVE_MS of silence, and stops at once on task_complete or turn_aborted", () => {
@@ -195,6 +269,27 @@ const samples = () => {
   };
 };
 const forProject = (group) => new Map([["p0", processGroup(group)]]);
+
+test("parallel Sol slots skip registry ids and stay within the extra lane cap", (t) => {
+  const w = world(undefined, t);
+  const processSensor = samples();
+  const collision = "codex-slot-2";
+  const registry = parseOfficeAgents(JSON.stringify({ agents: [{ id: collision, name: "External CLI", commandMatch: ["external-cli"] }] }));
+  const external = processInfo(collision, "cli");
+  const codex = Array.from({ length: 10 }, (_, i) => ({ ...processInfo("codex", "exec"), pid: 100 + i, startedAtMs: T + i }));
+  const roles = () => w.poll(T + 1000, { processSensor, agents: () => registry }).projects.p0.roles;
+
+  processSensor.set({ byProject: forProject({ codex: codex.slice(0, 2), extras: [external] }) });
+  const mixed = roles().extras;
+  assert.equal(mixed.find((item) => item.id === collision)?.name, "External CLI");
+  assert.equal(mixed.find((item) => item.id === "codex-slot-3")?.startedAt, iso(T + 1));
+
+  processSensor.set({ byProject: forProject({ codex: [...codex].reverse() }) });
+  const capped = roles();
+  assert.equal(capped.codex.startedAt, iso(T));
+  assert.deepEqual(capped.extras.map(({ id, startedAt }) => [id, startedAt]),
+    Array.from({ length: 8 }, (_, i) => [`codex-slot-${i + 3}`, iso(T + i + 1)]));
+});
 
 test("process-only Codex and registry agents start immediately, and keep their recent state after exit", (t) => {
   const w = world(undefined, t);
@@ -251,18 +346,24 @@ test("a surviving Codex exec keeps only its own rollout running", (t) => {
   const newTurn = T + 5100;
   execRollout(w, EXEC).add(oldTurn, context(model), started(EXEC));
   execRollout(w, EXEC2, { createdAt: newProc.startedAtMs }).add(newTurn, context(model), started(EXEC2));
-  const role = (now) => w.poll(now, { processSensor }).projects.p0.roles.codex;
+  const roles = (now) => w.poll(now, { processSensor }).projects.p0.roles;
 
   processSensor.set({ byProject: forProject({ codex: [oldProc, newProc] }) });
-  assert.equal(role(newTurn).startedAt, iso(newTurn));
+  const concurrent = roles(newTurn);
+  assert.equal(concurrent.codex.startedAt, iso(oldTurn));
+  assert.equal(concurrent.extras.find((lane) => lane.id === "codex-slot-2")?.startedAt, iso(newTurn));
 
   const byProject = forProject({ codex: [oldProc] });
   processSensor.set({ byProject });
-  assert.equal(role(newTurn + 2000).startedAt, iso(oldTurn), "the newer unclaimed rollout settles after spawn grace");
+  const one = roles(newTurn + 2000);
+  assert.equal(one.codex.startedAt, iso(oldTurn), "the newer unclaimed rollout settles after spawn grace");
+  assert.equal(Object.hasOwn(one, "extras"), false);
 
   canConfirm = false;
   processSensor.set({ byProject, seenExit: forProject({ codex: [{ ...newProc, exitedAtMs: newTurn + 100 }] }) });
-  assert.equal(role(newTurn + 100).startedAt, iso(oldTurn), "the matching exit settles before grace even with ambiguous absences");
+  const exited = roles(newTurn + 100);
+  assert.equal(exited.codex.startedAt, iso(oldTurn), "the matching exit settles before grace even with ambiguous absences");
+  assert.equal(Object.hasOwn(exited, "extras"), false);
 });
 
 test("CLI absence leaves Desktop parents open and settles Neon dispatches only after grace or a matching exit", (t) => {

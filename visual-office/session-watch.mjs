@@ -859,10 +859,12 @@ function projectRoles(project, neon, neonPartial, run, { now, activeMs, agents, 
   const codexWorkers = running.filter(isCodex).length;
   const solLive = project.delegations.some((d) => d.target === "sol" && d.state === "running") ||
     (project.lastDelegation?.cli === CLI_LABELS.sol && project.lastDelegation.live === true);
-  // Codex parent and exec sessions: the default/sol model feeds the core Codex lane, any other model its own lane.
+  // Default/Sol sessions share the core lane until there are concurrent runs. Anchor the core card on the oldest run.
   const sessions = Array.isArray(run.sessions) ? run.sessions : [];
   const coreSessions = sessions.filter((session) => isCoreCodexModel(session.model));
-  const coreRunning = coreSessions.filter((session) => session.running).sort((a, b) => b.startedMs - a.startedMs);
+  const coreRunning = coreSessions.filter((session) => session.running).sort((a, b) =>
+    (a.startedMs || a.lastMs) - (b.startedMs || b.lastMs) || (a.createdMs || 0) - (b.createdMs || 0) || a.lastMs - b.lastMs);
+  const parallel = coreRunning.length > 1;
   let codexLast = 0;
   for (const agent of codexAgents) codexLast = Math.max(codexLast, timestampMs(agent.lastActivityAt ?? agent.startedAt));
   for (const session of coreSessions) codexLast = Math.max(codexLast, session.lastMs);
@@ -874,15 +876,19 @@ function projectRoles(project, neon, neonPartial, run, { now, activeMs, agents, 
   const firstWorker = running.filter((agent) => !isCodex(agent)).map((agent) => isoOrNull(agent.startedAt)).filter(Boolean).sort()[0] ?? null;
   const claudeRun = claudeActive || claudeWorkers > 0
     ? timing(claudeActivity(run.claude?.tool), run.claude?.startedAt ?? (run.claude?.truncated ? null : firstWorker)) : {};
-  // A Codex Desktop child's own tool names win; a Claude-launched `codex exec` is an audit when read-only; otherwise the
-  // newest running parent/exec session's own tool names.
+  // For concurrent sessions, each card takes its own session timing. With a single lane, retain Desktop child and
+  // Claude dispatch precedence, including the audit label for a read-only `codex exec`.
   const desktop = codexWorkers > 0 && run.codex ? run.codex : null;
   const session = coreRunning[0];
+  const sessionRun = session ? timing(fixedActivity(session.label), iso(session.startedMs)) : {};
   const codexRun = !codexActive ? {}
-    : desktop ? timing(Object.values(ACTIVITY_LABELS).includes(desktop.label) ? desktop.label : ACTIVITY_LABELS.other, isoOrNull(desktop.startedAt))
+    : parallel ? sessionRun
+    : desktop ? timing(fixedActivity(desktop.label), isoOrNull(desktop.startedAt))
     : solLive || !session ? timing(run.sol?.audit ? ACTIVITY_LABELS.audit : ACTIVITY_LABELS.other, isoOrNull(run.sol?.startedAt) ?? (solLive ? isoOrNull(project.lastDelegation?.launchedAt) : null))
-    : timing(Object.values(ACTIVITY_LABELS).includes(session.label) ? session.label : ACTIVITY_LABELS.other, session.startedMs > 0 ? new Date(session.startedMs).toISOString() : null);
-  const codexModel = [...coreSessions].sort((a, b) => b.lastMs - a.lastMs).find((item) => item.model)?.model;
+    : sessionRun;
+  const codexModel = parallel ? cleanModel(session.model)
+    : [...coreSessions].sort((a, b) => b.lastMs - a.lastMs).find((item) => item.model)?.model;
+  const codexLastActivity = iso(parallel ? session.lastMs : codexLast);
   const claudeModel = cleanModel(run.claudeModel);
   // The dispatch's lane identity is internal: only its fixed target and label stay on roles.neon.
   const neonRole = neon && typeof neon === "object" ? neon : { active: false };
@@ -900,26 +906,27 @@ function projectRoles(project, neon, neonPartial, run, { now, activeMs, agents, 
       (dispatch.target === "codex" && codexWorkers > 0);
   const processEnded = dispatch.live && processes?.gone(dispatch.target, launchMs, !desktopActive);
   if (processEnded) dispatch.live = false;
-  const extras = extraRoles({ sessions, dispatch: neonRole.dispatch ? { ...dispatch, agent: dispatchAgent, done: dispatchDone || processEnded } : null,
+  const extras = extraRoles({ sessions, coreRunning, dispatch: neonRole.dispatch ? { ...dispatch, agent: dispatchAgent, done: dispatchDone || processEnded } : null,
     externals: run.externals, agents, now, activeMs, processes });
   return {
     // `partial`: the Antigravity home exists but could not be fully read, so a quiet Neon is unverified.
     neon: { ...neonRole, ...(neonRole.dispatch ? { dispatch } : {}), ...(neonPartial ? { partial: true } : {}) },
     claude: { active: claudeActive, workers: claudeWorkers, ...(claudeLast ? { lastActivity: claudeLast } : {}), ...claudeRun, ...(claudeModel ? { model: claudeModel } : {}) },
-    codex: { active: codexActive, workers: codexWorkers, ...(codexLast > 0 ? { lastActivity: new Date(codexLast).toISOString() } : {}), ...codexRun, ...(codexModel ? { model: codexModel } : {}) },
-    // Additive dynamic lanes, omitted when none is running or recent: non-sol Codex models and office-agents.json CLIs.
+    codex: { active: codexActive, workers: codexWorkers, ...(codexLastActivity ? { lastActivity: codexLastActivity } : {}), ...codexRun, ...(codexModel ? { model: codexModel } : {}) },
+    // Additive dynamic lanes, omitted when there are no concurrent Sol runs or other active/recent lanes.
     ...(extras.length ? { extras } : {}),
   };
 }
 const timing = (activity, startedAt) => ({ activity, ...(startedAt ? { startedAt } : {}) });
+const iso = (ms) => (ms > 0 ? new Date(ms).toISOString() : null);
+const fixedActivity = (label) => Object.values(ACTIVITY_LABELS).includes(label) ? label : ACTIVITY_LABELS.other;
 const MAX_EXTRAS = 8;
 
 /**
- * Dynamic lanes of one project, running first and then by id. Sources: non-Sol Codex sessions (one lane per model),
- * and Neon or Claude launches of those models or registry CLIs (with the optional logDir mtime as liveness). Every
- * text comes from modelLane() or the validated registry; a lane idle for longer than SESSION_RECENT_MS is dropped.
+ * Dynamic lanes of one project, with running lanes first. Concurrent Sol slots take capacity in run order and
+ * vanish when they stop running. Other lanes keep id order and are dropped after SESSION_RECENT_MS of inactivity.
  */
-function extraRoles({ sessions, dispatch, externals, agents, now, activeMs, processes }) {
+function extraRoles({ sessions, coreRunning, dispatch, externals, agents, now, activeMs, processes }) {
   const lanes = new Map();
   const lane = (identity) => {
     let entry = lanes.get(identity.id);
@@ -985,10 +992,20 @@ function extraRoles({ sessions, dispatch, externals, agents, now, activeMs, proc
     const written = newestLog(dir, now);
     if (written >= entry.launchMs && now - written <= activeMs) touch(entry, { running: true, startedMs: entry.launchMs, lastMs: written, activity: entry.activity ?? ACTIVITY_LABELS.other });
   }
-  const iso = (ms) => (ms > 0 ? new Date(ms).toISOString() : null);
+  let slot = 2;
+  for (const session of coreRunning.slice(1, MAX_EXTRAS + 1)) {
+    // Registry ids are shared across projects in the Flow Map, even if their agent is idle here.
+    while (registry.has(`codex-slot-${slot}`) || lanes.has(`codex-slot-${slot}`)) slot++;
+    const entry = lane({ id: `codex-slot-${slot}`, name: `Codex · Sol ${slot}`, short: `Sol ${slot}`,
+      role: "Luồng song song", model: cleanModel(session.model) });
+    entry.slot = slot;
+    touch(entry, { running: true, startedMs: session.startedMs, lastMs: session.lastMs, activity: fixedActivity(session.label) });
+    slot++;
+  }
   return [...lanes.values()]
     .filter((entry) => entry.active || (entry.lastMs > 0 && now - entry.lastMs <= SESSION_RECENT_MS))
-    .sort((a, b) => Number(b.active) - Number(a.active) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .sort((a, b) => Number(b.active) - Number(a.active) || (a.slot ?? Infinity) - (b.slot ?? Infinity) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .slice(0, MAX_EXTRAS)
     .map((entry) => ({ id: entry.id, name: entry.name, short: entry.short, role: entry.role, active: entry.active,
       ...(entry.model ? { model: entry.model } : {}),
