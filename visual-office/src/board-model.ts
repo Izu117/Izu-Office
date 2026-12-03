@@ -1,12 +1,11 @@
 import { rooms, type RoomConfig } from "./office-rooms.ts";
 import { activityTime } from "./claude-activity.ts";
-import type { BrainHygiene, Connection, OfficeSnapshot } from "./office-snapshot.ts";
-import { connectionText, deskFacts, handoffStatus, roomState, stateLine, syncText, type RoomState } from "./studio-live.ts";
+import type { BrainHygiene, Connection, Desk, OfficeSnapshot } from "./office-snapshot.ts";
+import { activeRoles, connectionText, deskFacts, handoffStatus, roomState, stateLine, syncText, type RoomState } from "./studio-live.ts";
 
 /**
- * Pure projection of the watcher snapshot for the work board (/?scene=board). It adds no data and no wording of its own for
- * activity: state lines, counts, handoff status and times all come from studio-live.ts and claude-activity.ts. No DOM, and no
- * selection: the global lists never depend on which project is selected.
+ * Pure projection of the watcher snapshot for the work board (/?scene=board). No DOM or data collection.
+ * The global lists never depend on which project is selected.
  */
 export type Tone = "running" | "recent" | "quiet" | "unknown";
 export type BoardProject = { id: string; name: string; label: string; tone: Tone };
@@ -33,6 +32,25 @@ const toneOf = (state: RoomState): Tone => (state === "running" ? "running" : st
 /** The rooms that are projects. The unassigned workshop has no project and never appears on the board. */
 export const boardRooms = (list: readonly RoomConfig[] = rooms): RoomConfig[] => list.filter((room) => room.watchKey);
 
+function projectHandoff(room: RoomConfig, desk: Desk | undefined, connection: Connection, now: number): BoardHandoff | null {
+  const last = desk?.lastDelegation;
+  const roles = desk?.roles;
+  const dispatch = roles?.neon.dispatch;
+  if (dispatch && (!last || (dispatch.live && !last.live) || (dispatch.launchedAt !== undefined && dispatch.launchedAt > last.launchedAt))) {
+    const target = roles?.extras?.find((extra) => extra.id === dispatch.target)?.name ?? dispatch.label.replace(/^Giao việc /, "");
+    return {
+      id: room.id, name: room.name, route: `Neon → ${target}`,
+      launched: dispatch.launchedAt === undefined ? "—" : activityTime(dispatch.launchedAt, now),
+      status: dispatch.live ? (connection === "connected" ? "Đang chạy" : "Chưa rõ trạng thái hiện tại") : "Đã giao việc",
+      tone: dispatch.live ? (connection === "connected" ? "running" : "unknown") : "completed",
+    };
+  }
+  if (!last) return null;
+  const tone: HandoffTone = last.live ? (connection === "connected" ? "running" : "unknown")
+    : last.outcome === "completed" ? "completed" : last.outcome === "failed" || last.outcome === "killed" ? "failed" : "unknown";
+  return { id: room.id, name: room.name, route: `Claude → ${last.cli}`, launched: activityTime(last.launchedAt, now), status: handoffStatus(last, connection), tone };
+}
+
 export function boardView(connection: Connection, snapshot: OfficeSnapshot | null, now: number, list: readonly RoomConfig[] = rooms): BoardView {
   const watched = boardRooms(list);
   const states = watched.map((room) => roomState(room, connection, snapshot));
@@ -57,13 +75,8 @@ export function boardView(connection: Connection, snapshot: OfficeSnapshot | nul
     : partial ? "Chưa thấy dự án đang chạy; một số nguồn chưa đọc đủ"
     : "Không có dự án nào đang chạy";
 
-  const handoffs: BoardHandoff[] = watched.flatMap((room) => {
-    const last = snapshot?.desks[room.watchKey!]?.lastDelegation;
-    if (!last) return [];
-    const tone: HandoffTone = last.live ? (connection === "connected" ? "running" : "unknown")
-      : last.outcome === "completed" ? "completed" : last.outcome === "failed" || last.outcome === "killed" ? "failed" : "unknown";
-    return [{ id: room.id, name: room.name, route: `Claude → ${last.cli}`, launched: activityTime(last.launchedAt, now), status: handoffStatus(last, connection), tone }];
-  });
+  const handoffs = watched.map((room) => projectHandoff(room, snapshot?.desks[room.watchKey!], connection, now))
+    .filter((handoff) => handoff !== null);
   const handoffEmpty = handoffs.length ? null : !snapshot ? "Chưa nhận dữ liệu" : transcriptsIncomplete ? "Chưa ghi nhận lượt giao việc" : "Chưa có lượt giao việc nào";
 
   return { connection, connectionLabel: connectionText[connection], sync: syncText(snapshot), notice, projects, active, activeSummary, activeEmpty, handoffs, handoffEmpty };
@@ -88,9 +101,10 @@ function brainUpdated(value: string | null, now: number): string | null {
 
 /** The selected project's own desk only. Another project's data never reaches this function. */
 export function projectDetail(room: RoomConfig, connection: Connection, snapshot: OfficeSnapshot | null, now: number): ProjectDetail | null {
-  const facts = deskFacts(room, snapshot, now);
+  const facts = deskFacts(room, snapshot, now, connection);
   if (!facts) return null;
-  const handoff = boardView(connection, snapshot, now, [room]).handoffs[0] ?? null;
+  const desk = snapshot?.desks[room.watchKey!];
+  const handoff = projectHandoff(room, desk, connection, now);
   const rows: [string, string][] = [
     ...(handoff ? ([["Tuyến giao việc", handoff.route], ["Khởi chạy", handoff.launched], ["Trạng thái giao việc", handoff.status]] as [string, string][]) : [["Giao việc gần nhất", "Chưa có"] as [string, string]]),
     ["Agent con đang chạy", facts.workers],
@@ -98,7 +112,10 @@ export function projectDetail(room: RoomConfig, connection: Connection, snapshot
     ["Hoạt động Claude gần nhất", facts.claude],
     ["Dữ liệu", facts.sync],
   ];
-  const desk = snapshot?.desks[room.watchKey!];
+  if (connection === "connected") {
+    const summary = activeRoles(desk?.roles).map(({ short, activity }) => activity ? `${short} (${activity})` : short).join(" · ");
+    if (summary) rows.unshift(["Agent đang chạy", summary]);
+  }
   const note = desk?.sharedBrain;
   const hygiene = desk?.brainHygiene;
   const brain = note || hygiene ? {

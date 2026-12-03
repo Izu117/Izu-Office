@@ -17,6 +17,12 @@ const payload = (patch = {}) => {
 const snap = (patch) => officeSnapshot(payload(patch), NOW);
 const handoff = (over = {}) => ({ caller: "claude", cli: "OpenCode CLI", mode: "background", launchedAt: "2026-11-19T07:32:00Z", live: false, outcome: "completed", reportDelivery: "unverified", ...over });
 const running = { agents: [{ state: "running" }] };
+const neonDispatch = (over = {}) => ({ target: "claude", label: "Giao việc Claude", live: true, launchedAt: "2026-11-19T07:33:00Z", ...over });
+const liveRoles = (dispatch = neonDispatch()) => ({
+  neon: { active: true, focus: "Đang kiểm chứng", dispatch },
+  claude: { active: true, workers: 0, model: "claude-sonnet-5-5", activity: "Đang chạy lệnh" },
+  codex: { active: false, workers: 0 },
+});
 
 test("the board lists the six watched projects and never the unassigned workshop", () => {
   const six = ["hoc", "cotk", "davinci", "auto", "ocr", "izu"];
@@ -39,6 +45,83 @@ test("two active projects: each shows its own counts through the existing state 
   assert.doesNotMatch(view.active[1].label, /agent/i, "a delegation-only run is never called a worker");
   assert.equal(view.projects.find((item) => item.id === "cotk").tone, "quiet");
   assert.equal(view.activeEmpty, null);
+});
+
+test("the board and detail show live roles, the Neon handoff, and its additional delegation count", () => {
+  const snapshot = snap({ izu: { roles: liveRoles() } });
+  const view = boardView("connected", snapshot, NOW);
+  const detail = projectDetail(room("izu"), "connected", snapshot, NOW);
+  assert.deepEqual(view.active.map(({ id, label }) => [id, label]), [["izu", "Neon · Sonnet đang chạy"]]);
+  assert.equal(detail.label, view.active[0].label);
+  assert.equal(detail.tone, "running");
+  assert.deepEqual(detail.rows[0], ["Agent đang chạy", "Neon (Đang kiểm chứng) · Sonnet (Đang chạy lệnh)"]);
+  assert.deepEqual(view.handoffs, [{ id: "izu", name: "Izu Office", route: "Neon → Claude", launched: "14:33", status: "Đang chạy", tone: "running" }]);
+  assert.deepEqual(detail.handoff, view.handoffs[0]);
+  assert.equal(Object.fromEntries(detail.rows)["Giao việc đang chạy"], "1");
+
+  for (const [patch, expected] of [
+    [{ partial: ["transcripts"] }, "Ít nhất 1"],
+    [{ delegations: [{ state: "running" }] }, "2"],
+    [{ delegations: [{ state: "running" }], partial: ["transcripts"] }, "Ít nhất 2"],
+  ]) {
+    const detail = projectDetail(room("izu"), "connected", snap({ izu: { ...patch, roles: liveRoles() } }), NOW);
+    assert.equal(Object.fromEntries(detail.rows)["Giao việc đang chạy"], expected);
+  }
+});
+
+test("inactive connections keep role activity unconfirmed and label the Neon count as last observed", () => {
+  const snapshot = snap({ izu: { roles: liveRoles() } });
+  for (const connection of ["stale", "unavailable", "connecting"]) {
+    const view = boardView(connection, snapshot, NOW);
+    const detail = projectDetail(room("izu"), connection, snapshot, NOW);
+    assert.deepEqual(view.active, []);
+    assert.equal(detail.tone, "unknown");
+    assert.equal(Object.hasOwn(Object.fromEntries(detail.rows), "Agent đang chạy"), false);
+    assert.equal(view.handoffs[0].status, "Chưa rõ trạng thái hiện tại");
+    assert.equal(view.handoffs[0].tone, "unknown");
+    assert.deepEqual(detail.handoff, view.handoffs[0]);
+    assert.equal(Object.fromEntries(detail.rows)["Giao việc đang chạy"], "Chưa rõ (lần đọc cuối: 1)");
+  }
+});
+
+test("a live or newer Neon dispatch can take precedence over the latest Claude handoff", () => {
+  const older = "2026-11-19T07:31:00Z";
+  const tied = "2026-11-19T07:32:00Z";
+  const legacyLive = handoff({ live: true, outcome: "pending" });
+  for (const [dispatch, lastDelegation, route, tone] of [
+    [neonDispatch({ launchedAt: older }), handoff(), "Neon → Claude", "running"],
+    [neonDispatch({ launchedAt: older }), legacyLive, "Claude → OpenCode CLI", "running"],
+    [neonDispatch({ launchedAt: tied }), legacyLive, "Claude → OpenCode CLI", "running"],
+    [neonDispatch({ target: "codex", label: "Giao việc Codex", live: false }), legacyLive, "Neon → Codex", "completed"],
+  ]) {
+    const snapshot = snap({ izu: { roles: liveRoles(dispatch), lastDelegation } });
+    const [row, ...rest] = boardView("connected", snapshot, NOW).handoffs;
+    assert.deepEqual(rest, []);
+    assert.equal(row.route, route);
+    assert.equal(row.tone, tone);
+    const detail = projectDetail(room("izu"), "connected", snapshot, NOW);
+    assert.deepEqual(detail.handoff, row);
+    if (tone === "completed") {
+      assert.equal(row.status, "Đã giao việc");
+      assert.equal(Object.fromEntries(detail.rows)["Giao việc đang chạy"], "0");
+    }
+  }
+});
+
+test("detail lists core roles before validated extras and resolves dynamic handoff names", () => {
+  const extra = { id: "reviewer", name: "Independent Reviewer", short: "Reviewer", role: "Audit", active: true, activity: "Đang audit" };
+  const dispatch = neonDispatch({ target: "reviewer", label: "Giao việc Review", launchedAt: undefined });
+  const roles = {
+    neon: { active: true, focus: "<raw focus>", dispatch },
+    claude: { active: true, workers: 0, activity: "<raw activity>" },
+    codex: { active: true, workers: 0 },
+    extras: [extra, { ...extra, id: "inactive", short: "Inactive", active: false }],
+  };
+  const detail = (roles) => projectDetail(room("izu"), "connected", snap({ izu: { roles } }), NOW);
+  assert.deepEqual(detail(roles).rows[0], ["Agent đang chạy", "Neon · Claude · Codex · Reviewer (Đang audit)"]);
+  assert.equal(detail(roles).handoff.route, "Neon → Independent Reviewer");
+  assert.equal(detail(roles).handoff.launched, "—");
+  assert.equal(detail({ ...roles, extras: [] }).handoff.route, "Neon → Review");
 });
 
 test("at most one latest handoff per project, with the shared status wording", () => {

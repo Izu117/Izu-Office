@@ -27,6 +27,45 @@ test("each watched room reports its own running state, two rooms at once, and th
   assert.equal(roomState(room("unassigned"), "connected", both), "unassigned");
 });
 
+test("Neon and Sonnet make a recent desk running without legacy workers or delegations", () => {
+  const live = snap({ hoc: {
+    claude: { active: true },
+    roles: {
+      neon: { active: true, focus: "Đang kiểm chứng" },
+      claude: { active: true, workers: 0, model: "claude-sonnet-5-5", activity: "Đang chạy lệnh" },
+      codex: { active: false, workers: 0 },
+    },
+  } });
+  assert.equal(live.desks.hoc.state, "recent");
+  assert.deepEqual([live.desks.hoc.workers, live.desks.hoc.delegations], [0, 0]);
+  assert.equal(roomState(room("hoc"), "connected", live), "running");
+  assert.equal(stateLine(room("hoc"), "connected", live), "Neon · Sonnet đang chạy");
+  assert.deepEqual(runningRoomIds("connected", live), ["hoc"]);
+  for (const connection of ["stale", "unavailable", "connecting"]) {
+    assert.equal(roomState(room("hoc"), connection, live), "unknown");
+    assert.deepEqual(runningRoomIds(connection, live), []);
+  }
+});
+
+test("role-only wording covers Claude workers, Codex, extras, and preserves the legacy running line", () => {
+  const roles = {
+    neon: { active: false },
+    claude: { active: false, workers: 0 },
+    codex: { active: false, workers: 0 },
+  };
+  const extra = { id: "reviewer", name: "Independent Reviewer", short: "Reviewer", role: "Audit", active: true };
+  const label = (patch) => stateLine(room("hoc"), "connected", snap({ hoc: patch }));
+  for (const [model, short] of [["claude-opus-5-5", "Opus"], ["haiku", "Haiku"], [undefined, "Claude"]]) {
+    assert.equal(label({ roles: { ...roles, claude: { active: false, workers: 1, model } } }), `${short} đang chạy`);
+  }
+  assert.equal(label({ roles: { ...roles, codex: { active: true, workers: 0 } } }), "Codex đang chạy");
+  assert.equal(label({ roles: { ...roles, extras: [extra] } }), "Reviewer đang chạy");
+  const many = { ...roles, neon: { active: true }, codex: { active: true, workers: 0 }, extras: [extra] };
+  assert.equal(label({ roles: many }), "3 agent đang chạy");
+  assert.equal(label({ ...running, roles: many }), "1 agent con đang chạy");
+  assert.equal(label({ roles }), label({}), "inactive roles preserve legacy wording");
+});
+
 test("stale or unavailable data clears every running claim", () => {
   const live = snap({ cotk: running, hoc: running, auto: running });
   assert.equal(runningRoomIds("connected", live).length, 3);
