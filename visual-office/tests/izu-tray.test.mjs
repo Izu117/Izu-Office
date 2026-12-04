@@ -12,8 +12,8 @@ const skip = process.platform !== "win32" ? "WinForms requires Windows"
   : !existsSync(buildScript) ? "The staged Vite lab does not include the desktop tray sources" : false;
 
 const checks = [
-  "snapshot", "alerts", "tooltip", "icons", "state", "server-identity", "transport",
-  "repo-arguments", "launcher-logs", "teardown", "browser-guard",
+  "snapshot", "lanes", "alerts", "tooltip", "icons", "state", "server-identity", "transport", "stale-20s",
+  "repo-arguments", "launcher-logs", "teardown", "browser-guard", "mini-hud",
 ];
 
 const lockedBuild = `

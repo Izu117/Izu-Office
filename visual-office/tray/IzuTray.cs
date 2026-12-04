@@ -97,6 +97,9 @@ internal static class Program
 internal static class Json
 {
     internal const int Limit = 1024 * 1024;
+    private static readonly Regex IsoTimestamp = new Regex(
+        @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})\z");
+
     internal static JavaScriptSerializer Serializer()
     {
         return new JavaScriptSerializer { MaxJsonLength = Limit, RecursionLimit = 32 };
@@ -125,8 +128,19 @@ internal static class Json
 
     internal static DateTimeOffset? Date(Dictionary<string, object> map, string key)
     {
+        return ParseDate(Text(map, key));
+    }
+
+    internal static DateTimeOffset? IsoDate(Dictionary<string, object> map, string key)
+    {
+        string text = Text(map, key);
+        return IsoTimestamp.IsMatch(text) ? ParseDate(text) : null;
+    }
+
+    private static DateTimeOffset? ParseDate(string text)
+    {
         DateTimeOffset date;
-        return DateTimeOffset.TryParse(Text(map, key), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date)
+        return DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date)
             ? date.ToUniversalTime() : (DateTimeOffset?)null;
     }
 }
@@ -159,6 +173,7 @@ internal sealed class AgentRow
 
 internal sealed class Snapshot
 {
+    private const int MaxDynamicLanes = 8;
     private static readonly Dictionary<string, string> ProjectNames = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         { "izu", "Izu Office" }, { "cotk", "COTK" }, { "auto", "COTK Auto Bot" },
@@ -176,16 +191,43 @@ internal sealed class Snapshot
     private static readonly Regex SecretShape = new Regex(
         @"(?:\b(?:sk|ghp|gho|github_pat|xox[baprs])[ _-]|\b(?:AKIA|ASIA)[A-Z\d]{16}\b|[A-Za-z0-9_-]{24,}|\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex LaneId = new Regex(@"\A[a-z0-9][a-z0-9-]{1,39}\z");
+    private static readonly Regex LaneText = new Regex(@"\A[\p{L}\p{N}][\p{L}\p{N} ._·+()\-]*\z");
+    private static readonly Regex LaneSecret = new Regex(
+        @"\A(?:(?:AKIA|ASIA|AIDA|AROA)[A-Z0-9]{12,}\z|(?:sk|pk|rk|gh[pousr]|xox[abprs]|akia)[-_]|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z|[0-9a-f]{32,}\z)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly HashSet<string> PrototypeKeys = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "constructor", "__proto__", "prototype", "toString", "valueOf", "hasOwnProperty"
+    };
+    private static readonly char[] LaneTokenSeparators = { ' ', '(', ')', '·', '+' };
 
     internal readonly List<AgentRow> Agents = new List<AgentRow>();
+    internal readonly HashSet<string> UnverifiedLanePrefixes = new HashSet<string>(StringComparer.Ordinal);
     internal readonly int Projects;
     internal int Gates { get; private set; }
+    internal int PartialLanes { get { return UnverifiedLanePrefixes.Count; } }
 
     private Snapshot(int projects) { Projects = projects; }
 
+    private static string NormalizeDisplay(string text)
+    {
+        try { return text.Normalize(NormalizationForm.FormC); }
+        catch (ArgumentException) { return ""; }
+    }
+
     private static string SafeName(string name, string fallback)
     {
+        name = NormalizeDisplay(name);
         return DisplayName.IsMatch(name) && !SecretShape.IsMatch(name) ? name : fallback;
+    }
+
+    private static string SafeName(string name, int maxLength)
+    {
+        name = NormalizeDisplay(name);
+        if (name.Length > maxLength || !LaneText.IsMatch(name) || LaneSecret.IsMatch(name) ||
+            name.Split(LaneTokenSeparators).Any(token => LaneSecret.IsMatch(token.Trim('.')))) return null;
+        return name;
     }
 
     internal static Snapshot Parse(string json, JavaScriptSerializer serializer)
@@ -207,7 +249,6 @@ internal sealed class Snapshot
         foreach (var pair in projects.OrderBy(item => item.Key, StringComparer.Ordinal))
         {
             var project = Json.Map(pair.Value);
-            var roles = Json.Map(Json.Get(project, "roles"));
             var brain = Json.Map(Json.Get(project, "sharedBrain"));
             snapshot.Gates += Json.ArrayOf(brain, "gates").Length;
 
@@ -215,24 +256,18 @@ internal sealed class Snapshot
             if (!names.TryGetValue(pair.Key, out name)) name = SafeName(pair.Key, "Dự án");
             string prefix = pair.Key + "\0";
             var lanes = new Dictionary<string, AgentRow>(StringComparer.Ordinal);
-            var extraNames = new Dictionary<string, string>(StringComparer.Ordinal);
-            snapshot.AddLane(lanes, prefix, name, "neon", "Antigravity · Neon", Json.Map(Json.Get(roles, "neon")));
-            var claude = Json.Map(Json.Get(roles, "claude"));
-            string claudeLabel = Json.Text(claude, "model").IndexOf("opus", StringComparison.OrdinalIgnoreCase) >= 0
-                ? "Claude · Opus" : "Claude · Sonnet";
-            snapshot.AddLane(lanes, prefix, name, "claude", claudeLabel, claude);
-            snapshot.AddLane(lanes, prefix, name, "codex", "Codex · Sol", Json.Map(Json.Get(roles, "codex")));
-            foreach (object item in Json.ArrayOf(roles, "extras"))
+            var laneNames = new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                var extra = Json.Map(item);
-                string id = Json.Text(extra, "id");
-                if (id.Length == 0 || id == "neon" || id == "claude" || id == "codex" || extraNames.ContainsKey(id)) continue;
-                string label = SafeName(Json.Text(extra, "name"), "Tác nhân ngoài");
-                extraNames.Add(id, label);
-                snapshot.AddLane(lanes, prefix, name, id, label, extra);
-            }
+                { "claude", "Claude · Sonnet" }, { "codex", "Codex · Sol" }
+            };
+            var canonical = Json.Get(project, "lanes") as object[];
+            var canonicalIds = new HashSet<string>(StringComparer.Ordinal);
+            int extraSlots = canonical == null ? int.MaxValue
+                : MaxDynamicLanes - snapshot.AddCanonicalLanes(canonical, canonicalIds, lanes, laneNames, prefix, name);
+            snapshot.AddLegacyLanes(Json.Map(Json.Get(project, "roles")), canonicalIds, extraSlots, lanes, laneNames, prefix, name);
 
             var delegationKeys = new HashSet<string>(StringComparer.Ordinal);
+            var claimedLanes = new HashSet<string>(StringComparer.Ordinal);
             foreach (object item in Json.ArrayOf(project, "delegations"))
             {
                 var delegation = Json.Map(item);
@@ -240,40 +275,124 @@ internal sealed class Snapshot
                 string target = Json.Text(delegation, "target");
                 if (target == "sol") target = "codex";
                 var started = Json.Date(delegation, "startedAt");
+                string id = Json.Text(delegation, "id");
+                string key = prefix + "delegation\0" + target + "\0" + id + "\0" + Stamp(started);
+                if (!delegationKeys.Add(key)) continue;
+
                 AgentRow lane;
-                // A worker lane may already represent this exact delegation.
-                if (started.HasValue && lanes.TryGetValue(target, out lane) && lane.Started == started) continue;
+                if (started.HasValue && lanes.TryGetValue(target, out lane) && lane.Started == started &&
+                    claimedLanes.Add(lane.Key)) continue;
 
                 string label;
-                if (target == "codex") label = "Codex · Sol";
-                else if (target == "claude") label = claudeLabel;
-                else if (!extraNames.TryGetValue(target, out label)) label = "Tác nhân được giao";
-                string id = Json.Text(delegation, "id");
-                bool knownLane = target == "codex" || target == "claude" || extraNames.ContainsKey(target);
-                string key = started.HasValue && knownLane ? LaneKey(prefix, target, started)
-                    : prefix + "delegation\0" + (id.Length == 0 ? target : id) + "\0" + Stamp(started);
-                if (delegationKeys.Add(key))
-                    snapshot.Agents.Add(new AgentRow(key, name, label, "Đang thực hiện việc được giao", "delegation", started));
+                if (!laneNames.TryGetValue(target, out label)) label = "Tác nhân được giao";
+                snapshot.Agents.Add(new AgentRow(key, name, label, "Đang thực hiện việc được giao", "delegation", started));
             }
         }
         return snapshot;
     }
 
-    private void AddLane(Dictionary<string, AgentRow> lanes, string prefix, string project, string role, string label,
+    private int AddCanonicalLanes(object[] items, HashSet<string> ids, Dictionary<string, AgentRow> lanes,
+        Dictionary<string, string> names, string prefix, string project)
+    {
+        int extras = 0;
+        foreach (object item in items)
+        {
+            var data = Json.Map(item);
+            if (data == null || data.Keys.Any(PrototypeKeys.Contains)) continue;
+            string id = Json.Text(data, "id"), kind = Json.Text(data, "kind"), status = Json.Text(data, "status");
+            if (!LaneId.IsMatch(id) || PrototypeKeys.Contains(id) || ids.Contains(id)) continue;
+            bool core = id == "neon" || id == "claude" || id == "codex";
+            if (core != (kind == "core") || (!core && extras >= MaxDynamicLanes)) continue;
+            if ((kind == "model") != id.StartsWith("model-", StringComparison.Ordinal) ||
+                (kind == "parallel" && !id.StartsWith("codex-slot-", StringComparison.Ordinal))) continue;
+
+            string provider, role;
+            switch (kind)
+            {
+                case "core":
+                    provider = id == "neon" ? "antigravity" : id;
+                    role = id == "neon" ? "Điều phối" : id == "claude" ? "Lead Coder" : "Backend & Audit";
+                    break;
+                case "parallel": provider = "codex"; role = "Luồng song song"; break;
+                case "model": provider = "codex"; role = "Model động"; break;
+                case "external": provider = "external"; role = "Tác nhân ngoài"; break;
+                default: continue;
+            }
+            bool running = status == "running";
+            if ((!running && status != "recent" && status != "quiet" && status != "unknown") ||
+                !Equals(Json.Get(data, "active"), running) || Json.Text(data, "provider") != provider ||
+                NormalizeDisplay(Json.Text(data, "role")) != role ||
+                SafeName(Json.Text(data, "short"), 16) == null) continue;
+            string label = SafeName(Json.Text(data, "name"), 48);
+            if (label == null) continue;
+
+            ids.Add(id);
+            if (!core) extras++;
+            names[id] = label;
+            if (status == "unknown" || Equals(Json.Get(data, "partial"), true))
+                UnverifiedLanePrefixes.Add(LanePrefix(prefix, id));
+            if (running) AddLane(lanes, prefix, project, id, label, data, Json.IsoDate(data, "startedAt"), "activity", "focus");
+        }
+        return extras;
+    }
+
+    private void AddLegacyLanes(Dictionary<string, object> roles, HashSet<string> canonicalIds, int extraSlots,
+        Dictionary<string, AgentRow> lanes, Dictionary<string, string> names, string prefix, string project)
+    {
+        if (!canonicalIds.Contains("neon"))
+        {
+            var neon = Json.Map(Json.Get(roles, "neon"));
+            if (Equals(Json.Get(neon, "partial"), true)) UnverifiedLanePrefixes.Add(LanePrefix(prefix, "neon"));
+            AddLegacyLane(lanes, prefix, project, "neon", "Antigravity · Neon", neon);
+        }
+        if (!canonicalIds.Contains("claude"))
+        {
+            var claude = Json.Map(Json.Get(roles, "claude"));
+            if (Json.Text(claude, "model").IndexOf("opus", StringComparison.OrdinalIgnoreCase) >= 0)
+                names["claude"] = "Claude · Opus";
+            AddLegacyLane(lanes, prefix, project, "claude", names["claude"], claude);
+        }
+        if (!canonicalIds.Contains("codex"))
+            AddLegacyLane(lanes, prefix, project, "codex", names["codex"], Json.Map(Json.Get(roles, "codex")));
+        foreach (object item in Json.ArrayOf(roles, "extras"))
+        {
+            if (extraSlots == 0) break;
+            var extra = Json.Map(item);
+            string id = Json.Text(extra, "id");
+            if (id.Length == 0 || id == "neon" || names.ContainsKey(id)) continue;
+            string label = SafeName(Json.Text(extra, "name"), "Tác nhân ngoài");
+            names.Add(id, label);
+            extraSlots--;
+            AddLegacyLane(lanes, prefix, project, id, label, extra);
+        }
+    }
+
+    private void AddLegacyLane(Dictionary<string, AgentRow> lanes, string prefix, string project, string role, string label,
         Dictionary<string, object> data)
     {
         object workers = Json.Get(data, "workers");
         if (!Equals(Json.Get(data, "active"), true) && (!(workers is int) || (int)workers <= 0)) return;
-        var started = Json.Date(data, "startedAt");
-        string focus = Json.Text(data, "focus");
-        if (!FocusLabels.Contains(focus)) focus = Json.Text(data, "activity");
+        AddLane(lanes, prefix, project, role, label, data, Json.Date(data, "startedAt"), "focus", "activity");
+    }
+
+    private void AddLane(Dictionary<string, AgentRow> lanes, string prefix, string project, string role, string label,
+        Dictionary<string, object> data, DateTimeOffset? started, string first, string second)
+    {
+        string focus = NormalizeDisplay(Json.Text(data, first));
+        if (!FocusLabels.Contains(focus)) focus = NormalizeDisplay(Json.Text(data, second));
         if (!FocusLabels.Contains(focus)) focus = "Đang xử lý";
-        var row = new AgentRow(LaneKey(prefix, role, started), project, label, focus, role, started);
+        var row = new AgentRow(LanePrefix(prefix, role) + Stamp(started), project, label, focus, role, started);
         lanes.Add(role, row);
         Agents.Add(row);
     }
 
-    private static string LaneKey(string prefix, string role, DateTimeOffset? started) { return prefix + role + "\0" + Stamp(started); }
+    private static string LanePrefix(string prefix, string id) { return prefix + id + "\0"; }
+
+    internal bool IsUnverifiedLaneKey(string key)
+    {
+        return UnverifiedLanePrefixes.Count > 0 && UnverifiedLanePrefixes.Contains(key.Substring(0, key.LastIndexOf('\0') + 1));
+    }
+
     private static long Stamp(DateTimeOffset? started) { return started.HasValue ? started.Value.UtcTicks : 0; }
 }
 
@@ -284,7 +403,8 @@ internal sealed class AlertLedger
     private int stops;
     internal bool HasWatchdog { get { return watchdog.Count > 0; } }
 
-    internal List<string> Update(Snapshot snapshot, ServerMode mode, int unexpectedStops, DateTimeOffset now, bool muted)
+    internal List<string> Update(Snapshot snapshot, ServerMode mode, int unexpectedStops, DateTimeOffset now, bool muted,
+        bool stale = false)
     {
         var alerts = new List<string>();
         if (mode != ServerMode.Unknown)
@@ -295,11 +415,13 @@ internal sealed class AlertLedger
         if (unexpectedStops != stops) alerts.Add("Máy chủ Izu Office đã dừng đột ngột.");
         stops = unexpectedStops;
 
-        if (snapshot != null)
+        if (snapshot != null && !stale)
         {
-            var overdue = snapshot.Agents.Where(row => row.Role != "neon" && row.Elapsed(now) >= 300).ToList();
-            watchdog.IntersectWith(overdue.Select(row => row.Key));
-            int fresh = overdue.Count(row => watchdog.Add(row.Key));
+            var overdue = new HashSet<string>(snapshot.Agents
+                .Where(row => row.Role != "neon" && row.Elapsed(now) >= 300 && !snapshot.IsUnverifiedLaneKey(row.Key))
+                .Select(row => row.Key), StringComparer.Ordinal);
+            watchdog.RemoveWhere(key => !overdue.Contains(key) && !snapshot.IsUnverifiedLaneKey(key));
+            int fresh = overdue.Count(key => watchdog.Add(key));
             if (fresh == 1) alerts.Add("Có tác nhân chạy quá 5 phút. Bấm để mở Izu Office.");
             if (fresh > 1) alerts.Add(fresh + " tác nhân chạy quá 5 phút. Bấm để mở Izu Office.");
         }
@@ -308,23 +430,58 @@ internal sealed class AlertLedger
     }
 }
 
+internal sealed class TrayPreferences
+{
+    internal bool Muted, HudPinned, HudExpanded;
+    internal int? HudX, HudY;
+
+    internal TrayPreferences Copy() { return (TrayPreferences)MemberwiseClone(); }
+}
+
 internal static class TrayState
 {
-    internal static bool Read(string path)
+    internal static bool Read(string path) { return ReadPreferences(path).Muted; }
+
+    internal static TrayPreferences ReadPreferences(string path)
     {
-        try { return Equals(Json.Get(Json.Map(Json.Serializer().DeserializeObject(File.ReadAllText(path))), "muted"), true); }
-        catch (IOException) { return false; }
-        catch (UnauthorizedAccessException) { return false; }
-        catch (ArgumentException) { return false; }
-        catch (InvalidOperationException) { return false; }
+        try
+        {
+            var map = Json.Map(Json.Serializer().DeserializeObject(File.ReadAllText(path)));
+            object x = Json.Get(map, "hudX"), y = Json.Get(map, "hudY");
+            bool placed = x is int && y is int;
+            return new TrayPreferences
+            {
+                Muted = Equals(Json.Get(map, "muted"), true),
+                HudPinned = Equals(Json.Get(map, "hudPinned"), true),
+                HudExpanded = Equals(Json.Get(map, "hudExpanded"), true),
+                HudX = placed ? (int?)(int)x : null,
+                HudY = placed ? (int?)(int)y : null
+            };
+        }
+        catch (IOException) { return new TrayPreferences(); }
+        catch (UnauthorizedAccessException) { return new TrayPreferences(); }
+        catch (ArgumentException) { return new TrayPreferences(); }
+        catch (InvalidOperationException) { return new TrayPreferences(); }
     }
 
     internal static void Write(string path, bool muted)
     {
+        var preferences = ReadPreferences(path);
+        preferences.Muted = muted;
+        Write(path, preferences);
+    }
+
+    internal static void Write(string path, TrayPreferences preferences)
+    {
+        string json = Json.Serializer().Serialize(new Dictionary<string, object>
+        {
+            { "muted", preferences.Muted }, { "hudPinned", preferences.HudPinned },
+            { "hudExpanded", preferences.HudExpanded }, { "hudX", preferences.HudX }, { "hudY", preferences.HudY }
+        });
         string temp = path + ".tmp";
         try
         {
-            File.WriteAllText(temp, muted ? "{\"muted\":true}" : "{\"muted\":false}", new UTF8Encoding(false));
+            File.WriteAllText(temp, json, new UTF8Encoding(false));
             const int replaceExisting = 1;
             if (!Native.MoveFileEx(temp, path, replaceExisting)) throw new IOException("Cannot replace tray state.");
         }
@@ -342,6 +499,15 @@ internal static class Native
 
     [DllImport("user32.dll")]
     internal static extern bool DestroyIcon(IntPtr icon);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    internal static extern short GetAsyncKeyState(int key);
 
     [DllImport("iphlpapi.dll")]
     internal static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order, int family, int tableClass, uint reserved);
@@ -698,6 +864,18 @@ internal sealed class ServerMonitor : IDisposable
     }
 }
 
+internal struct TelemetryReading
+{
+    internal readonly Snapshot Snapshot;
+    internal readonly bool IsStale;
+
+    internal TelemetryReading(Snapshot snapshot, bool isStale)
+    {
+        Snapshot = snapshot;
+        IsStale = isStale;
+    }
+}
+
 internal sealed class Telemetry : IDisposable
 {
     internal const string BaseUrl = "http://127.0.0.1:4173";
@@ -705,7 +883,7 @@ internal sealed class Telemetry : IDisposable
     private readonly AutoResetEvent wake = new AutoResetEvent(false);
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly string baseUrl;
-    private readonly int sseStaleMilliseconds;
+    private readonly int sseStaleMilliseconds, staleAfterMilliseconds;
     private readonly JavaScriptSerializer serializer = Json.Serializer();
     private readonly Thread thread;
     private HttpWebRequest request;
@@ -714,17 +892,22 @@ internal sealed class Telemetry : IDisposable
     private Snapshot snapshot;
     private long receivedAt;
 
-    internal Telemetry(string baseUrl = BaseUrl, int sseStaleMilliseconds = 15000)
+    internal Telemetry(string baseUrl = BaseUrl, int sseStaleMilliseconds = 10000, int staleAfterMilliseconds = 20000)
     {
         this.baseUrl = baseUrl;
         this.sseStaleMilliseconds = sseStaleMilliseconds;
+        this.staleAfterMilliseconds = staleAfterMilliseconds;
         thread = new Thread(Work) { IsBackground = true, Name = "Izu telemetry" };
         thread.Start();
     }
 
-    internal Snapshot Latest
+    internal TelemetryReading Reading
     {
-        get { lock (sync) return clock.ElapsedMilliseconds - receivedAt <= 20000 ? snapshot : null; }
+        get
+        {
+            lock (sync)
+                return new TelemetryReading(snapshot, snapshot != null && clock.ElapsedMilliseconds - receivedAt > staleAfterMilliseconds);
+        }
     }
 
     internal void SetServer(int pid)
@@ -736,6 +919,7 @@ internal sealed class Telemetry : IDisposable
             serverPid = pid;
             generation++;
             snapshot = null;
+            receivedAt = 0;
             abort = request;
             wake.Set();
         }
@@ -814,7 +998,7 @@ internal sealed class Telemetry : IDisposable
         http.KeepAlive = true;
         http.AllowAutoRedirect = false;
         http.Timeout = 3000;
-        http.ReadWriteTimeout = stream ? 15000 : 3000;
+        http.ReadWriteTimeout = stream ? Math.Max(1000, sseStaleMilliseconds) : 3000;
         http.Accept = stream ? "text/event-stream" : "application/json";
         lock (sync)
         {
@@ -1046,6 +1230,7 @@ internal sealed class TrayIconImage : IDisposable
 
 internal sealed class Popup : Form
 {
+    private const string StaleNotice = "Dữ liệu theo dõi đã cũ (>20s) — đang kết nối lại…";
     private readonly Font bodyFont = new Font("Segoe UI", 9f);
     private readonly Font boldFont = new Font("Segoe UI", 9f, FontStyle.Bold);
     private readonly Font titleFont = new Font("Segoe UI", 13f, FontStyle.Bold);
@@ -1129,10 +1314,11 @@ internal sealed class Popup : Form
         return button;
     }
 
-    internal void Render(ServerReading state, Snapshot snapshot, DateTimeOffset clock, bool muted, bool busy)
+    internal void Render(ServerReading state, TelemetryReading telemetry, DateTimeOffset clock, bool muted, bool busy)
     {
         now = clock;
         ServerMode mode = state.Mode;
+        var snapshot = telemetry.Snapshot;
         int count = snapshot == null ? 0 : snapshot.Agents.Count;
         status.Text = Theme.Status(mode);
         status.ForeColor = Theme.Tone(mode, false, false);
@@ -1143,7 +1329,8 @@ internal sealed class Popup : Form
             : mode == ServerMode.Occupied ? "Cổng đang được tiến trình khác sử dụng."
             : mode == ServerMode.Running && snapshot != null ? "Chưa có tác nhân đang chạy."
             : "Chưa nhận được dữ liệu theo dõi.";
-        notice.Text = state.Notice;
+        notice.Text = mode == ServerMode.Running && telemetry.IsStale && string.IsNullOrEmpty(state.Notice)
+            ? StaleNotice : state.Notice;
         power.Text = mode == ServerMode.Running ? "Tắt server" : "Bật server";
         power.Enabled = !busy && (mode == ServerMode.Off || mode == ServerMode.Running);
         restart.Enabled = !busy && mode == ServerMode.Running;
@@ -1182,7 +1369,7 @@ internal sealed class Popup : Form
         int buttonHeight = Scale(34);
         int summaryHeight = Scale(30);
         int offset = padding + headerHeight + summaryHeight;
-        int noticeHeight = notice.Text.Length > 0 ? Scale(24) : 0;
+        int noticeHeight = notice.Text.Length > 0 ? Math.Max(Scale(24), notice.GetPreferredSize(new Size(content, 0)).Height) : 0;
         int fixedHeight = offset + padding * 2 + noticeHeight + buttonHeight;
         int availableRows = Math.Max(1, (work.Height - fixedHeight - padding * 2) / rows.ItemHeight);
         int rowHeight = rows.ItemHeight * Math.Max(1, Math.Min(rows.Items.Count, Math.Min(6, availableRows)));
@@ -1267,6 +1454,355 @@ internal sealed class Popup : Form
     }
 }
 
+internal sealed class MiniHud : Form
+{
+    private const int MaxRows = 3;
+    private const int WmMouseActivate = 0x0021, MaNoActivate = 3;
+    private const int ExTopMost = 0x00000008, ExToolWindow = 0x00000080, ExNoActivate = 0x08000000;
+    private const double RestOpacity = 0.88;
+    private const TextFormatFlags LineFlags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine |
+        TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding;
+
+    private readonly Font bodyFont = new Font("Segoe UI", 8.5f);
+    private readonly Font boldFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+    private readonly float zoom;
+    private readonly Action toggle, openMap, showMenu, moved;
+    private List<AgentRow> visibleRows = new List<AgentRow>();
+    private DateTimeOffset now;
+    private string summary = "", empty = "";
+    private Color dot = Theme.Slate, summaryTone = Theme.Muted;
+    private int overflow, disposed;
+    private bool stale, watchdog, toggleHot, togglePressed, clickStartedOnToggle, pressed, dragging;
+    private Point pressCursor, pressLocation;
+
+    internal bool Expanded;
+    // Where the user left the collapsed pill. Expanding re-clamps from here, so collapsing returns to it.
+    internal Point? PillAnchor { get; set; }
+
+    internal MiniHud(Action toggle, Action openMap, Action showMenu, Action moved)
+    {
+        this.toggle = toggle;
+        this.openMap = openMap;
+        this.showMenu = showMenu;
+        this.moved = moved;
+        using (var graphics = Graphics.FromHwnd(IntPtr.Zero)) zoom = graphics.DpiX / 96f;
+        AutoScaleMode = AutoScaleMode.None;
+        Text = "Izu Mini-HUD";
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = Theme.Background;
+        DoubleBuffered = true;
+        AllowTransparency = true; // Keeps the layered style stable while hover changes the opacity.
+        Opacity = RestOpacity;
+        Size = new Size(Scale(300), Scale(32));
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+    internal bool ActivationSuppressed { get { return ShowWithoutActivation; } }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            parameters.ExStyle |= ExNoActivate | ExToolWindow | ExTopMost;
+            return parameters;
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmMouseActivate)
+        {
+            m.Result = (IntPtr)MaNoActivate;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    private int Scale(int px) { return (int)Math.Round(px * zoom); }
+
+    private Rectangle ToggleBounds { get { return new Rectangle(ClientSize.Width - Scale(26), 0, Scale(26), Scale(32)); } }
+
+    private static bool Overdue(AgentRow row, DateTimeOffset at) { return row.Role != "neon" && row.Elapsed(at) >= 300; }
+
+    private static string ShortLabel(AgentRow row)
+    {
+        int separator = row.Label.IndexOf(" · ", StringComparison.Ordinal);
+        string label = separator < 0 ? row.Label : row.Label.Substring(separator + 3);
+        // The timer follows the label, so the label is what gets shortened.
+        return label.Length <= 14 ? label : label.Substring(0, 13) + "…";
+    }
+
+    internal static string FormatPillSummary(ServerMode mode, TelemetryReading observed, DateTimeOffset at)
+    {
+        if (mode == ServerMode.Off) return "Đã tắt";
+        if (mode == ServerMode.Occupied) return "Cổng 4173 bận";
+        if (mode == ServerMode.Starting) return "Đang khởi động…";
+        if (mode != ServerMode.Running) return "Chưa rõ trạng thái";
+
+        var snapshot = observed.Snapshot;
+        int count = snapshot == null ? 0 : snapshot.Agents.Count;
+        if (observed.IsStale) return count > 0 ? count + " chạy · Cũ >20s" : "Cũ >20s";
+        if (snapshot == null) return "Đang chờ dữ liệu…";
+        if (count == 0) return "Đang chạy · 0 chạy";
+
+        var lead = snapshot.Agents.Where(row => Overdue(row, at)).OrderByDescending(row => row.Elapsed(at)).FirstOrDefault()
+            ?? snapshot.Agents.FirstOrDefault(row => row.Role != "neon") ?? snapshot.Agents[0];
+        return count + " chạy · " + ShortLabel(lead) + " " + Popup.ElapsedText(lead.Elapsed(at));
+    }
+
+    internal static List<AgentRow> SelectVisibleRows(IList<AgentRow> agents, DateTimeOffset at, int limit)
+    {
+        // OrderBy is stable: each group keeps its snapshot order.
+        return agents.OrderBy(row => Overdue(row, at) ? 0 : 1).Take(limit).ToList();
+    }
+
+    internal static Rectangle SnapAndClamp(Rectangle bounds, Rectangle work, int snapMargin, int edgePadding)
+    {
+        int x = bounds.X, y = bounds.Y;
+        if (bounds.Left - work.Left <= snapMargin) x = work.Left + edgePadding;
+        else if (work.Right - bounds.Right <= snapMargin) x = work.Right - edgePadding - bounds.Width;
+        if (bounds.Top - work.Top <= snapMargin) y = work.Top + edgePadding;
+        else if (work.Bottom - bounds.Bottom <= snapMargin) y = work.Bottom - edgePadding - bounds.Height;
+        x = Math.Max(work.Left, Math.Min(x, work.Right - bounds.Width));
+        y = Math.Max(work.Top, Math.Min(y, work.Bottom - bounds.Height));
+        return new Rectangle(x, y, bounds.Width, bounds.Height);
+    }
+
+    // A card dropped on the bottom edge must collapse to a pill on that edge, not to its former header position.
+    internal static Point AnchorFor(Rectangle dropped, Rectangle work, int pillHeight, int edgePadding)
+    {
+        bool bottom = dropped.Bottom >= work.Bottom - edgePadding && dropped.Top > work.Top + edgePadding;
+        return bottom ? new Point(dropped.X, dropped.Bottom - pillHeight) : dropped.Location;
+    }
+
+    internal void Render(ServerMode mode, TelemetryReading observed, DateTimeOffset clock, bool overdue)
+    {
+        now = clock;
+        var snapshot = mode == ServerMode.Running ? observed.Snapshot : null;
+        int count = snapshot == null ? 0 : snapshot.Agents.Count;
+        stale = mode == ServerMode.Running && observed.IsStale;
+        watchdog = overdue;
+        summary = FormatPillSummary(mode, observed, now);
+        dot = stale ? Theme.Slate : Theme.Tone(mode, count > 0, watchdog);
+        summaryTone = watchdog && !stale ? Theme.Amber : Theme.Muted;
+        visibleRows = count == 0 ? new List<AgentRow>() : SelectVisibleRows(snapshot.Agents, now, MaxRows);
+        overflow = count - visibleRows.Count;
+        empty = mode == ServerMode.Off ? "Bật server để theo dõi."
+            : mode == ServerMode.Occupied ? "Cổng 4173 đang bận."
+            : mode == ServerMode.Starting ? "Đang khởi động…"
+            : mode != ServerMode.Running ? "Chưa rõ trạng thái."
+            : snapshot == null ? "Đang chờ dữ liệu…" : "Chưa có tác nhân đang chạy.";
+        AccessibleName = "Izu · " + summary;
+        Invalidate();
+    }
+
+    private int ContentHeight()
+    {
+        if (!Expanded) return Scale(32);
+        int height = Scale(32) + 1 + Scale(26) * Math.Max(1, visibleRows.Count) + Scale(4);
+        if (overflow > 0) height += Scale(20);
+        if (stale) height += Scale(20);
+        return height;
+    }
+
+    internal Rectangle CurrentWork()
+    {
+        return PillAnchor.HasValue
+            ? Screen.FromRectangle(new Rectangle(PillAnchor.Value, new Size(Scale(300), Scale(32)))).WorkingArea
+            : Screen.PrimaryScreen.WorkingArea;
+    }
+
+    internal void Place(Rectangle work)
+    {
+        var size = new Size(Math.Min(Scale(300), work.Width), Math.Min(ContentHeight(), work.Height));
+        if (dragging)
+        {
+            Size = size;
+            return;
+        }
+        int padding = Scale(14);
+        Point origin = PillAnchor ?? new Point(work.Right - size.Width - padding, work.Top + padding);
+        Rectangle next = SnapAndClamp(new Rectangle(origin, size), work, Scale(16), padding);
+        if (Bounds != next) Bounds = next;
+        if (Visible) SyncOpacity();
+    }
+
+    private void SyncOpacity()
+    {
+        double next = dragging || ClientRectangle.Contains(PointToClient(Cursor.Position)) ? 1.0 : RestOpacity;
+        if (Math.Abs(Opacity - next) > 0.001) Opacity = next;
+    }
+
+    private void SetToggleHot(bool hot)
+    {
+        if (toggleHot == hot) return;
+        toggleHot = hot;
+        Cursor = hot ? Cursors.Hand : Cursors.Default;
+        Invalidate();
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+        Opacity = 1.0;
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        SetToggleHot(false);
+        SyncOpacity();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        togglePressed = ToggleBounds.Contains(e.Location);
+        // Expanding can slide other content under the pointer between the two clicks of a double-click.
+        if (e.Clicks == 1) clickStartedOnToggle = togglePressed;
+        pressed = !togglePressed;
+        pressCursor = Cursor.Position;
+        pressLocation = Location;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (!pressed)
+        {
+            SetToggleHot(ToggleBounds.Contains(e.Location));
+            return;
+        }
+        Point cursor = Cursor.Position;
+        int dx = cursor.X - pressCursor.X, dy = cursor.Y - pressCursor.Y;
+        Size threshold = SystemInformation.DragSize;
+        if (!dragging && Math.Abs(dx) <= threshold.Width / 2 && Math.Abs(dy) <= threshold.Height / 2) return;
+        dragging = true;
+        Location = new Point(pressLocation.X + dx, pressLocation.Y + dy);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Right)
+        {
+            showMenu();
+            return;
+        }
+        if (e.Button != MouseButtons.Left) return;
+        bool clickedToggle = togglePressed && ToggleBounds.Contains(e.Location);
+        togglePressed = false;
+        FinishDrag();
+        if (clickedToggle) toggle();
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture) FinishDrag();
+    }
+
+    private void FinishDrag()
+    {
+        pressed = false;
+        if (!dragging) return;
+        dragging = false;
+        Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Bounds = SnapAndClamp(Bounds, work, Scale(16), Scale(14));
+        PillAnchor = AnchorFor(Bounds, work, Scale(32), Scale(14));
+        SyncOpacity();
+        moved();
+    }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        base.OnMouseDoubleClick(e);
+        if (e.Button == MouseButtons.Left && !clickStartedOnToggle && !ToggleBounds.Contains(e.Location)) openMap();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var graphics = e.Graphics;
+        int width = ClientSize.Width, header = Scale(32);
+        Rectangle button = ToggleBounds;
+        if (toggleHot)
+            using (var brush = new SolidBrush(Theme.Border)) graphics.FillRectangle(brush, button);
+        FillDot(graphics, dot, Scale(10), header / 2, Scale(8));
+
+        int left = Scale(24);
+        int brand = TextRenderer.MeasureText(graphics, "IZU", boldFont, Size.Empty,
+            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+        TextRenderer.DrawText(graphics, "IZU", boldFont, new Rectangle(left, 0, brand, header), Theme.Primary, LineFlags);
+        left += brand + Scale(8);
+        TextRenderer.DrawText(graphics, summary, bodyFont, new Rectangle(left, 0, Math.Max(1, button.Left - left - Scale(4)), header),
+            summaryTone, LineFlags);
+        TextRenderer.DrawText(graphics, Expanded ? "▴" : "▾", boldFont, button, toggleHot ? Theme.Primary : Theme.Muted,
+            LineFlags | TextFormatFlags.HorizontalCenter);
+
+        if (Expanded) PaintCard(graphics, width, header);
+        using (var pen = new Pen(watchdog ? Theme.Amber : Theme.Border))
+            graphics.DrawRectangle(pen, 0, 0, width - 1, ClientSize.Height - 1);
+    }
+
+    private void PaintCard(Graphics graphics, int width, int header)
+    {
+        using (var pen = new Pen(Theme.Border)) graphics.DrawLine(pen, 0, header, width, header);
+        int y = header + 1, inset = Scale(10), textLeft = Scale(24), timerWidth = Scale(68);
+        foreach (AgentRow row in visibleRows)
+        {
+            long seconds = row.Elapsed(now);
+            Color accent = row.Role == "claude" ? Theme.Purple : row.Role == "neon" ? Theme.Green : Theme.Blue;
+            FillDot(graphics, accent, inset + Scale(1), y + Scale(13), Scale(6));
+            var timer = new Rectangle(width - inset - timerWidth, y, timerWidth, Scale(26));
+            TextRenderer.DrawText(graphics, row.Project + " · " + row.Label, bodyFont,
+                new Rectangle(textLeft, y, Math.Max(1, timer.Left - textLeft - Scale(6)), Scale(26)), Theme.Primary, LineFlags);
+            TextRenderer.DrawText(graphics, Popup.ElapsedText(seconds), boldFont, timer,
+                seconds >= 300 ? Theme.Amber : accent, LineFlags | TextFormatFlags.Right);
+            y += Scale(26);
+        }
+        int lineWidth = Math.Max(1, width - textLeft - inset);
+        if (visibleRows.Count == 0)
+        {
+            TextRenderer.DrawText(graphics, empty, bodyFont, new Rectangle(textLeft, y, lineWidth, Scale(26)), Theme.Muted, LineFlags);
+            y += Scale(26);
+        }
+        if (overflow > 0)
+        {
+            TextRenderer.DrawText(graphics, "+" + overflow + " lane khác", bodyFont,
+                new Rectangle(textLeft, y, lineWidth, Scale(20)), Theme.Muted, LineFlags);
+            y += Scale(20);
+        }
+        if (stale)
+            TextRenderer.DrawText(graphics, "Dữ liệu cũ (>20s) — đang kết nối lại…", bodyFont,
+                new Rectangle(inset, y, Math.Max(1, width - inset * 2), Scale(20)), Theme.Amber, LineFlags);
+    }
+
+    private static void FillDot(Graphics graphics, Color color, int x, int centerY, int size)
+    {
+        var previous = graphics.SmoothingMode;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var brush = new SolidBrush(color)) graphics.FillEllipse(brush, x, centerY - size / 2, size, size);
+        graphics.SmoothingMode = previous;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && Interlocked.Exchange(ref disposed, 1) != 0) return;
+        base.Dispose(disposing);
+        if (disposing)
+        {
+            bodyFont.Dispose();
+            boldFont.Dispose();
+        }
+    }
+}
+
 internal sealed class TrayMenuColors : ProfessionalColorTable
 {
     public override Color ToolStripDropDownBackground { get { return Theme.Card; } }
@@ -1290,15 +1826,20 @@ internal sealed class TrayApp : ApplicationContext
     private readonly NotifyIcon tray;
     private readonly ContextMenuStrip menu;
     private readonly Popup popup;
-    private readonly ToolStripMenuItem power, restart, mute, stopExit;
-    private readonly System.Windows.Forms.Timer tick, singleClick;
+    private readonly ToolStripMenuItem pin, power, restart, mute, stopExit;
+    private readonly MiniHud hud;
+    private readonly bool interactive;
+    private static readonly Keys[] HudMenuMouseButtons = { Keys.LButton, Keys.RButton, Keys.MButton };
+    private readonly System.Windows.Forms.Timer tick, singleClick, menuWatch;
+    private IntPtr menuForeground;
     private readonly EventWaitHandle showSignal;
     private readonly Telemetry telemetry;
     private readonly ServerMonitor monitor;
     private readonly AlertLedger alerts = new AlertLedger();
     private TrayIconImage icon;
     private Color iconTone;
-    private bool muted, popupBeforeClick;
+    private TrayPreferences preferences;
+    private bool popupBeforeClick;
     private string popupNotice = "";
     private Rectangle work;
     private int disposed;
@@ -1307,10 +1848,19 @@ internal sealed class TrayApp : ApplicationContext
     {
         this.showSignal = showSignal;
         statePath = Path.Combine(repo, @"runs\phase3a-lab\izu-tray-state.json");
-        muted = TrayState.Read(statePath);
+        preferences = TrayState.ReadPreferences(statePath);
+        interactive = showIcon;
         popup = new Popup(ToggleMute, delegate { Open(Map); }, TogglePower, delegate { Request(ServerAction.Restart); });
+        hud = new MiniHud(ToggleHudExpanded, delegate { Open(Map); }, ShowHudMenu, SaveHudPosition);
+        hud.Expanded = preferences.HudExpanded;
+        if (preferences.HudX.HasValue && preferences.HudY.HasValue)
+            hud.PillAnchor = new Point(preferences.HudX.Value, preferences.HudY.Value);
         menu = new ContextMenuStrip { Renderer = new ToolStripProfessionalRenderer(new TrayMenuColors()) };
+        menuWatch = new System.Windows.Forms.Timer { Interval = 30 };
+        menuWatch.Tick += delegate { DismissHudMenu(); };
+        menu.Closed += delegate { menuWatch.Stop(); };
         AddItem("Mở bảng nhanh", TogglePopup);
+        pin = AddItem("Ghim Mini-HUD", ToggleHudPinned);
         AddItem("Mở Sơ đồ luồng (Dark)", delegate { Open(Map); });
         AddItem("Mở Bảng công việc", delegate { Open(Board); });
         menu.Items.Add(new ToolStripSeparator());
@@ -1364,6 +1914,7 @@ internal sealed class TrayApp : ApplicationContext
 
     internal void ShowPopup()
     {
+        if (!interactive) return;
         work = Screen.FromPoint(Cursor.Position).WorkingArea;
         RenderPopup();
         popup.Show();
@@ -1382,16 +1933,114 @@ internal sealed class TrayApp : ApplicationContext
         power.Text = running ? "Tắt máy chủ :4173" : "Bật máy chủ :4173";
         power.Enabled = !monitor.Busy && (running || mode == ServerMode.Off);
         stopExit.Enabled = restart.Enabled = !monitor.Busy && running;
-        mute.Checked = muted;
+        mute.Checked = preferences.Muted;
+        pin.Checked = preferences.HudPinned;
+    }
+
+    internal bool PopupVisible { get { return popup.Visible; } }
+    internal bool HudVisible { get { return hud.Visible; } }
+
+    private void SyncHud()
+    {
+        // Headless runs (self-test teardown) must never put a window on screen.
+        if (!interactive || !preferences.HudPinned)
+        {
+            hud.Hide();
+            return;
+        }
+        var reading = monitor.Reading;
+        var observed = reading.Mode == ServerMode.Running ? telemetry.Reading : default(TelemetryReading);
+        hud.Render(reading.Mode, observed, DateTimeOffset.UtcNow, alerts.HasWatchdog && observed.Snapshot != null);
+        hud.Place(hud.CurrentWork());
+        if (!hud.Visible) hud.Show();
+    }
+
+    private void ToggleHudPinned()
+    {
+        var next = preferences.Copy();
+        next.HudPinned = !next.HudPinned;
+        SaveHud(next);
+    }
+
+    private void ToggleHudExpanded()
+    {
+        var next = preferences.Copy();
+        next.HudExpanded = !next.HudExpanded;
+        hud.Expanded = next.HudExpanded;
+        SaveHud(next);
+    }
+
+    private void SaveHudPosition()
+    {
+        var next = preferences.Copy();
+        next.HudX = hud.PillAnchor.Value.X;
+        next.HudY = hud.PillAnchor.Value.Y;
+        SaveHud(next);
+    }
+
+    private void SaveHud(TrayPreferences next)
+    {
+        // The HUD follows the user's action even when it cannot be persisted.
+        preferences = next;
+        try
+        {
+            TrayState.Write(statePath, next);
+            popupNotice = "";
+        }
+        catch (IOException) { popupNotice = "Không lưu được cài đặt Mini-HUD."; }
+        catch (UnauthorizedAccessException) { popupNotice = "Không lưu được cài đặt Mini-HUD."; }
+        SyncHud();
+        if (popup.Visible) RenderPopup();
+        UpdateMenu();
+    }
+
+    private void ShowHudMenu()
+    {
+        menuForeground = Native.GetForegroundWindow();
+        menu.Show(Cursor.Position);
+        if (!menu.Visible) return;
+        FlushHudMenuInput(Native.GetAsyncKeyState);
+        menuWatch.Start();
+    }
+
+    internal static void FlushHudMenuInput(Func<int, short> keyState)
+    {
+        foreach (Keys button in HudMenuMouseButtons) keyState((int)button);
+        keyState((int)Keys.Escape);
+    }
+
+    // The HUD never activates this app, so WinForms may not see outside clicks and would leave the menu open.
+    private void DismissHudMenu()
+    {
+        if (!menu.Visible)
+        {
+            menuWatch.Stop();
+            return;
+        }
+        if (HudMenuInputDismisses(Native.GetAsyncKeyState, !menu.Bounds.Contains(Cursor.Position)) ||
+            Native.GetForegroundWindow() != menuForeground)
+        {
+            menu.Close();
+        }
+    }
+
+    internal static bool HudMenuInputDismisses(Func<int, short> keyState, bool cursorOutside)
+    {
+        // Consume clicks while inside the menu too, so they cannot dismiss it on a later tick.
+        bool mousePressed = false;
+        foreach (Keys button in HudMenuMouseButtons) mousePressed |= (keyState((int)button) & 0x8001) != 0;
+        return (keyState((int)Keys.Escape) & 0x8001) != 0 || (cursorOutside && mousePressed);
     }
 
     private void Update()
     {
         if (monitor.ExitRequested) { ExitThread(); return; }
         var reading = monitor.Reading;
-        var snapshot = reading.Mode == ServerMode.Running ? telemetry.Latest : null;
+        var observed = reading.Mode == ServerMode.Running ? telemetry.Reading : default(TelemetryReading);
+        var snapshot = observed.Snapshot;
         int count = snapshot == null ? 0 : snapshot.Agents.Count;
-        var messages = alerts.Update(snapshot, reading.Mode, reading.UnexpectedStops, DateTimeOffset.UtcNow, muted);
+        var messages = alerts.Update(snapshot, reading.Mode, reading.UnexpectedStops, DateTimeOffset.UtcNow,
+            preferences.Muted, observed.IsStale);
         bool watchdog = alerts.HasWatchdog && snapshot != null;
         Color tone = Theme.Tone(reading.Mode, count > 0, watchdog);
         if (icon == null || iconTone != tone)
@@ -1409,6 +2058,7 @@ internal sealed class TrayApp : ApplicationContext
         if (messages.Count > 0 && tray.Visible)
             tray.ShowBalloonTip(4500, "Izu Office", string.Join(Environment.NewLine, messages), ToolTipIcon.Warning);
 
+        SyncHud();
         if (showSignal.WaitOne(0)) ShowPopup();
         else if (popup.Visible) RenderPopup();
     }
@@ -1416,9 +2066,9 @@ internal sealed class TrayApp : ApplicationContext
     private void RenderPopup()
     {
         var reading = monitor.Reading;
-        var snapshot = reading.Mode == ServerMode.Running ? telemetry.Latest : null;
+        var observed = reading.Mode == ServerMode.Running ? telemetry.Reading : default(TelemetryReading);
         var display = popupNotice.Length == 0 ? reading : new ServerReading(reading.Mode, reading.UnexpectedStops, popupNotice);
-        popup.Render(display, snapshot, DateTimeOffset.UtcNow, muted, monitor.Busy);
+        popup.Render(display, observed, DateTimeOffset.UtcNow, preferences.Muted, monitor.Busy);
         popup.Place(work);
     }
 
@@ -1440,8 +2090,10 @@ internal sealed class TrayApp : ApplicationContext
     {
         try
         {
-            TrayState.Write(statePath, !muted);
-            muted = !muted;
+            var next = preferences.Copy();
+            next.Muted = !next.Muted;
+            TrayState.Write(statePath, next);
+            preferences = next;
             popupNotice = "";
         }
         catch (IOException) { popupNotice = "Không lưu được cài đặt chuông."; }
@@ -1486,7 +2138,9 @@ internal sealed class TrayApp : ApplicationContext
             tray.Icon = null;
             tray.Dispose();
             if (icon != null) icon.Dispose();
+            hud.Dispose();
             menu.Dispose();
+            menuWatch.Dispose();
             popup.Dispose();
             monitor.Dispose();
             telemetry.Dispose();
@@ -1538,6 +2192,9 @@ internal static class SelfTest
                 && snapshot.Agents.Any(row => row.Role == "delegation" && row.Label == "Tác nhân được giao"), "redacted metadata");
             passed.Add("snapshot");
 
+            CheckCanonicalLanes(serializer);
+            passed.Add("lanes");
+
             var ledger = new AlertLedger();
             Check(ledger.Update(snapshot, ServerMode.Running, 0, now.AddSeconds(-1), false).Count == 0, "watchdog before threshold");
             Check(ledger.Update(snapshot, ServerMode.Running, 0, now, false).Single().Contains("2 tác nhân"), "watchdog at threshold");
@@ -1547,6 +2204,7 @@ internal static class SelfTest
             Check(ledger.Update(snapshot, ServerMode.Running, 0, now, false).Count == 0, "watchdog after telemetry loss");
             ledger.Update(Snapshot.Parse("{\"projects\":{}}", serializer), ServerMode.Running, 0, now, false);
             Check(ledger.Update(snapshot, ServerMode.Running, 0, now, false).Count == 1, "watchdog rearmed");
+            CheckUnverifiedWatchdog(now, serializer);
             var privateProject = Snapshot.Parse(@"{""catalog"":[{""id"":""fixture"",""name"":""Private Project""}],
                 ""projects"":{""fixture"":{""roles"":{""codex"":{""active"":true,""startedAt"":""2026-12-03T08:00:00Z""}}}}}", serializer);
             Check(privateProject.Agents.Single().Project == "Private Project" &&
@@ -1609,9 +2267,15 @@ internal static class SelfTest
             CheckTransport();
             passed.Add("transport");
 
+            CheckStaleTelemetry(now);
+            passed.Add("stale-20s");
+
             CheckFixture(passed);
             CheckBrowserGuard();
             passed.Add("browser-guard");
+
+            CheckMiniHud(now, serializer);
+            passed.Add("mini-hud");
 
             Console.WriteLine(serializer.Serialize(new { result = "PASS", checks = passed }));
             return 0;
@@ -1626,6 +2290,187 @@ internal static class SelfTest
     private static void Check(bool success, string check)
     {
         if (!success) throw new InvalidOperationException(check);
+    }
+
+    private static Dictionary<string, object> LaneFixture(string id, string name, string kind = "external",
+        string provider = "external", string status = "running")
+    {
+        string role;
+        switch (kind)
+        {
+            case "core": role = id == "neon" ? "Điều phối" : id == "claude" ? "Lead Coder" : "Backend & Audit"; break;
+            case "parallel": role = "Luồng song song"; break;
+            case "model": role = "Model động"; break;
+            default: role = "Tác nhân ngoài"; break;
+        }
+        return new Dictionary<string, object>
+        {
+            { "id", id }, { "name", name }, { "kind", kind }, { "provider", provider },
+            { "role", role }, { "short", "Agent" }, { "status", status }, { "active", status == "running" }
+        };
+    }
+
+    private static void CheckCanonicalLanes(JavaScriptSerializer serializer)
+    {
+        const string start = "2026-12-03T08:00:00Z";
+        var neon = LaneFixture("neon", "Antigravity · Neon", "core", "antigravity");
+        neon["role"] = "Điều phối".Normalize(NormalizationForm.FormD);
+        neon["activity"] = "Đang điều phối".Normalize(NormalizationForm.FormD);
+        var claude = LaneFixture("claude", "Claude · Opus", "core", "claude");
+        claude["short"] = "Opus";
+        var codex = LaneFixture("codex", "Codex · gpt-6.2-sol", "core", "codex");
+        codex["role"] = "Backend & Audit";
+        codex["startedAt"] = start;
+        var parallel = LaneFixture("codex-slot-2", "Codex · Sol 2", "parallel", "codex");
+        parallel["startedAt"] = start;
+        parallel["activity"] = "C:\\private";
+        parallel["focus"] = "Đang đọc mã".Normalize(NormalizationForm.FormD);
+        var model = LaneFixture("model-gpt-6-2-astra", "Codex · gpt-6.2-astra", "model", "codex");
+        model["partial"] = true;
+        var external = LaneFixture("synthesis", "Tổng hợp".Normalize(NormalizationForm.FormD));
+        external["short"] = "Tổng hợp".Normalize(NormalizationForm.FormD);
+        external["role"] = "Tác nhân ngoài".Normalize(NormalizationForm.FormD);
+        external["activity"] = "Đang sửa mã".Normalize(NormalizationForm.FormD);
+        external["focus"] = "Đang audit";
+        var recent = LaneFixture("short-run", "Short run", status: "recent");
+        recent["workers"] = 3;
+        var unknown = LaneFixture("partially-unknown", "Partially unknown", status: "unknown");
+        unknown["partial"] = true;
+        var quiet = LaneFixture("quiet-lane", "Quiet lane", status: "quiet");
+        quiet["partial"] = true;
+        var mismatch = LaneFixture("active-mismatch", "Active mismatch", status: "recent");
+        mismatch["active"] = true;
+        var wrongType = LaneFixture("active-string", "Active string");
+        wrongType["active"] = "true";
+        var prototype = LaneFixture("bad-property", "Bad property");
+        prototype["__proto__"] = true;
+        var wrongRole = LaneFixture("wrong-role", "Wrong role");
+        wrongRole["role"] = "Lead Coder";
+        var missingRole = LaneFixture("synthesis", "Missing role");
+        missingRole.Remove("role");
+        var missingShort = LaneFixture("last-slot", "Missing short");
+        missingShort.Remove("short");
+        var wrongShort = LaneFixture("wrong-short", "Wrong short");
+        wrongShort["short"] = new string('s', 17);
+
+        var legacy = new { claude = new { active = true, model = "opus" } };
+        var catalog = new[] { new { id = "lab", name = "Dự án thử".Normalize(NormalizationForm.FormD) } };
+        var canonical = new
+        {
+            roles = legacy,
+            lanes = new object[] {
+                null, 1, "lane", new object[0], prototype, mismatch, wrongType, wrongRole, missingRole, missingShort, wrongShort,
+                LaneFixture("constructor", "Prototype id"), LaneFixture("prototype", "Prototype id"),
+                LaneFixture("__proto__", "Prototype id"), LaneFixture("bad ID", "Bad id"),
+                LaneFixture("secret-lane", "Lane (.rk-fixture.)"), LaneFixture("path-lane", "C:\\private"),
+                LaneFixture("wrong-kind", "Wrong kind", "worker"), LaneFixture("wrong-status", "Wrong status", status: "busy"),
+                LaneFixture("wrong-provider", "Wrong provider", provider: "private"),
+                LaneFixture("wrong-combination", "Wrong combination", provider: "codex"),
+                LaneFixture("model-mismatch", "Model mismatch"), LaneFixture("wrong-slot", "Wrong slot", "parallel", "codex"),
+                neon, claude, codex, parallel, model, external, LaneFixture("synthesis", "Duplicate"), recent, unknown,
+                quiet, LaneFixture("unknown-lane", "Unknown lane", status: "unknown"),
+                LaneFixture("last-slot", "Last slot"), LaneFixture("overflow", "Overflow")
+            },
+            delegations = new[] {
+                new { id = "same-codex", target = "sol", state = "running", startedAt = start, label = "Ignore" },
+                new { id = "same-parallel", target = "codex-slot-2", state = "running", startedAt = start, label = "Ignore" },
+                new { id = "unrepresented", target = "unregistered", state = "running", startedAt = start, label = "C:\\private" },
+                new { id = "complete", target = "unregistered", state = "ended", startedAt = start, label = "Ignore" }
+            }
+        };
+        var snapshot = Snapshot.Parse(serializer.Serialize(new { catalog = catalog, projects = new { lab = canonical } }), serializer);
+        Check(snapshot.Agents.Select(row => row.Role).SequenceEqual(new[] {
+            "neon", "claude", "codex", "codex-slot-2", "model-gpt-6-2-astra", "synthesis", "last-slot", "delegation"
+        }), "canonical lane ordering, validation, active filtering, capacity and delegation deduplication");
+        Check(snapshot.PartialLanes == 4, "canonical partial count");
+        Check(snapshot.Agents.All(row => row.Project == "Dự án thử") && snapshot.Agents[0].Focus == "Đang điều phối",
+            "canonical NFC catalog, role and core activity");
+        Check(snapshot.Agents[2].Label == "Codex · gpt-6.2-sol" && snapshot.Agents[2].Started == DateTimeOffset.Parse(start),
+            "canonical display name and start timestamp");
+        Check(snapshot.Agents[3].Focus == "Đang đọc mã" && snapshot.Agents[4].Focus == "Đang xử lý" &&
+            snapshot.Agents[5].Label == "Tổng hợp" && snapshot.Agents[5].Focus == "Đang sửa mã", "canonical NFC activity and fallback");
+        Check(snapshot.Agents[5].Label == "Tổng hợp" && snapshot.Agents[6].Label == "Last slot",
+            "missing role or short leaves the ID and dynamic capacity available for valid siblings");
+        Check(snapshot.Agents.Last().Label == "Tác nhân được giao", "canonical redacted delegation fallback");
+
+        var invalidClaude = LaneFixture("claude", "Invalid Claude", "core", "claude");
+        invalidClaude.Remove("short");
+        var fallback = Snapshot.Parse(serializer.Serialize(new { projects = new {
+            absent = new { roles = legacy }, invalid = new { roles = legacy, lanes = "invalid" },
+            empty = new { roles = legacy, lanes = new object[0] },
+            missing = new { roles = legacy, lanes = new[] { codex } },
+            malformed = new { roles = legacy, lanes = new[] { invalidClaude } },
+            quiet = new { roles = legacy, lanes = new[] { LaneFixture("claude", "Claude", "core", "claude", "quiet") } },
+            recent = new { roles = legacy, lanes = new[] { LaneFixture("claude", "Claude", "core", "claude", "recent") } },
+            unknown = new { roles = legacy, lanes = new[] { LaneFixture("claude", "Claude", "core", "claude", "unknown") } }
+        } }), serializer);
+        var fallbackClaude = fallback.Agents.Where(row => row.Role == "claude").ToArray();
+        Check(fallbackClaude.Select(row => row.Project).SequenceEqual(new[] { "absent", "empty", "invalid", "malformed", "missing" }) &&
+            fallbackClaude.All(row => row.Label == "Claude · Opus"), "per-ID fallback preserves only unrepresented legacy Claude");
+
+        var merged = Snapshot.Parse(serializer.Serialize(new { projects = new { lab = new {
+            lanes = Enumerable.Range(1, 7).Select(i => LaneFixture("extra-" + i, "Canonical", status: "quiet")).ToArray(),
+            roles = new { extras = new[] {
+                new { id = "extra-1", name = "Shadowed", active = true },
+                new { id = "extra-8", name = "Fallback", active = true },
+                new { id = "extra-9", name = "Overflow", active = true }
+            } }
+        } } }), serializer);
+        Check(merged.Agents.Single().Role == "extra-8", "canonical and fallback extras share the dynamic lane cap");
+
+        var first = new { id = "first", target = "sol", state = "running", startedAt = start };
+        var second = new { id = "second", target = "sol", state = "running", startedAt = start };
+        var delegations = new[] { first, first, second, second };
+        var parallelDelegations = Snapshot.Parse(serializer.Serialize(new { projects = new {
+            delegated = new { delegations = delegations },
+            matched = new { lanes = new[] { codex }, delegations = delegations }
+        } }), serializer);
+        Check(parallelDelegations.Agents.Where(row => row.Project == "delegated").Select(row => row.Key).Distinct().Count() == 2 &&
+            parallelDelegations.Agents.Count(row => row.Project == "delegated") == 2,
+            "same-time Sol delegations deduplicate by ID");
+        var matched = parallelDelegations.Agents.Where(row => row.Project == "matched").ToArray();
+        Check(matched.Select(row => row.Role).SequenceEqual(new[] { "codex", "delegation" }) &&
+            matched[0].Key != matched[1].Key, "one Codex lane absorbs only one distinct same-time delegation");
+
+        var dateOnly = LaneFixture("date-only", "Date only");
+        dateOnly["startedAt"] = "2026-12-03";
+        var offset = LaneFixture("with-offset", "With offset");
+        offset["startedAt"] = "2026-12-03T15:00:00.125000000+07:00";
+        var timestamps = Snapshot.Parse(serializer.Serialize(new { projects = new { lab = new {
+            lanes = new[] { dateOnly, offset },
+            roles = new { codex = new { active = true, startedAt = "2026-12-03" } }
+        } } }), serializer);
+        Check(timestamps.Agents[0].Started == null && timestamps.Agents[0].Elapsed(DateTimeOffset.Parse(start)) == -1 &&
+            timestamps.Agents[1].Started == DateTimeOffset.Parse(start).AddMilliseconds(125) &&
+            timestamps.Agents[2].Started.HasValue, "strict ISO start time for canonical lanes with legacy date compatibility");
+    }
+
+    private static void CheckUnverifiedWatchdog(DateTimeOffset now, JavaScriptSerializer serializer)
+    {
+        Func<string, bool, Snapshot> readLane = (status, partial) =>
+        {
+            var lane = LaneFixture("codex", "Codex", "core", "codex", status);
+            lane["startedAt"] = "2026-12-03T08:00:00Z";
+            lane["partial"] = partial;
+            return Snapshot.Parse(serializer.Serialize(new { projects = new { lab = new { lanes = new[] { lane } } } }), serializer);
+        };
+        var ledger = new AlertLedger();
+        var running = readLane("running", false);
+        var partialRun = readLane("running", true);
+        Check(new AlertLedger().Update(partialRun, ServerMode.Running, 0, now, false).Count == 0,
+            "unverified running lane cannot raise a new watchdog");
+        Check(ledger.Update(running, ServerMode.Running, 0, now, false).Count == 1, "watchdog fires for verified run");
+        foreach (var unverified in new[] { readLane("unknown", false), readLane("quiet", true), partialRun })
+        {
+            Check(ledger.Update(unverified, ServerMode.Running, 0, now, false).Count == 0 && ledger.HasWatchdog,
+                "unverified lane preserves watchdog without alerting");
+            Check(ledger.Update(running, ServerMode.Running, 0, now, false).Count == 0,
+                "same run does not re-alert after lane becomes verified");
+        }
+        Check(ledger.Update(readLane("quiet", false), ServerMode.Running, 0, now, false).Count == 0 && !ledger.HasWatchdog &&
+            ledger.Update(running, ServerMode.Running, 0, now, false).Count == 1, "verified quiet re-arms the watchdog");
+        var legacy = Snapshot.Parse(@"{""projects"":{""lab"":{""roles"":{""neon"":{""partial"":true}}}}}", serializer);
+        Check(legacy.UnverifiedLanePrefixes.SetEquals(new[] { "lab\0neon\0" }), "legacy partial Neon is unverified");
     }
 
     private static void CheckFixture(List<string> passed)
@@ -1726,6 +2571,150 @@ internal static class SelfTest
         }
     }
 
+    private static void CheckMiniHud(DateTimeOffset now, JavaScriptSerializer serializer)
+    {
+        CheckHudPreferences();
+        CheckHudMenuInput();
+
+        var work = new Rectangle(0, 0, 1920, 1040);
+        Func<int, int, int, Rectangle> snap = (x, y, height) =>
+            MiniHud.SnapAndClamp(new Rectangle(x, y, 300, height), work, 16, 14);
+        Check(snap(-500, -500, 32) == new Rectangle(14, 14, 300, 32) &&
+            snap(5000, 5000, 32) == new Rectangle(1606, 994, 300, 32), "HUD off-screen clamp");
+        Check(snap(16, 500, 32).X == 14 && snap(17, 500, 32).X == 17 && snap(1604, 500, 32).X == 1606 &&
+            snap(1603, 500, 32).X == 1603 && snap(500, 16, 32).Y == 14 && snap(500, 992, 32).Y == 994 &&
+            snap(500, 991, 32).Y == 991, "HUD 16px edge snap");
+        Check(snap(500, 994, 130) == new Rectangle(500, 896, 300, 130), "HUD grows upward at the bottom edge");
+        Check(MiniHud.SnapAndClamp(new Rectangle(-2500, 950, 300, 130), new Rectangle(-1920, 0, 1920, 1040), 0, 0) ==
+            new Rectangle(-1920, 910, 300, 130), "HUD clamp on a negative-origin monitor");
+        Check(MiniHud.AnchorFor(new Rectangle(500, 896, 300, 130), work, 32, 14) == new Point(500, 994) &&
+            MiniHud.AnchorFor(new Rectangle(500, 400, 300, 130), work, 32, 14) == new Point(500, 400), "HUD drop anchor");
+
+        Func<string, string, int, AgentRow> row = (role, label, seconds) =>
+            new AgentRow(role + label, "Izu Office", label, "Đang xử lý", role, now.AddSeconds(-seconds));
+        var neon = row("neon", "Antigravity · Neon", 900);
+        var sonnet = row("claude", "Claude · Sonnet", 45);
+        var sol = row("codex", "Codex · Sol", 312);
+        var luna = row("luna", "Codex · Luna", 400);
+        var extra = row("extra", "Tổng hợp", 10);
+        Func<AgentRow[], Snapshot> snapshotOf = agents =>
+        {
+            var result = Snapshot.Parse("{\"projects\":{}}", serializer);
+            result.Agents.AddRange(agents);
+            return result;
+        };
+        Func<ServerMode, Snapshot, bool, string> pill = (mode, snapshot, old) =>
+            MiniHud.FormatPillSummary(mode, new TelemetryReading(snapshot, old), now);
+        Check(pill(ServerMode.Running, snapshotOf(new[] { sonnet }), false) == "1 chạy · Sonnet 00p 45s", "HUD single agent");
+        Check(pill(ServerMode.Running, snapshotOf(new[] { neon, sonnet, sol }), false) == "3 chạy · Sol 05p 12s",
+            "HUD overdue priority");
+        Check(pill(ServerMode.Running, snapshotOf(new[] { sol, luna }), false) == "2 chạy · Luna 06p 40s", "HUD longest overdue");
+        Check(pill(ServerMode.Running, snapshotOf(new[] { neon, sonnet }), false) == "2 chạy · Sonnet 00p 45s" &&
+            pill(ServerMode.Running, snapshotOf(new[] { neon }), false) == "1 chạy · Neon 15p 00s", "HUD lead fallback");
+        Check(pill(ServerMode.Running, snapshotOf(new AgentRow[0]), false) == "Đang chạy · 0 chạy" &&
+            pill(ServerMode.Running, null, false) == "Đang chờ dữ liệu…", "HUD idle");
+        Check(pill(ServerMode.Running, snapshotOf(new[] { sonnet, sol }), true) == "2 chạy · Cũ >20s" &&
+            pill(ServerMode.Running, snapshotOf(new AgentRow[0]), true) == "Cũ >20s", "HUD stale");
+        Check(pill(ServerMode.Off, null, false) == "Đã tắt" && pill(ServerMode.Occupied, null, false) == "Cổng 4173 bận" &&
+            pill(ServerMode.Starting, null, false) == "Đang khởi động…" &&
+            pill(ServerMode.Unknown, null, false) == "Chưa rõ trạng thái", "HUD server states");
+
+        var all = new[] { neon, sonnet, sol, extra, luna };
+        var visible = MiniHud.SelectVisibleRows(all, now, 3);
+        Check(visible.SequenceEqual(new[] { sol, luna, neon }) && all.Length - visible.Count == 2, "HUD visible rows");
+        Check(MiniHud.SelectVisibleRows(new[] { sonnet }, now, 3).Single() == sonnet, "HUD short list");
+
+        using (var hud = new MiniHud(delegate { }, delegate { }, delegate { }, delegate { }))
+        {
+            Check(hud.ActivationSuppressed, "HUD shows without activation");
+            Check(Native.SendMessage(hud.Handle, 0x0021, IntPtr.Zero, IntPtr.Zero) == (IntPtr)3, "HUD refuses mouse activation");
+            var observed = new TelemetryReading(snapshotOf(all), false);
+            hud.Render(ServerMode.Running, observed, now, true);
+            hud.Place(work);
+            Rectangle initial = hud.Bounds;
+            Check(work.Contains(initial) && initial.Right < work.Right && initial.Top > work.Top, "HUD default position");
+            hud.PillAnchor = new Point(500, work.Bottom - initial.Height);
+            hud.Place(work);
+            Rectangle low = hud.Bounds;
+            hud.Expanded = true;
+            hud.Place(work);
+            Check(work.Contains(hud.Bounds) && hud.Height > low.Height && hud.Bottom == low.Bottom, "HUD expands upward");
+            int freshHeight = hud.Height;
+            using (var bitmap = new Bitmap(hud.Width, hud.Height))
+                hud.DrawToBitmap(bitmap, new Rectangle(Point.Empty, hud.Size));
+            hud.Render(ServerMode.Running, new TelemetryReading(observed.Snapshot, true), now, false);
+            hud.Place(work);
+            Check(hud.Height > freshHeight, "HUD stale row");
+            hud.Expanded = false;
+            hud.Place(work);
+            Check(hud.Bounds == low && !hud.Visible, "HUD collapses to its anchor");
+            hud.Dispose();
+            Check(hud.IsDisposed, "HUD dispose");
+        }
+    }
+
+    private static void CheckHudPreferences()
+    {
+        string repo = Path.Combine(Path.GetTempPath(), "Izu Tray HUD fixture " + Guid.NewGuid().ToString("N"));
+        string runs = Path.Combine(repo, "runs");
+        string lab = Path.Combine(runs, "phase3a-lab");
+        string state = Path.Combine(lab, "izu-tray-state.json");
+        Directory.CreateDirectory(lab);
+        try
+        {
+            var missing = TrayState.ReadPreferences(state);
+            Check(!missing.Muted && !missing.HudPinned && !missing.HudExpanded && missing.HudX == null && missing.HudY == null,
+                "HUD defaults");
+            TrayState.Write(state, new TrayPreferences { HudPinned = true, HudExpanded = true, HudX = -1500, HudY = 20 });
+            TrayState.Write(state, true);
+            var saved = TrayState.ReadPreferences(state);
+            Check(saved.Muted && saved.HudPinned && saved.HudExpanded && saved.HudX == -1500 && saved.HudY == 20 &&
+                !File.Exists(state + ".tmp"), "HUD preferences round-trip");
+            using (var signal = new EventWaitHandle(true, EventResetMode.AutoReset))
+            using (var app = new TrayApp(repo, signal, false, delegate { return new Listener(ServerMode.Off); }))
+                Check(!signal.WaitOne(0) && !app.PopupVisible && !app.HudVisible,
+                    "headless app consumes the show signal and keeps the popup and pinned HUD hidden");
+            File.WriteAllText(state, "{\"muted\":true}");
+            var legacy = TrayState.ReadPreferences(state);
+            Check(legacy.Muted && !legacy.HudPinned && !legacy.HudExpanded && legacy.HudX == null, "legacy tray state");
+            File.WriteAllText(state, "{");
+            var corrupt = TrayState.ReadPreferences(state);
+            Check(!corrupt.Muted && !corrupt.HudPinned, "corrupt tray state");
+        }
+        finally
+        {
+            File.Delete(state);
+            Directory.Delete(lab);
+            Directory.Delete(runs);
+            Directory.Delete(repo);
+        }
+    }
+
+    private static void CheckHudMenuInput()
+    {
+        var transitions = new Dictionary<int, short> { { 0x01, 1 }, { 0x02, 1 }, { 0x04, 1 }, { (int)Keys.Escape, 1 } };
+        Func<int, short> read = key =>
+        {
+            short state = transitions[key];
+            transitions[key] = (short)(state & ~1);
+            return state;
+        };
+        TrayApp.FlushHudMenuInput(read);
+        Check(transitions.Values.All(state => state == 0), "HUD menu clears pre-opening key transitions");
+        foreach (int button in new[] { 0x01, 0x02, 0x04 })
+        {
+            transitions[button] = 1;
+            Check(!TrayApp.HudMenuInputDismisses(read, false) && !TrayApp.HudMenuInputDismisses(read, true),
+                "an inside tap is consumed without closing the HUD menu");
+            transitions[button] = 1;
+            Check(TrayApp.HudMenuInputDismisses(read, true), "a fast outside tap closes the HUD menu");
+        }
+        transitions[(int)Keys.Escape] = 1;
+        Check(TrayApp.HudMenuInputDismisses(read, false), "a fast Escape tap closes the HUD menu");
+        transitions[0x01] = short.MinValue;
+        Check(TrayApp.HudMenuInputDismisses(read, true), "a held outside button still closes the HUD menu");
+    }
+
     private static void CheckTransport()
     {
         // Use an ephemeral loopback port. The live lab and interactive tray are never contacted.
@@ -1748,7 +2737,7 @@ internal static class SelfTest
                         + poll.Length + "\r\n\r\n" + poll);
                 Check(SpinWait.SpinUntil(delegate
                 {
-                    var current = telemetry.Latest;
+                    var current = telemetry.Reading.Snapshot;
                     return current != null && current.Projects == 1;
                 }, 1500), "watch fallback");
 
@@ -1758,11 +2747,12 @@ internal static class SelfTest
                         + ": heartbeat\r\nevent: snapshot\r\ndata: {\"projects\":{}}\r\n\r\n");
                     Check(SpinWait.SpinUntil(delegate
                     {
-                        var current = telemetry.Latest;
+                        var current = telemetry.Reading.Snapshot;
                         return current != null && current.Projects == 0;
                     }, 1500), "SSE recovery");
                     telemetry.SetServer(0);
-                    Check(telemetry.Latest == null, "discard snapshot after ownership changes");
+                    var cleared = telemetry.Reading;
+                    Check(cleared.Snapshot == null && !cleared.IsStale, "discard snapshot after ownership changes");
                 }
             }
         }
@@ -1819,9 +2809,70 @@ internal static class SelfTest
                             + poll.Length + "\r\n\r\n" + poll);
                     Check(SpinWait.SpinUntil(delegate
                     {
-                        var current = telemetry.Latest;
+                        var current = telemetry.Reading.Snapshot;
                         return current != null && current.Projects == 1;
                     }, 1500), check + " watch snapshot");
+                }
+            }
+        }
+        finally { server.Stop(); }
+    }
+
+    private static void CheckStaleTelemetry(DateTimeOffset now)
+    {
+        const string headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        const string projects = "\"fixture\":{\"roles\":{\"codex\":{\"active\":true,\"startedAt\":\"2026-12-03T08:00:00Z\"},"
+            + "\"claude\":{\"active\":true,\"startedAt\":\"2026-12-03T08:00:01Z\"}}}";
+        const string first = "event: snapshot\r\ndata: {\"projects\":{" + projects + "}}\r\n\r\n";
+        const string next = "event: snapshot\r\ndata: {\"projects\":{" + projects + ",\"second\":{}}}\r\n\r\n";
+        var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        try
+        {
+            int port = ((IPEndPoint)server.LocalEndpoint).Port;
+            using (var telemetry = new Telemetry("http://127.0.0.1:" + port, staleAfterMilliseconds: 750))
+            {
+                telemetry.SetServer(1);
+                using (var stream = Accept(server, "stream", port))
+                {
+                    WriteResponse(stream, headers + first);
+                    Check(SpinWait.SpinUntil(() => telemetry.Reading.Snapshot != null, 1500), "initial telemetry snapshot");
+                    var fresh = telemetry.Reading;
+                    Check(!fresh.IsStale && fresh.Snapshot.Agents.Count == 2, "fresh telemetry reading");
+                    var ledger = new AlertLedger();
+                    Check(ledger.Update(fresh.Snapshot, ServerMode.Running, 0, now, false, fresh.IsStale).Count == 1 &&
+                        ledger.HasWatchdog, "initial watchdog alert");
+
+                    Check(SpinWait.SpinUntil(() => telemetry.Reading.IsStale, 2500), "telemetry becomes stale");
+                    var stale = telemetry.Reading;
+                    Check(ReferenceEquals(fresh.Snapshot, stale.Snapshot), "retain snapshot while stale");
+                    var later = now.AddSeconds(1);
+                    Check(ledger.Update(stale.Snapshot, ServerMode.Running, 0, later, false, stale.IsStale).Count == 0 &&
+                        ledger.HasWatchdog, "stale reading suppresses new alerts and preserves the watchdog");
+
+                    WriteResponse(stream, next);
+                    Check(SpinWait.SpinUntil(delegate
+                    {
+                        var reading = telemetry.Reading;
+                        return reading.Snapshot != null && reading.Snapshot.Projects == 2 && !reading.IsStale;
+                    }, 1500), "fresh snapshot clears staleness");
+                    var recovered = telemetry.Reading;
+                    Check(ledger.Update(recovered.Snapshot, ServerMode.Running, 0, later, false, recovered.IsStale).Single() ==
+                        "Có tác nhân chạy quá 5 phút. Bấm để mở Izu Office." &&
+                        ledger.Update(recovered.Snapshot, ServerMode.Running, 0, later, false).Count == 0,
+                        "recovery alerts once for newly overdue agents");
+
+                    telemetry.SetServer(2);
+                    var changed = telemetry.Reading;
+                    Check(changed.Snapshot == null && !changed.IsStale, "PID replacement clears the reading");
+                }
+                using (var stream = Accept(server, "stream", port))
+                {
+                    WriteResponse(stream, headers + first);
+                    Check(SpinWait.SpinUntil(() => telemetry.Reading.IsStale, 2500), "replacement owner telemetry becomes stale");
+                    telemetry.SetServer(0);
+                    var stopped = telemetry.Reading;
+                    Check(stopped.Snapshot == null && !stopped.IsStale, "stopping clears stale telemetry");
                 }
             }
         }
