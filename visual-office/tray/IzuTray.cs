@@ -302,7 +302,10 @@ internal sealed class Snapshot
             string id = Json.Text(data, "id"), kind = Json.Text(data, "kind"), status = Json.Text(data, "status");
             if (!LaneId.IsMatch(id) || PrototypeKeys.Contains(id) || ids.Contains(id)) continue;
             bool core = id == "neon" || id == "claude" || id == "codex";
-            if (core != (kind == "core") || (!core && extras >= MaxDynamicLanes)) continue;
+            bool ide = kind == "ide";
+            bool partial = Equals(Json.Get(data, "partial"), true);
+            bool takesSlot = !core && !(ide && status == "unknown" && partial);
+            if (core != (kind == "core") || ide != (id == "cursor") || (takesSlot && extras >= MaxDynamicLanes)) continue;
             if ((kind == "model") != id.StartsWith("model-", StringComparison.Ordinal) ||
                 (kind == "parallel" && !id.StartsWith("codex-slot-", StringComparison.Ordinal))) continue;
 
@@ -316,20 +319,22 @@ internal sealed class Snapshot
                 case "parallel": provider = "codex"; role = "Luồng song song"; break;
                 case "model": provider = "codex"; role = "Model động"; break;
                 case "external": provider = "external"; role = "Tác nhân ngoài"; break;
+                case "ide": provider = "cursor"; role = "IDE Agent"; break;
                 default: continue;
             }
             bool running = status == "running";
+            string label = SafeName(Json.Text(data, "name"), 48), shortName = SafeName(Json.Text(data, "short"), 16);
             if ((!running && status != "recent" && status != "quiet" && status != "unknown") ||
                 !Equals(Json.Get(data, "active"), running) || Json.Text(data, "provider") != provider ||
                 NormalizeDisplay(Json.Text(data, "role")) != role ||
-                SafeName(Json.Text(data, "short"), 16) == null) continue;
-            string label = SafeName(Json.Text(data, "name"), 48);
-            if (label == null) continue;
+                label == null || shortName == null) continue;
+            if (ide && (label != "Cursor · Agent" || shortName != "Cursor" ||
+                (!running && status != "recent" && !(status == "unknown" && partial)))) continue;
 
             ids.Add(id);
-            if (!core) extras++;
+            if (takesSlot) extras++;
             names[id] = label;
-            if (status == "unknown" || Equals(Json.Get(data, "partial"), true))
+            if (status == "unknown" || partial)
                 UnverifiedLanePrefixes.Add(LanePrefix(prefix, id));
             if (running) AddLane(lanes, prefix, project, id, label, data, Json.IsoDate(data, "startedAt"), "activity", "focus");
         }
@@ -2301,6 +2306,7 @@ internal static class SelfTest
             case "core": role = id == "neon" ? "Điều phối" : id == "claude" ? "Lead Coder" : "Backend & Audit"; break;
             case "parallel": role = "Luồng song song"; break;
             case "model": role = "Model động"; break;
+            case "ide": role = "IDE Agent"; break;
             default: role = "Tác nhân ngoài"; break;
         }
         return new Dictionary<string, object>
@@ -2313,6 +2319,19 @@ internal static class SelfTest
     private static void CheckCanonicalLanes(JavaScriptSerializer serializer)
     {
         const string start = "2026-12-03T08:00:00Z";
+        var cursor = LaneFixture("cursor", "Cursor · Agent", "ide", "cursor");
+        cursor["short"] = "Cursor";
+        cursor["startedAt"] = start;
+        var blockedCursor = new Dictionary<string, object>(cursor);
+        blockedCursor["status"] = "unknown";
+        blockedCursor["active"] = false;
+        blockedCursor["partial"] = true;
+        var cursorSnapshot = Snapshot.Parse(serializer.Serialize(new { projects = new {
+            izu = new { lanes = new[] { cursor } }, hoc = new { lanes = new[] { blockedCursor } }
+        } }), serializer);
+        Check(cursorSnapshot.Agents.Count == 1 && cursorSnapshot.Agents[0].Role == "cursor" &&
+            cursorSnapshot.Agents[0].Label == "Cursor · Agent" && cursorSnapshot.Agents[0].Started == DateTimeOffset.Parse(start) &&
+            cursorSnapshot.PartialLanes == 1, "canonical Cursor running lane and partial health");
         var neon = LaneFixture("neon", "Antigravity · Neon", "core", "antigravity");
         neon["role"] = "Điều phối".Normalize(NormalizationForm.FormD);
         neon["activity"] = "Đang điều phối".Normalize(NormalizationForm.FormD);

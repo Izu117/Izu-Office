@@ -39,6 +39,84 @@ test("process classification counts native CLIs, npm wrappers once, shell ancest
   assert.doesNotMatch(JSON.stringify([...result]), /PRIVATE_PROMPT|sk-example|Users|fixture|CommandLine|ExecutablePath/);
 });
 
+test("Cursor Agent alone enters the cursor group, and only for attributed non-utility processes", () => {
+  const at = `--workspace "${ROOT}"`;
+  const agents = [...inputs.agents, { id: "bad-hosts", commandMatch: ["cursor", "cursor-agent", "code", "antigravity"] }];
+  const result = classifyProcesses([
+    row(1, "Cursor", `Cursor --folder-uri=file:///G:/fixture/Izu%20Office`),
+    row(2, "Code", `Code "${ROOT}"`),
+    row(3, "Antigravity", `Antigravity "${ROOT}"`),
+    row(4, "cursor-agent", `cursor-agent -p "PRIVATE_PROMPT" ${at}`),
+    row(5, "cursor-agent", `cursor-agent --cd="${WORKTREE}\\src"`),
+    row(6, "pwsh", `pwsh -Command "Set-Location '${WORKTREE}'; cursor-agent -p PRIVATE_PROMPT"`),
+    row(7, "cursor-agent", "cursor-agent -p PRIVATE_PROMPT", 6),
+    row(8, "cursor-agent", `cursor-agent -C "${OTHER}"`),
+    row(9, "cursor-agent", `cursor-agent -p "${ROOT}"`),
+    row(10, "cursor-agent", `cursor-agent ${at} --help`),
+    row(11, "cursor-agent", `cursor-agent ${at} login`),
+    row(12, "cursor-agent", `cursor-agent --workspace="${ROOT}-lookalike"`, 6),
+    row(13, "cursor-agent", `cursor-agent --add-dir="${ROOT}"`),
+    row(14, "cursor-agent", `cursor-agent --workspace="${ROOT}\\.. \\other"`),
+    row(15, "cursor-agent", `cursor-agent --workspace="${ROOT}" exec PRIVATE_PROMPT`),
+  ], { ...inputs, agents });
+  const proc = (pid, mode) => ({ target: "cursor", mode, model: null, startedAtMs: START, pid });
+  assert.deepEqual(result.get("izu"), { claude: [], codex: [], extras: [], cursor: [proc(4, "headless"), proc(5, "cli"), proc(7, "headless"), proc(15, "headless")] });
+  assert.deepEqual(result.get("other").cursor, [proc(8, "cli")]);
+  assert.doesNotMatch(JSON.stringify([...result]), /PRIVATE_PROMPT|fixture|CommandLine|ExecutablePath/);
+});
+
+test("IDE hosts contribute only explicit main-window workspace presence, with safe matching and close updates", async (t) => {
+  const scope = { ...inputs, roots: new Map([...inputs.roots, ["unicode", String.raw`G:\fixture\Tổng hợp`]]) };
+  let records = [
+    row(1, "Cursor", "Cursor --folder-uri=file:///G%3A/fixture/Izu%20Office"),
+    row(2, "Code", `Code --new-window "${WORKTREE}"`),
+    row(3, "Antigravity", `Antigravity --file-uri file:///G:/fixture/${encodeURIComponent("Tổng hợp")}`),
+    row(4, "Code", "Code --type=renderer --folder-uri=file:///G:/fixture/other"),
+    row(5, "Cursor", "Cursor --type utility --folder-uri=file:///G:/fixture/other"),
+    row(6, "Code", `Code --user-data-dir "${OTHER}"`),
+    row(7, "Cursor", "Cursor --file-uri=file:///G:/fixture/other/PRIVATE.txt"),
+    row(8, "Cursor", "Cursor --folder-uri=file:///G:/fixture/other-lookalike"),
+    row(9, "Antigravity", `Antigravity --status "${OTHER}"`),
+    row(10, "Code", `Code --goto "${OTHER}"`),
+    row(11, "Cursor", "Cursor --folder-uri=file://remote/G:/fixture/other"),
+    row(12, "Cursor", "Cursor --folder-uri=file:///G:/fixture/Izu%20Office"),
+    row(13, "Code", "Code --folder-uri=file:///G:/fixture/other/..%20/elsewhere"),
+  ];
+  let now = START;
+  const sensor = createProcessSensor({ platform: "win32", clock: () => now,
+    exec: (_file, args, _opts, done) => {
+      assert.match(args.at(-1), /Name = 'cursor-agent\.exe'/);
+      done(null, JSON.stringify(records));
+    } });
+  t.after(() => sensor.close());
+  sensor.read(scope);
+  await setImmediate();
+  const sample = sensor.read(scope);
+  assert.deepEqual(sample.byProject, new Map());
+  assert.deepEqual(sample.ideHosts, new Set(["cursor", "vscode", "antigravity"]));
+  assert.equal(sample.cursorHasExplicitWorkspace, true);
+  assert.deepEqual(sample.ideByProject, new Map([["izu", new Set(["cursor", "vscode"])], ["unicode", new Set(["antigravity"])]]));
+  assert.doesNotMatch(JSON.stringify([...sample.ideByProject]), /fixture|PRIVATE|CommandLine|ExecutablePath/);
+  records = records.filter((record) => record.ProcessId === 8);
+  now += 1500;
+  sensor.read(scope);
+  await setImmediate();
+  assert.deepEqual(sensor.read(scope).ideByProject, new Map());
+  assert.equal(sensor.read(scope).cursorHasExplicitWorkspace, true, "an explicit folder outside the watched projects still suppresses stale fallback");
+  records = [row(14, "Cursor", "Cursor"), row(15, "Cursor", "Cursor --file-uri=file:///G:/fixture/other/PRIVATE.txt")];
+  now += 1500;
+  sensor.read(scope);
+  await setImmediate();
+  assert.equal(sensor.read(scope).cursorHasExplicitWorkspace, false);
+  records = [row(4, "Code", "Code --type=renderer")];
+  now += 1500;
+  sensor.read(scope);
+  await setImmediate();
+  assert.deepEqual(sensor.read(scope).ideHosts, new Set());
+  assert.deepEqual(sensor.read(scope).ideByProject, new Map());
+  assert.deepEqual(sensor.read(scope).seenExit, new Map());
+});
+
 test("desktop hosts and persistent tabs, helpers, utilities and look-alike directories are excluded", () => {
   const at = `--cd "${ROOT}"`;
   const result = classifyProcesses([

@@ -452,3 +452,61 @@ test("Claude label: Sonnet by default, and the model the transcript actually ran
   const map = flowMapModel("connected", withModel("claude-opus-5-5"), NOW);
   assert.equal(project(map, "hoc").shortStatus, "Opus đang chạy");
 });
+
+const OPEN_CURSOR = { open: true, ides: [{ id: "cursor", name: "Cursor", label: "Đang mở IDE" }] };
+
+test("an open IDE never lights a beam, counts an agent or changes the summary; stale data hides it", () => {
+  const snapshot = snap({ izu: { ide: OPEN_CURSOR } });
+  const map = flowMapModel("connected", snapshot, NOW);
+  assert.equal(project(map, "izu").ideLabel, "Mở IDE · Cursor");
+  assert.equal(project(map, "izu").tone, "quiet");
+  assert.deepEqual(project(map, "izu").activeAgents, []);
+  assert.equal(map.links.some((item) => item.state !== "quiet"), false);
+  assert.deepEqual({ ...map, projects: map.projects.map(({ ideLabel, ...rest }) => rest) }, flowMapModel("connected", snap({}), NOW), "nothing else changes");
+  for (const connection of ["stale", "unavailable", "connecting"]) {
+    assert.equal(flowMapModel(connection, snapshot, NOW).projects.some((item) => "ideLabel" in item), false, connection);
+  }
+  assert.equal(flowMapModel("connected", snapshot, NOW, { demo: true }).projects.some((item) => "ideLabel" in item), false);
+
+  const { doc, find } = fakeDom();
+  const handle = createFlowMap(() => {}, doc);
+  const node = () => find((n) => n.attrs?.class === "flow-node" && n.attrs["data-id"] === "izu", handle.root)[0];
+  const chips = () => find((n) => n.attrs?.class === "flow-card-ide" && !("hidden" in n.attrs), handle.root);
+  const title = () => node().children.find((n) => n.tag === "title").textContent;
+  const drawn = () => node().children.find((n) => n.attrs?.class === "flow-project-ide");
+  const shown = () => [!("hidden" in drawn().attrs), drawn().textContent];
+  handle.render("connected", snapshot, NOW, "izu");
+  assert.deepEqual([drawn().tag, drawn().ns], ["text", "http://www.w3.org/2000/svg"]);
+  assert.deepEqual(shown(), [true, "Mở IDE · Cursor"]);
+  assert.match(title(), /Mở IDE · Cursor$/);
+  assert.equal(node().attrs["aria-label"], title());
+  assert.equal(node().attrs["data-tone"], "quiet");
+  assert.deepEqual(chips().map((n) => n.textContent), ["Mở IDE · Cursor"]);
+  handle.render("stale", snapshot, NOW, "izu");
+  assert.doesNotMatch(title(), /Mở IDE/);
+  assert.deepEqual(chips(), []);
+  assert.deepEqual(shown(), [false, ""]);
+  handle.render("connected", snapshot, NOW, "izu");
+  handle.render("unavailable", snapshot, NOW, "izu");
+  assert.deepEqual(shown(), [false, ""]);
+  handle.render("connected", snapshot, NOW, "izu");
+  handle.render("connected", snap({}), NOW, "izu");
+  assert.deepEqual(shown(), [false, ""], "a closed IDE clears the line");
+
+  const many = { open: true, ides: [...OPEN_CURSOR.ides, { id: "vscode", name: "VS Code", label: "Đang mở IDE" }, { id: "antigravity", name: "Antigravity", label: "Đang mở IDE" }] };
+  handle.render("connected", snap({ izu: { ide: many } }), NOW, "izu");
+  const full = project(flowMapModel("connected", snap({ izu: { ide: many } }), NOW), "izu").ideLabel;
+  assert.ok(full.length > 24 && drawn().textContent.length <= 24, full);
+  assert.match(drawn().textContent, /^Mở IDE · .*…$/);
+  assert.ok(title().endsWith(full) && node().attrs["aria-label"].endsWith(full), "the full label stays accessible");
+});
+
+test("a running Cursor lane is drawn as a live dynamic lane", () => {
+  const snapshot = snap({ izu: { ide: OPEN_CURSOR, lanes: [{ id: "cursor", kind: "ide", provider: "cursor", name: "Cursor · Agent", short: "Cursor", role: "IDE Agent",
+    status: "running", active: true, activity: "Đang sửa mã", startedAt: at(NOW - 60_000), lastActivity: at(NOW - 1000) }] } });
+  const map = flowMapModel("connected", snapshot, NOW);
+  assert.deepEqual([agent(map, "cursor").name, agent(map, "cursor").role, agent(map, "cursor").tone], ["Cursor · Agent", "IDE Agent", "running"]);
+  assert.deepEqual(link(map, "cursor:izu"), { id: "cursor:izu", from: "cursor", to: "izu", state: "running", label: "Đang sửa mã", elapsedMs: 60_000, watchdog: false });
+  assert.deepEqual(project(map, "izu").activeAgents, ["cursor"]);
+  assert.equal(project(map, "izu").shortStatus, "Cursor đang chạy");
+});

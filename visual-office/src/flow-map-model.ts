@@ -1,5 +1,5 @@
 import { rooms, roomsFor, watchKeys, type RoomConfig } from "./office-rooms.ts";
-import { boardRooms } from "./board-model.ts";
+import { boardRooms, ideLabelOf, openIdes } from "./board-model.ts";
 import { deskRoles, unverifiedLanes, type Connection, type Desk, type OfficeSnapshot } from "./office-snapshot.ts";
 
 /**
@@ -25,7 +25,8 @@ export type AgentSpec = { id: AgentId; name: string; short: string; role: string
  * (project links first, then hub links). Always a fixed watcher label, never free text.
  */
 export type FlowAgent = AgentSpec & { tone: FlowTone; count: number; statusText: string; focus?: string } & Timer;
-export type FlowProject = { id: string; name: string; tone: FlowTone; activeAgents: AgentId[]; gateCount: number; shortStatus: string };
+/** `ideLabel` (current data only): an open workspace. Display only; it never changes tone, agents, links or the summary. */
+export type FlowProject = { id: string; name: string; tone: FlowTone; activeAgents: AgentId[]; gateCount: number; shortStatus: string; ideLabel?: string };
 export type FlowLink = { id: string; from: AgentId; to: string; state: LinkState; label?: string } & Timer;
 export type FlowMap = {
   isDemo: boolean;
@@ -308,7 +309,7 @@ export function flowMapModel(connection: Connection, snapshot: OfficeSnapshot | 
     const tone: FlowTone = !live || !desk ? "unknown" : undrawn ? "running" : best === "quiet" && partial ? "unknown" : best;
     const status = projectStatus(tone, active, partial, specs);
     const shortStatus = !undrawn ? status : active.length ? `${status} · +${undrawn} lane khác` : `+${undrawn} lane khác đang chạy`;
-    return { id: room.id, name: room.name, tone, activeAgents: active, gateCount, shortStatus };
+    return { id: room.id, name: room.name, tone, activeAgents: active, gateCount, shortStatus, ...ideLabelOf(openIdes(live ? connection : "connecting", desk)) };
   });
   const hubs: FlowLink[] = specs.filter((agent) => agent.id !== "neon").map(({ id: target }) => {
     const state = strongest(dispatches.get(target) ?? []);

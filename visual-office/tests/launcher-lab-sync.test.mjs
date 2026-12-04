@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -45,7 +45,7 @@ function fixture() {
   const source = join(root, "source");
   const files = {
     "package.json": "{}", "tsconfig.json": "{}", "index.html": "<html>", "session-watch.mjs": "watch", "agent-activity.mjs": "agent",
-    "brain-hygiene.mjs": "hygiene",
+    "brain-hygiene.mjs": "hygiene", "provider-adapters.mjs": "adapters", "cursor-activity.mjs": "cursor",
     "src/office-board.ts": "page", "src/deep/helper.ts": "helper", "tests/a.test.mjs": "test",
     "node_modules/dep/index.js": "dep", "src/debug.log": "log",
   };
@@ -65,11 +65,17 @@ const snapshot = (dir) => {
   walk(dir);
   return out;
 };
+function runHarness(script, args) {
+  const log = join(dirname(script), "powershell.log");
+  const output = openSync(log, "w");
+  try { execFileSync("pwsh", ["-NoProfile", "-File", script, ...args], { windowsHide: true, stdio: ["ignore", output, output] }); }
+  finally { closeSync(output); }
+  return JSON.parse(readFileSync(log, "utf8").trim());
+}
 const drift = (f, syncOptional = false) => {
   const script = join(f.root, "drift.ps1");
   writeFileSync(script, harness);
-  return JSON.parse(execFileSync("pwsh", ["-NoProfile", "-File", script, "-Launcher", launcher, "-Source", f.source, "-Lab", f.lab,
-    ...(syncOptional ? ["-SyncOptional"] : [])], { encoding: "utf8" }).trim());
+  return runHarness(script, ["-Launcher", launcher, "-Source", f.source, "-Lab", f.lab, ...(syncOptional ? ["-SyncOptional"] : [])]);
 };
 
 test("the optional registry copies when present and a deleted source is reported and removed from a stopped lab", () => {
@@ -128,6 +134,21 @@ test("Brain Hygiene is required in the lab and checked by content", () => {
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("the Cursor reader and provider adapters each require an exact lab copy", () => {
+  const f = fixture();
+  try {
+    for (const name of ["provider-adapters.mjs", "cursor-activity.mjs"]) {
+      const lab = join(f.lab, name);
+      const original = readFileSync(lab, "utf8");
+      rmSync(lab);
+      assert.deepEqual(drift(f), [name], `${name} is required`);
+      writeFileSync(lab, original.toUpperCase());
+      assert.deepEqual(drift(f), [name], `${name} is checked by content`);
+      writeFileSync(lab, original);
+    }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 // Runs the launcher's own $retired list and removal loop (both extracted by the parser) against a temporary fake
 // staged lab, with $app pointed at it. The real lab under runs/phase3a-lab/app is never touched.
 const cleanupHarness = `
@@ -165,7 +186,7 @@ test("the retired 2D/Pixi files stay out of the checkout, and the launcher remov
     }
     const script = join(root, "cleanup.ps1");
     writeFileSync(script, cleanupHarness);
-    const listed = JSON.parse(execFileSync("pwsh", ["-NoProfile", "-File", script, "-Launcher", launcher, "-Lab", lab], { encoding: "utf8" }).trim());
+    const listed = runHarness(script, ["-Launcher", launcher, "-Lab", lab]);
     for (const gone of RETIRED) {
       assert.ok(listed.includes(gone), gone + " is in $retired");
       assert.equal(existsSync(join(lab, gone)), false, gone + " is removed from the staged lab");

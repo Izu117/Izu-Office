@@ -4,14 +4,16 @@
 // shared-brain-reader.mjs); nothing is written and no command, prompt body, file content
 // or stdout/stderr is ever returned.
 import { execFile, execFileSync } from "node:child_process";
-import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync, watch } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, readdirSync, realpathSync, statSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultActivity, parseNotification } from "./agent-activity.mjs";
 import { createAntigravityActivity, DISPATCH_LABELS, FOCUS_LABELS, segments, simpleCommandDispatch } from "./antigravity-activity.mjs";
 import { ACTIVITY_LABELS, CodexActivity, MAX_SHORT_RUNS, SESSION_RECENT_MS, SHORT_RUN_MS, cleanModel, isCoreCodexModel, modelLane } from "./codex-activity.mjs";
+import { containedCursorPath, createCursorActivity } from "./cursor-activity.mjs";
 import { createProcessSensor } from "./process-sensor.mjs";
+import { IDE_NAMES, IDE_OPEN_LABEL, PROVIDER_ADAPTERS } from "./provider-adapters.mjs";
 import { createBrainHygiene, readOnlyGitArgs, readOnlyGitOptions } from "./brain-hygiene.mjs";
 import { BRAIN_PROJECTS, createBrainDiscovery, createSharedBrainCache, safeWorkspace } from "./shared-brain-reader.mjs";
 import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
@@ -117,7 +119,8 @@ const AGENT_SECRETS = [
 const COMMAND_WORD = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 const RESERVED_IDS = new Set(["neon", "claude", "codex", "constructor", "prototype"]);
 // Words that already have a meaning (core CLIs) or that would match ordinary shell use.
-const RESERVED_WORDS = new Set(["claude", "codex", "agy", "git", "node", "npm", "npx", "python", "py", "cmd", "powershell", "pwsh", "bash", "sh", "echo", "cd"]);
+const RESERVED_WORDS = new Set(["claude", "codex", "agy", "cursor", "cursor-agent", "code", "antigravity",
+  "git", "node", "npm", "npx", "python", "py", "cmd", "powershell", "pwsh", "bash", "sh", "echo", "cd"]);
 const LOG_DIR = /^[A-Za-z]:[\\/][^<>:"|?*\x00-\x1f]{0,240}$/;
 
 function laneText(value, max) {
@@ -141,7 +144,7 @@ export function parseOfficeAgents(text) {
   for (const raw of list.slice(0, AGENTS_MAX)) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const id = raw.id;
-    if (typeof id !== "string" || !AGENT_ID.test(id) || RESERVED_IDS.has(id) || id.startsWith("model-") || ids.has(id)) continue;
+    if (typeof id !== "string" || !AGENT_ID.test(id) || RESERVED_IDS.has(id) || id === "cursor" || id.startsWith("model-") || ids.has(id)) continue;
     const name = label(raw.name, 32);
     const short = label(raw.short ?? raw.name, 16);
     const role = label(raw.role ?? "Tác nhân ngoài", 24);
@@ -934,6 +937,7 @@ const defaultLedger = createDelegationLedger();
 const defaultRunStarts = new Map();
 const defaultSharedBrain = createSharedBrainCache();
 const defaultAntigravity = createAntigravityActivity();
+const defaultCursor = createCursorActivity();
 const defaultAgents = createOfficeAgents();
 const defaultDiscovery = createBrainDiscovery();
 
@@ -943,7 +947,7 @@ const defaultDiscovery = createBrainDiscovery();
  * A running Claude or Codex role also carries `activity` (one of ACTIVITY_LABELS, never free text) and, when known,
  * `startedAt` (ISO) for the flow map's elapsed timer.
  */
-function projectRoles(project, neon, neonPartial, run, { now, activeMs, agents, processes }) {
+function projectRoles(project, neon, neonPartial, run, { now, activeMs, agents, processes, cursorRole }) {
   const isCodex = (agent) => typeof agent?.agentId === "string" && agent.agentId.startsWith("codex-");
   const running = project.agents.filter((agent) => agent?.state === "running" &&
     (isCodex(agent) || !run.claudeExitedAt || timestampMs(agent.startedAt) > run.claudeExitedAt));
@@ -999,7 +1003,7 @@ function projectRoles(project, neon, neonPartial, run, { now, activeMs, agents, 
   const processEnded = dispatch.live && processes?.gone(dispatch.target, launchMs, !desktopActive);
   if (processEnded) dispatch.live = false;
   const extras = extraRoles({ sessions, coreRunning, dispatch: neonRole.dispatch ? { ...dispatch, agent: dispatchAgent, done: dispatchDone || processEnded } : null,
-    externals: run.externals, agents, now, activeMs, processes });
+    externals: run.externals, agents, now, activeMs, processes, cursorRole });
   return {
     // `partial`: the Antigravity home exists but could not be fully read, so a quiet Neon is unverified.
     neon: { ...neonRole, ...(neonRole.dispatch ? { dispatch } : {}), ...(neonPartial ? { partial: true } : {}) },
@@ -1017,6 +1021,34 @@ const EXTRA_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 const LANE_ACTIVITIES = new Set([...Object.values(ACTIVITY_LABELS), ...Object.values(FOCUS_LABELS)]);
 const isExtraId = (id) => typeof id === "string" && EXTRA_ID.test(id) && !RESERVED_IDS.has(id);
 
+function cursorSignals(id, cursor, sensorSnapshot, processes, now) {
+  const observed = cursor?.projects && Object.hasOwn(cursor.projects, id) ? cursor.projects[id] : undefined;
+  const ides = new Set(sensorSnapshot?.ideByProject?.get(id));
+  if (observed?.ideOpen === true) ides.add("cursor");
+  const presence = Object.keys(IDE_NAMES).filter((ide) => ides.has(ide)).map((ide) => ({ id: ide, name: IDE_NAMES[ide], label: IDE_OPEN_LABEL }));
+  const live = processes?.live.cursor ?? [];
+  const headless = live.filter((proc) => proc.mode === "headless");
+  const cliStart = headless.reduce((first, proc) => proc.startedAtMs > 0 ? Math.min(first || Infinity, proc.startedAtMs) : first, 0);
+  const transcriptStart = timestampMs(observed?.startedAt);
+  const transcriptLast = timestampMs(observed?.lastActivity);
+  const exits = processes?.exits.cursor ?? [];
+  const transcriptExit = observed?.active === true && transcriptStart && !live.length ? exits.reduce((latest, proc) =>
+    proc.startedAtMs > 0 && proc.startedAtMs <= transcriptStart + CLI_SPAWN_GRACE_MS && proc.exitedAtMs >= transcriptLast
+      ? Math.max(latest, proc.exitedAtMs) : latest, 0) : 0;
+  const last = exits.reduce((latest, proc) => proc.mode === "headless" ? Math.max(latest, proc.exitedAtMs) : latest,
+    Math.max(transcriptLast, transcriptExit, cliStart));
+  const transcriptActive = observed?.active === true && !transcriptExit;
+  const active = transcriptActive || headless.length > 0;
+  const startedAt = transcriptActive ? iso(transcriptStart) : iso(cliStart);
+  const label = typeof observed?.activity === "string" ? observed.activity.normalize("NFC") : undefined;
+  const activity = transcriptActive ? fixedActivity(label) : headless.length ? ACTIVITY_LABELS.run : label && fixedActivity(label);
+  const role = active || (last > 0 && now >= last && now - last <= SESSION_RECENT_MS) ? {
+    ...PROVIDER_ADAPTERS.cursor.lane, active, status: active ? "running" : "recent",
+    ...(activity ? { activity } : {}), ...(startedAt ? { startedAt } : {}), ...(last ? { lastActivity: iso(last) } : {}),
+  } : undefined;
+  return { ide: presence.length ? { open: true, ides: presence } : undefined, role };
+}
+
 function laneDispatch(value) {
   if (!value || typeof value.target !== "string" || typeof value.live !== "boolean") return null;
   const { target, live } = value;
@@ -1028,7 +1060,7 @@ function laneDispatch(value) {
 }
 
 // Build the canonical contract from the same evidence as the legacy roles, without changing them.
-function projectLanes(project, registry, { neonReadFailed, registryPartial, sensorPartial, claudeShortEnd, now }) {
+function projectLanes(project, registry, { neonReadFailed, cursorPartial, registryPartial, sensorPartial, claudeShortEnd, now }) {
   const { neon, claude, codex, extras = [] } = project.roles;
   const agentsFailed = project.partial?.includes("agents") === true;
   const transcriptsFailed = project.partial?.includes("transcripts") === true;
@@ -1037,7 +1069,7 @@ function projectLanes(project, registry, { neonReadFailed, registryPartial, sens
   const claudeName = family ? family[0].toUpperCase() + family.slice(1) : "Sonnet";
   const dispatch = laneDispatch(neon.dispatch);
 
-  const lane = (id, kind, provider, name, short, role, source, { active = source.active === true, partial = false, withWorkers = false } = {}) => {
+  const lane = ({ id, kind, provider, name, short, role }, source, { active = source.active === true, partial = false, withWorkers = false } = {}) => {
     const last = parseIsoTimestamp(source.lastActivity);
     const age = now - last;
     const status = active ? "running" : partial ? "unknown" : age >= 0 && age <= SESSION_RECENT_MS ? "recent" : "quiet";
@@ -1052,12 +1084,12 @@ function projectLanes(project, registry, { neonReadFailed, registryPartial, sens
       ...(partial ? { partial: true } : {}) };
   };
   const lanes = [
-    { ...lane("neon", "core", "antigravity", "Antigravity · Neon", "Neon", "Điều phối", { ...neon, activity: neon.focus },
+    { ...lane(PROVIDER_ADAPTERS.antigravity.core, { ...neon, activity: neon.focus },
       { partial: neonReadFailed || neon.partial === true }), ...(dispatch ? { dispatch } : {}) },
-    lane("claude", "core", "claude", `Claude · ${claudeName}`, claudeName, "Lead Coder",
+    lane({ ...PROVIDER_ADAPTERS.claude.core, name: `Claude · ${claudeName}`, short: claudeName },
       !claude.active && claudeShortEnd ? { ...claude, lastActivity: iso(claudeShortEnd) } : claude,
       { active: claude.active || claude.workers > 0, partial: workersPartial || registryPartial || sensorPartial.claude, withWorkers: true }),
-    lane("codex", "core", "codex", "Codex · gpt-6.2-sol", "Codex", "Backend & Audit", codex,
+    lane(PROVIDER_ADAPTERS.codex.core, codex,
       { partial: workersPartial || registryPartial || sensorPartial.codex, withWorkers: true }),
   ];
   for (const extra of extras) {
@@ -1065,14 +1097,20 @@ function projectLanes(project, registry, { neonReadFailed, registryPartial, sens
     const name = laneText(extra.name, 48), short = laneText(extra.short, 16);
     if (!isExtraId(id) || !name || !short) continue;
     // A registry CLI can own a slot-like id; extraRoles already skips registered ids when assigning slots.
-    if (id.startsWith("codex-slot-") && !registry.some((agent) => agent.id === id)) {
-      lanes.push(lane(id, "parallel", "codex", name, short, "Luồng song song", extra, { partial: agentsFailed || sensorPartial.codex }));
+    if (id === "cursor") {
+      lanes.push({ ...extra, ...(cursorPartial ? { partial: true } : {}) });
+    } else if (id.startsWith("codex-slot-") && !registry.some((agent) => agent.id === id)) {
+      lanes.push(lane({ ...PROVIDER_ADAPTERS.codex.parallel, id, name, short }, extra, { partial: agentsFailed || sensorPartial.codex }));
     } else if (id.startsWith("model-")) {
-      lanes.push(lane(id, "model", "codex", name, short, "Model động", extra, { partial: workersPartial || sensorPartial.codex }));
+      lanes.push(lane({ ...PROVIDER_ADAPTERS.codex.model, id, name, short }, extra, { partial: workersPartial || sensorPartial.codex }));
     } else {
-      lanes.push(lane(id, "external", "external", name, short, "Tác nhân ngoài", extra,
+      lanes.push(lane({ ...PROVIDER_ADAPTERS.external.lane, id, name, short }, extra,
         { partial: registryPartial || transcriptsFailed || sensorPartial.extras || neonReadFailed || neon.partial === true }));
     }
+  }
+  // Source health has no running or recent role and does not take an extra role's slot.
+  if (cursorPartial && !lanes.some(({ id }) => id === "cursor")) {
+    lanes.push({ ...PROVIDER_ADAPTERS.cursor.lane, status: "unknown", active: false, partial: true });
   }
   return lanes;
 }
@@ -1081,7 +1119,7 @@ function projectLanes(project, registry, { neonReadFailed, registryPartial, sens
  * Dynamic lanes of one project, with running lanes first. Concurrent Sol slots take capacity in run order and
  * vanish when they stop running. Other lanes keep id order and are dropped after SESSION_RECENT_MS of inactivity.
  */
-function extraRoles({ sessions, coreRunning, dispatch, externals, agents, now, activeMs, processes }) {
+function extraRoles({ sessions, coreRunning, dispatch, externals, agents, now, activeMs, processes, cursorRole }) {
   const lanes = new Map();
   const lane = (identity) => {
     let entry = lanes.get(identity.id);
@@ -1157,12 +1195,13 @@ function extraRoles({ sessions, coreRunning, dispatch, externals, agents, now, a
     touch(entry, { running: true, startedMs: session.startedMs, lastMs: session.lastMs, activity: fixedActivity(session.label) });
     slot++;
   }
-  return [...lanes.values()]
-    .filter((entry) => entry.active || (entry.lastMs > 0 && now - entry.lastMs <= SESSION_RECENT_MS))
+  const eligible = [...lanes.values()].filter((entry) => entry.active || (entry.lastMs > 0 && now - entry.lastMs <= SESSION_RECENT_MS));
+  if (cursorRole) eligible.push(cursorRole);
+  return eligible
     .sort((a, b) => Number(b.active) - Number(a.active) || (a.slot ?? Infinity) - (b.slot ?? Infinity) ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .slice(0, MAX_EXTRAS)
-    .map((entry) => ({ id: entry.id, name: entry.name, short: entry.short, role: entry.role, active: entry.active,
+    .map((entry) => entry.id === "cursor" ? entry : ({ id: entry.id, name: entry.name, short: entry.short, role: entry.role, active: entry.active,
       ...(entry.model ? { model: entry.model } : {}),
       ...(entry.active && entry.activity ? { activity: entry.activity } : {}),
       ...(entry.active && iso(entry.startedMs) ? { startedAt: iso(entry.startedMs) } : {}),
@@ -1200,6 +1239,7 @@ export function watchProjects({
   brainHygiene,
   // Read-only Antigravity (Neon) source: on for the shared default activity, off for injected test instances unless passed in.
   antigravity = activity === defaultActivity ? defaultAntigravity : undefined,
+  cursor = activity === defaultActivity ? defaultCursor : undefined,
   // office-agents.json registry ((now) => entries): on for the shared default activity, off for injected test instances.
   agents = activity === defaultActivity ? defaultAgents : undefined,
   // Shared Brain project discovery ((now) => [{ id, name, root, brain, core? }]): off unless passed in. The live
@@ -1213,7 +1253,7 @@ export function watchProjects({
   let registryPartial = false;
   try {
     const list = agents?.(now);
-    if (Array.isArray(list)) registry = list;
+    if (Array.isArray(list)) registry = list.filter((agent) => agent.id !== "cursor");
     registryPartial = Boolean(agents) && (!Array.isArray(list) || agents.partial === true);
   } catch { registryPartial = true; }
   let state = watchState.get(activity);
@@ -1270,6 +1310,15 @@ export function watchProjects({
   } catch { neonReadFailed = true; }
   const neonByProject = neon?.projects && typeof neon.projects === "object" ? neon.projects : {};
   const neonPartial = neon?.partial === true;
+  const sensorSnapshot = hasSample ? snapshot : undefined;
+  let cursorActivity;
+  let cursorPartial = false;
+  try {
+    cursorActivity = cursor?.({ roots: watchedRoots, now, activeMs, caseInsensitive,
+      ideHosts: sensorSnapshot?.ideHosts, ideByProject: sensorSnapshot?.ideByProject,
+      cursorHasExplicitWorkspace: sensorSnapshot?.cursorHasExplicitWorkspace });
+    cursorPartial = cursorActivity?.partial === true;
+  } catch { cursorPartial = true; }
   const projects = {};
   const activeStarts = new Map();
   const shortRunsByProject = new Map();
@@ -1293,9 +1342,11 @@ export function watchProjects({
       } catch { /* hygiene is independent of the other sources */ }
     }
     // Additive role summary for the flow map; derived after every other field, never feeding back into them.
+    const cursor = cursorSignals(id, cursorActivity, sensorSnapshot, processes, now);
+    if (cursor.ide) projects[id].ide = cursor.ide;
     projects[id].roles = projectRoles(projects[id], Object.hasOwn(neonByProject, id) ? neonByProject[id] : null, neonPartial, watched.run,
-      { now, activeMs, agents: registry, processes });
-    projects[id].lanes = projectLanes(projects[id], registry, { neonReadFailed, registryPartial, sensorPartial,
+      { now, activeMs, agents: registry, processes, cursorRole: cursor.role });
+    projects[id].lanes = projectLanes(projects[id], registry, { neonReadFailed, cursorPartial, registryPartial, sensorPartial,
       claudeShortEnd: watched.run.claudeShortEnd, now });
   }
   // Only readable active sessions from this poll survive, at most MAX_SESSIONS per watched project.
@@ -1318,9 +1369,10 @@ export function watchProjects({
 }
 
 // One handle per source. Until a directory exists, watch the nearest existing ancestor for its next component.
-function watchSources(sources, signal, notify) {
+function watchSources(sources, signal, notify, cursor) {
   let timer;
   const changed = new Set();
+  const cursorSources = new Map();
   const wake = (source) => {
     if (signal.aborted) return;
     changed.add(source);
@@ -1336,11 +1388,24 @@ function watchSources(sources, signal, notify) {
   const bind = (source) => {
     let directory = source.directory;
     let name = source.name;
-    let recursive = !name;
+    let recursive = !source.cursorRoot && !name;
     for (;;) {
-      if (source.handle && source.watching === directory) return;
       try {
-        const handle = watch(directory, { signal, recursive, persistent: false }, (event, file) => {
+        let target = directory;
+        if (source.cursorRoot) {
+          // Only the immediate parent may watch for creation of the absent Cursor base, by name.
+          target = source.discover && directory === dirname(source.cursorRoot) ? realpathSync(directory)
+            : containedCursorPath(realpathSync(source.cursorRoot), directory, undefined, source.cursorRoot);
+          if (!target) {
+            const previous = source.handle;
+            source.handle = undefined;
+            previous?.close();
+            source.retryAt = Date.now() + SSE_TICK_MS;
+            return;
+          }
+        }
+        if (source.handle && source.watching === directory && source.target === target) return;
+        const handle = watch(target, { signal, recursive, persistent: false }, (event, file) => {
           if (name && file && pathIdentity(file) !== pathIdentity(name)) return;
           if (event === "rename" && !name && (!file || pathIdentity(file) === pathIdentity(basename(directory)))) {
             source.handle = undefined;
@@ -1357,7 +1422,7 @@ function watchSources(sources, signal, notify) {
         handle.on("error", () => { disconnected(); handle.close(); });
         handle.on("close", disconnected);
         const previous = source.handle;
-        Object.assign(source, { handle, watching: directory, retryAt: 0 });
+        Object.assign(source, { handle, watching: directory, target, retryAt: 0 });
         previous?.close();
         return;
       } catch (error) {
@@ -1367,17 +1432,30 @@ function watchSources(sources, signal, notify) {
           source.retryAt = Date.now() + SSE_TICK_MS;
           return;
         }
-        if (parent === directory) return;
+        if (parent === directory || (source.cursorRoot && (!source.discover || directory === dirname(source.cursorRoot)))) return;
         name = basename(directory);
         directory = parent;
         recursive = false;
       }
     }
   };
-  const refresh = () => {
+  const refresh = (updateCursor = false) => {
     if (signal.aborted) return;
-    for (const source of sources) {
-      if ((!source.handle || source.watching !== source.directory) && !(source.retryAt > Date.now())) bind(source);
+    if (updateCursor && cursor?.root && cursor.watchDirectories) {
+      const directories = new Set(cursor.watchDirectories());
+      for (const [directory, source] of cursorSources) {
+        if (directories.has(directory)) continue;
+        const handle = source.handle;
+        source.handle = undefined;
+        handle?.close();
+        cursorSources.delete(directory);
+      }
+      for (const directory of directories) if (!cursorSources.has(directory)) {
+        cursorSources.set(directory, { directory, cursorRoot: cursor.root, invalidate: () => cursor.invalidate?.() });
+      }
+    }
+    for (const source of [...sources, ...cursorSources.values()]) {
+      if ((source.cursorRoot || !source.handle || source.watching !== source.directory) && !(source.retryAt > Date.now())) bind(source);
     }
   };
   signal.addEventListener("abort", () => { clearTimeout(timer); changed.clear(); }, { once: true });
@@ -1405,18 +1483,24 @@ export function sessionWatch(options = {}) {
       const claudeHome = options.claudeHome ?? (process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
       const codex = options.codex === undefined && activity === defaultActivity ? defaultCodex : options.codex;
       const antigravity = options.antigravity === undefined && activity === defaultActivity ? defaultAntigravity : options.antigravity;
+      const cursor = options.cursor === undefined && activity === defaultActivity ? defaultCursor : options.cursor;
       const agents = options.agents === undefined && activity === defaultActivity ? defaultAgents : options.agents;
       const refreshWatches = server.httpServer ? watchSources([
         { directory: resolve(claudeHome, "projects") },
         codex?.home && { directory: resolve(codex.home, "sessions"), invalidate: () => codex.invalidate?.() },
         antigravity?.root && { directory: resolve(antigravity.root, "brain"), invalidate: () => antigravity.invalidate?.() },
+        cursor?.root && { directory: resolve(cursor.root, "projects"), cursorRoot: cursor.root, discover: true, invalidate: () => cursor.invalidate?.() },
         agents?.file && { directory: dirname(resolve(agents.file)), name: basename(agents.file), invalidate: () => agents.invalidate?.() },
-      ].filter(Boolean), fileController.signal, notify) : undefined;
+      ].filter(Boolean), fileController.signal, notify, cursor) : undefined;
       const worktrees = options.listWorktrees ?? createWorktreeCache({ onChange: notify, signal: worktreeController.signal });
       const hygiene = options.brainHygiene === undefined && server.httpServer && !options.roots
         ? createBrainHygiene({ onChange: notify }) : options.brainHygiene;
-      const read = (query = {}) => watchProjects({ discover: defaultDiscovery, ...options, runStarts,
-        listWorktrees: worktrees, processSensor: sensor, brainHygiene: hygiene, ...query });
+      const read = (query = {}) => {
+        const payload = watchProjects({ discover: defaultDiscovery, ...options, runStarts,
+          listWorktrees: worktrees, processSensor: sensor, brainHygiene: hygiene, ...query });
+        refreshWatches?.(true);
+        return payload;
+      };
       // Each static root gets a head start. Newly discovered roots refresh on their first read.
       if (!options.listWorktrees) for (const root of (options.roots ?? watchRoots).values()) worktrees(root, options.now);
 
@@ -1461,7 +1545,6 @@ export function sessionWatch(options = {}) {
       };
       const tick = () => {
         if (closed || !clients.size) return;
-        refreshWatches?.();
         const payload = read();
         const key = fingerprint(payload);
         const now = Date.now();
@@ -1524,6 +1607,7 @@ export function sessionWatch(options = {}) {
         if (closed) return;
         closed = true;
         fileController.abort();
+        cursor?.close?.();
         worktreeController.abort();
         hygiene?.close?.();
         clearTimeout(pollLease);

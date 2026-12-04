@@ -8,6 +8,9 @@ const SOURCES: readonly unknown[] = ["agents", "transcripts"];
 
 /** "partial": a source could not be read and nothing positive was seen, so quiet is not verified. */
 export type DeskState = "quiet" | "recent" | "running" | "partial";
+const IDE_NAMES = { antigravity: "Antigravity", cursor: "Cursor", vscode: "VS Code" } as const;
+type IdeId = keyof typeof IDE_NAMES;
+export type IdePresence = { id: IdeId; name: typeof IDE_NAMES[IdeId]; label: "Đang mở IDE" };
 export type Desk = {
   state: DeskState;
   recent: boolean;
@@ -18,7 +21,7 @@ export type Desk = {
   /** null = the transcript source failed and saw nothing, so zero is not verified. */
   delegations: number | null;
   /** Present only when a source failed. */
-  partial?: { agents: boolean; transcripts: boolean };
+  partial?: { agents: boolean; transcripts: boolean; cursor?: true };
   /** Present only when a positive count came from a healthy source while another contributing source failed: the count is a lower bound. */
   atLeast?: { workers: boolean; delegations: boolean };
   /** The project's newest delegation, as supplied by the watcher (merged `lastDelegation` contract); absent when none or malformed. */
@@ -30,6 +33,8 @@ export type Desk = {
   roles?: Roles;
   /** Canonical per-project lanes. Absent on older watcher payloads. */
   lanes?: Lane[];
+  /** Open workspaces are display metadata independent of agent activity. */
+  ide?: { open: true; ides: IdePresence[] };
 };
 /**
  * Times are epoch ms. `dispatch` is Neon's latest Claude/Codex launch seen in its own transcript. `partial`: the
@@ -39,13 +44,13 @@ export type Desk = {
 export type NeonRole = { active: boolean; lastActivityAt?: number; startedAt?: number; focus?: string; dispatch?: { target: string; label: string; live: boolean; launchedAt?: number }; partial?: true };
 /** `activity` is one of WORKER_ACTIVITIES; `startedAt` (epoch ms) is when the current run began; `model` an allowlisted model name. All optional. */
 export type WorkerRole = { active: boolean; workers: number; lastActivityAt?: number; activity?: string; startedAt?: number; model?: string };
-/** A dynamic agent lane (a non-sol Codex model or an office-agents.json CLI) on one project. */
+/** A dynamic agent lane on one project. */
 export type ExtraRole = { id: string; name: string; short: string; role: string; active: boolean; model?: string; activity?: string; startedAt?: number; lastActivityAt?: number };
 export type Roles = { neon: NeonRole; claude: WorkerRole; codex: WorkerRole; extras?: ExtraRole[] };
 export type Lane = {
   id: string;
-  kind: "core" | "parallel" | "model" | "external";
-  provider: "antigravity" | "claude" | "codex" | "external";
+  kind: "core" | "parallel" | "model" | "external" | "ide";
+  provider: "antigravity" | "claude" | "codex" | "external" | "cursor";
   name: string;
   short: string;
   role: string;
@@ -130,8 +135,11 @@ function extraRole(value: unknown): ExtraRole | null {
   if (!v || typeof v !== "object" || Array.isArray(v) || !isExtraId(v.id) || typeof v.active !== "boolean") return null;
   const name = laneText(v.name, 48), short = laneText(v.short, 16), role = laneText(v.role, 24);
   if (!name || !short || !role) return null;
+  const cursor = v.id === "cursor";
+  if (cursor && (name !== "Cursor · Agent" || short !== "Cursor" || role !== "IDE Agent")) return null;
   const last = roleTime(v.lastActivity);
-  return { id: v.id, name, short, role, active: v.active, ...optionalModel(v.model), ...optionalActivity(v.activity), ...optionalTime(v.startedAt),
+  return { id: v.id, name, short, role, active: v.active, ...(!cursor ? optionalModel(v.model) : {}), ...optionalActivity(v.activity),
+    ...(!cursor || v.active ? optionalTime(v.startedAt) : {}),
     ...(typeof last === "number" ? { lastActivityAt: last } : {}) };
 }
 function extraRoles(value: unknown): ExtraRole[] {
@@ -179,6 +187,7 @@ const DYNAMIC_LANES = {
   parallel: { provider: "codex", role: "Luồng song song" },
   model: { provider: "codex", role: "Model động" },
   external: { provider: "external", role: "Tác nhân ngoài" },
+  ide: { provider: "cursor", role: "IDE Agent" },
 } as const;
 const LANE_STATUSES: readonly Lane["status"][] = ["running", "recent", "quiet", "unknown"];
 
@@ -187,6 +196,23 @@ function laneRecord(value: unknown): Record<string, unknown> | null {
   const proto = Object.getPrototypeOf(value);
   return (proto === Object.prototype || proto === null) && !Object.keys(value).some((key) => PROTOTYPE_KEYS.has(key))
     ? value as Record<string, unknown> : null;
+}
+
+function idePresence(value: unknown): Desk["ide"] {
+  const v = laneRecord(value);
+  if (!v || v.open !== true || !Array.isArray(v.ides)) return undefined;
+  const ides = new Map<IdeId, IdePresence>();
+  for (const item of v.ides) {
+    const record = laneRecord(item);
+    const id = nfc(record?.id) as IdeId | undefined;
+    if (!id || !Object.hasOwn(IDE_NAMES, id) || ides.has(id)) continue;
+    const name = IDE_NAMES[id];
+    if (nfc(record?.name) === name && nfc(record?.label) === "Đang mở IDE") {
+      ides.set(id, { id, name, label: "Đang mở IDE" });
+    }
+    if (ides.size === Object.keys(IDE_NAMES).length) break;
+  }
+  return ides.size ? { open: true, ides: [...ides.values()].sort((a, b) => a.id < b.id ? -1 : 1) } : undefined;
 }
 
 function canonicalDispatch(value: unknown): Lane["dispatch"] {
@@ -209,13 +235,17 @@ function canonicalLane(value: unknown): Lane | null {
   if ((kind === "model") !== id.startsWith("model-") || (kind === "parallel" && !id.startsWith("codex-slot-"))) return null;
   const name = laneText(nfc(v.name), 48), short = laneText(nfc(v.short), 16);
   if (!name || !short) return null;
+  if ((kind === "ide") !== (id === "cursor") || (kind === "ide" &&
+      (name !== "Cursor · Agent" || short !== "Cursor" ||
+        (status !== "running" && status !== "recent" && !(status === "unknown" && v.partial === true))))) return null;
   const activity = nfc(v.activity);
   const last = roleTime(v.lastActivity);
   const workers = v.workers;
   const dispatch = id === "neon" ? canonicalDispatch(v.dispatch) : undefined;
   return { id, kind, provider: expected.provider, name, short, role: expected.role, status, active,
     ...((id === "claude" || id === "codex") && typeof workers === "number" && Number.isInteger(workers) && workers >= 0 && workers <= MAX_ROLE_WORKERS ? { workers } : {}),
-    ...optionalModel(v.model), ...(activity && (WORKER_ACTIVITIES.includes(activity) || NEON_FOCUS.includes(activity)) ? { activity } : {}),
+    ...(kind !== "ide" ? optionalModel(v.model) : {}),
+    ...(activity && (WORKER_ACTIVITIES.includes(activity) || (kind !== "ide" && NEON_FOCUS.includes(activity))) ? { activity } : {}),
     ...(active ? optionalTime(v.startedAt) : {}), ...(typeof last === "number" ? { lastActivityAt: last } : {}),
     ...(v.partial === true ? { partial: true as const } : {}), ...(dispatch ? { dispatch } : {}) };
 }
@@ -227,8 +257,10 @@ function canonicalLanes(value: unknown): Lane[] | undefined {
   let extras = 0;
   for (const item of value) {
     const lane = canonicalLane(item);
-    if (!lane || ids.has(lane.id) || (lane.kind !== "core" && extras >= MAX_EXTRAS)) continue;
-    if (lane.kind !== "core") extras++;
+    if (!lane || ids.has(lane.id)) continue;
+    const takesSlot = lane.kind !== "core" && !(lane.kind === "ide" && lane.status === "unknown");
+    if (takesSlot && extras >= MAX_EXTRAS) continue;
+    if (takesSlot) extras++;
     ids.add(lane.id);
     out.push(lane);
   }
@@ -469,7 +501,9 @@ function deskOf(project: unknown): Desk | null {
   // Positive activity from a healthy source always shows; only an unverified zero becomes unknown.
   const workers = seenWorkers === 0 && agentsFailed ? null : seenWorkers;
   const runningDelegations = seenDelegations === 0 && transcriptsFailed ? null : seenDelegations;
-  const partialDesk = agentsFailed || transcriptsFailed;
+  const lanes = canonicalLanes((project as { lanes?: unknown }).lanes);
+  const cursorFailed = lanes?.some((lane) => lane.kind === "ide" && lane.partial === true);
+  const partialDesk = agentsFailed || transcriptsFailed || cursorFailed;
   const atLeast = { workers: Boolean(seenWorkers) && agentsFailed, delegations: seenDelegations > 0 && transcriptsFailed };
   const state: DeskState = seenWorkers || seenDelegations ? "running" : claude.active ? "recent" : partialDesk ? "partial" : "quiet";
   const lastActivity = parseIsoTimestamp(claude.lastActivity);
@@ -477,13 +511,14 @@ function deskOf(project: unknown): Desk | null {
   const brain = brainNote((project as { sharedBrain?: unknown }).sharedBrain);
   const hygiene = brainHygiene((project as { brainHygiene?: unknown }).brainHygiene);
   const role = roles((project as { roles?: unknown }).roles);
-  const lanes = canonicalLanes((project as { lanes?: unknown }).lanes);
+  const ide = idePresence((project as { ide?: unknown }).ide);
   return { state, recent: claude.active, ...(Number.isFinite(lastActivity) ? { lastActivityAt: lastActivity } : {}), workers, delegations: runningDelegations,
     ...(last ? { lastDelegation: last } : {}),
     ...(brain ? { sharedBrain: brain } : {}),
     ...(hygiene ? { brainHygiene: hygiene } : {}),
     ...(role ? { roles: role } : {}),
     ...(lanes ? { lanes } : {}),
-    ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed } } : {}),
+    ...(ide ? { ide } : {}),
+    ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed, ...(cursorFailed ? { cursor: true as const } : {}) } } : {}),
     ...(atLeast.workers || atLeast.delegations ? { atLeast } : {}) };
 }

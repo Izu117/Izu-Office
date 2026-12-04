@@ -132,7 +132,8 @@ const navButtons = new Map<string, HTMLButtonElement>();
 function addNavButton(room: RoomConfig): void {
   const indicator = el("span", { class: "board-indicator", attrs: { "aria-hidden": "true" }, data: { tone: "unknown" } });
   const label = el("span", { class: "board-room-state" });
-  const button = el("button", { attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: room.id } }, indicator, el("span", { class: "board-room-name", text: room.name }), label);
+  const ide = el("span", { class: "board-ide-pill", attrs: { hidden: "" } });
+  const button = el("button", { attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: room.id } }, indicator, el("span", { class: "board-room-name", text: room.name }), label, ide);
   roomsBox.append(button);
   navButtons.set(room.id, button);
 }
@@ -391,6 +392,11 @@ function paintView(view: BoardView): void {
     const indicator = button.querySelector<HTMLElement>(".board-indicator")!;
     if (indicator.dataset.tone !== project.tone) indicator.dataset.tone = project.tone;
     setText(button.querySelector<HTMLElement>(".board-room-state")!, project.label);
+    const ide = button.querySelector<HTMLElement>(".board-ide-pill")!;
+    ide.hidden = !project.ideLabel;
+    setText(ide, project.ideLabel ?? "");
+    // The pill may be ellipsized in a narrow column; the tooltip keeps every name.
+    if (ide.title !== (project.ideLabel ?? "")) ide.title = project.ideLabel ?? "";
   }
   const key = JSON.stringify([view.active, view.activeSummary, view.activeEmpty, view.handoffs, view.handoffEmpty]);
   if (key === lastView) return;

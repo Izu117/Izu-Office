@@ -8,7 +8,8 @@ import { activeRoles, connectionText, deskFacts, handoffStatus, roomState, state
  * The global lists never depend on which project is selected.
  */
 export type Tone = "running" | "recent" | "quiet" | "unknown";
-export type BoardProject = { id: string; name: string; label: string; tone: Tone };
+/** `ideLabel`: an open workspace on current data. Display only; it never counts as activity. */
+export type BoardProject = { id: string; name: string; label: string; tone: Tone; ideLabel?: string };
 export type BoardActive = { id: string; name: string; label: string };
 export type HandoffTone = "running" | "completed" | "failed" | "unknown";
 export type BoardHandoff = { id: string; name: string; route: string; launched: string; status: string; tone: HandoffTone };
@@ -32,6 +33,11 @@ const toneOf = (state: RoomState): Tone => (state === "running" ? "running" : st
 /** The rooms that are projects. The unassigned workshop has no project and never appears on the board. */
 export const boardRooms = (list: readonly RoomConfig[] = rooms): RoomConfig[] => list.filter((room) => room.watchKey);
 
+/** Names of the IDEs holding this project open; empty unless the data is current. */
+export const openIdes = (connection: Connection, desk: Desk | undefined): string[] =>
+  connection === "connected" && desk?.ide?.open === true ? desk.ide.ides.map((item) => item.name) : [];
+export const ideLabelOf = (names: readonly string[]): { ideLabel?: string } => (names.length ? { ideLabel: "Mở IDE · " + names.join(", ") } : {});
+
 function projectHandoff(room: RoomConfig, desk: Desk | undefined, connection: Connection, now: number): BoardHandoff | null {
   const last = desk?.lastDelegation;
   const roles = deskRoles(desk);
@@ -54,7 +60,8 @@ function projectHandoff(room: RoomConfig, desk: Desk | undefined, connection: Co
 export function boardView(connection: Connection, snapshot: OfficeSnapshot | null, now: number, list: readonly RoomConfig[] = rooms): BoardView {
   const watched = boardRooms(list);
   const states = watched.map((room) => roomState(room, connection, snapshot));
-  const projects = watched.map((room, i) => ({ id: room.id, name: room.name, label: stateLine(room, connection, snapshot), tone: toneOf(states[i]) }));
+  const projects = watched.map((room, i): BoardProject => ({ id: room.id, name: room.name, label: stateLine(room, connection, snapshot), tone: toneOf(states[i]),
+    ...ideLabelOf(openIdes(connection, snapshot?.desks[room.watchKey!])) }));
   const active = watched.flatMap((room, i) => (states[i] === "running" ? [{ id: room.id, name: room.name, label: stateLine(room, connection, snapshot) }] : []));
   // Incomplete sources come from the desks' own partial flags, whatever the desk state: a recent or running desk can still have a failed source.
   const flags = watched.map((room) => snapshot?.desks[room.watchKey!]?.partial);
@@ -116,6 +123,8 @@ export function projectDetail(room: RoomConfig, connection: Connection, snapshot
     const summary = activeRoles(deskRoles(desk)).map(({ short, activity }) => activity ? `${short} (${activity})` : short).join(" · ");
     if (summary) rows.unshift(["Agent đang chạy", summary]);
   }
+  const ides = openIdes(connection, desk);
+  if (ides.length) rows.push(["IDE đang mở", ides.join(" · ")]);
   const note = desk?.sharedBrain;
   const hygiene = desk?.brainHygiene;
   const brain = note || hygiene ? {

@@ -159,6 +159,8 @@
 .flow-node[data-tone="unknown"] .flow-node-lamp { stroke:var(--stale); stroke-dasharray:2 2; }
 .flow-gate rect { fill:var(--warn-bg); stroke:var(--neon-hi); stroke-width:1; }
 .flow-gate text { fill:var(--amber); font-size:11.5px; font-weight:700; }
+/* "Đang mở IDE" presence on the desktop project node: muted ink in every tone, static, never a running signal. */
+.flow-project-ide { fill:var(--quiet); font-size:11.5px; font-weight:600; }
 
 /* Narrow screens: a stacked strip and cards replace the schematic. */
 .flow-strip, .flow-cards { display:none; }
@@ -177,7 +179,7 @@
 .flow-card { width:100%; min-width:0; display:grid; grid-template-columns:auto minmax(0, 1fr); column-gap:10px; align-items:center; padding:10px 14px; border:1px solid var(--rule); border-radius:5px; background:var(--surface); text-align:left; }
 .flow-card > :not(.flow-card-lamp) { grid-column:2; overflow-wrap:anywhere; }
 .flow-card:hover, .flow-card[aria-pressed="true"] { background:var(--active); border-color:var(--line); }
-.flow-card-lamp { grid-row:1 / span 4; width:9px; height:9px; border:1px solid var(--dot); border-radius:50%; }
+.flow-card-lamp { grid-row:1 / span 5; width:9px; height:9px; border:1px solid var(--dot); border-radius:50%; }
 .flow-card[data-tone="running"] .flow-card-lamp { background:var(--claude); border-color:var(--claude); }
 .flow-card[data-tone="recent"] .flow-card-lamp { background:var(--recent); border-color:var(--recent-rule); }
 .flow-card[data-tone="unknown"] .flow-card-lamp { border-style:dashed; border-color:var(--stale); }
@@ -186,6 +188,9 @@
 .flow-card[data-tone="running"] .flow-card-route { color:var(--claude-ink); font-weight:600; }
 .flow-card-gate { justify-self:start; margin-top:4px; padding:1px 8px; border:1px solid var(--neon-hi); border-radius:4px; background:var(--warn-bg); color:var(--amber); font-size:13px; font-weight:650; }
 .flow-card-gate[hidden] { display:none; }
+/* "Đang mở IDE" presence: neutral and static, never a running signal. */
+.flow-card-ide { justify-self:start; margin-top:4px; padding:1px 8px; border:1px solid var(--rule); border-radius:4px; background:var(--surface); color:var(--quiet); font-size:13px; font-weight:600; }
+.flow-card-ide[hidden] { display:none; }
 
 @media (max-width:1400px) {
   .board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 300px; }

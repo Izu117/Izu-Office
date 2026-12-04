@@ -338,3 +338,46 @@ test("the board is the only view, read-only, one poller, and the pulse respects 
   assert.ok(guarded, "the pulse is declared only where motion is allowed");
   assert.equal(css.includes("transition"), false);
 });
+
+const openIde = (...ids) => ({ open: true, ides: ids.map((id) => ({ id, name: { cursor: "Cursor", vscode: "VS Code" }[id], label: "Đang mở IDE" })) });
+const cursorLane = { id: "cursor", kind: "ide", provider: "cursor", name: "Cursor · Agent", short: "Cursor", role: "IDE Agent",
+  status: "running", active: true, activity: "Đang sửa mã", startedAt: "2026-11-19T07:39:00Z", lastActivity: "2026-11-19T07:39:50Z" };
+
+test("an open IDE on a quiet project is shown as presence only, never as running", () => {
+  const snapshot = snap({ izu: { ide: openIde("cursor", "vscode") } });
+  const view = boardView("connected", snapshot, NOW);
+  const izu = view.projects.find((item) => item.id === "izu");
+  assert.equal(izu.ideLabel, "Mở IDE · Cursor, VS Code");
+  assert.equal(izu.tone, "quiet");
+  assert.deepEqual(view.active, []);
+  assert.equal(view.activeSummary, "Không có dự án đang chạy");
+  assert.deepEqual({ ...view, projects: view.projects.map(({ ideLabel, ...rest }) => rest) }, boardView("connected", snap({}), NOW), "nothing else changes");
+  const detail = projectDetail(room("izu"), "connected", snapshot, NOW);
+  assert.equal(Object.fromEntries(detail.rows)["IDE đang mở"], "Cursor · VS Code");
+  assert.equal(detail.tone, "quiet");
+  assert.equal(Object.hasOwn(Object.fromEntries(detail.rows), "Agent đang chạy"), false);
+  assert.equal(view.projects.filter((item) => "ideLabel" in item).length, 1, "no other project borrows it");
+});
+
+test("data that is not current hides the open IDE", () => {
+  const snapshot = snap({ izu: { ide: openIde("cursor") } });
+  for (const connection of ["stale", "unavailable", "connecting"]) {
+    assert.equal(boardView(connection, snapshot, NOW).projects.some((item) => "ideLabel" in item), false, connection);
+    assert.equal(projectDetail(room("izu"), connection, snapshot, NOW).rows.some(([term]) => term === "IDE đang mở"), false, connection);
+  }
+});
+
+test("a running Cursor lane makes the project active on the board", () => {
+  const view = boardView("connected", snap({ izu: { lanes: [cursorLane], ide: openIde("cursor") } }), NOW);
+  assert.deepEqual(view.active.map(({ id, label }) => [id, label]), [["izu", "Cursor đang chạy"]]);
+  assert.equal(view.projects.find((item) => item.id === "izu").tone, "running");
+});
+
+test("the IDE pill is static, neutral and written as text", () => {
+  const source = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");
+  assert.match(source, /setText\(ide, project\.ideLabel \?\? ""\)/);
+  const css = readFileSync(new URL("../src/office-board.css", import.meta.url), "utf8");
+  const rules = css.match(/\.board-ide-pill[^{]*\{[^}]*\}/g);
+  assert.ok(rules.some((rule) => /\[hidden\][^{]*\{ display:none; \}/.test(rule)));
+  assert.doesNotMatch(rules.join(""), /green|amber|shadow|animation/);
+});

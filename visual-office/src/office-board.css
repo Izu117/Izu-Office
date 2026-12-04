@@ -59,14 +59,18 @@ body.office-board {
 .board-layout { display:grid; grid-template-columns:270px minmax(0, 1fr) 425px; gap:44px; margin-top:46px; padding-top:34px; border-top:2px solid var(--ink); align-items:start; }
 .board-layout > * { min-width:0; }
 .board-rooms { display:grid; gap:7px; margin-top:20px; }
-.board-rooms button { width:100%; border:1px solid transparent; border-radius:5px; text-align:left; background:transparent; padding:8px 14px; min-height:56px; display:grid; grid-template-columns:auto 1fr; column-gap:10px; align-items:center; }
+.board-rooms button { width:100%; border:1px solid transparent; border-radius:5px; text-align:left; background:transparent; padding:4px 14px; min-height:74px; display:grid; grid-template-columns:auto minmax(0, 1fr); column-gap:10px; align-items:center; align-content:center; }
 .board-rooms button:hover, .board-rooms button[aria-pressed="true"] { background:var(--active); border-color:var(--line); }
 .board-indicator { grid-row:1 / span 2; width:9px; height:9px; border:1px solid var(--dot); border-radius:50%; }
 .board-indicator[data-tone="running"] { background:var(--green); border-color:var(--green); }
 .board-indicator[data-tone="recent"] { background:var(--recent); border-color:var(--recent-rule); }
 .board-indicator[data-tone="unknown"] { border-style:dashed; border-color:var(--stale); }
-.board-room-name { font-weight:600; }
+.board-room-name { font-weight:600; line-height:1.35; }
 .board-room-state { color:var(--quiet); font-size:14px; line-height:1.3; }
+/* "Đang mở IDE" presence: neutral and static, never a running signal. One line inside the button's reserved height, so it
+   appearing or leaving does not resize a button whose state line fits on one line. */
+.board-ide-pill { grid-column:2; justify-self:start; max-width:100%; margin-top:3px; padding:0 7px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:1px solid var(--rule); border-radius:4px; background:var(--surface); color:var(--quiet); font-size:12px; font-weight:600; line-height:16px; }
+.board-ide-pill[hidden] { display:none; }
 
 .board-section-heading { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:8px 24px; margin-bottom:19px; }
 .board-active { display:grid; gap:14px; }

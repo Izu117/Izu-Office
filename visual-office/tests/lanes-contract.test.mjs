@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { EXEC_LIVE_MS, SESSION_RECENT_MS } from "../codex-activity.mjs";
+import { createCursorActivity } from "../cursor-activity.mjs";
+import { createProcessSensor } from "../process-sensor.mjs";
 import { watchProjects, watchRoots } from "../session-watch.mjs";
-import { officeSnapshot } from "../src/office-snapshot.ts";
+import { boardView } from "../src/board-model.ts";
+import { flowMapModel, WATCHDOG_MS } from "../src/flow-map-model.ts";
+import { deskRoles, officeSnapshot, unverifiedLanes } from "../src/office-snapshot.ts";
+import { activeRoles, roomState } from "../src/studio-live.ts";
 import { coreHealthy, iso, multiProjectWorktrees, multiProvider, parallelLanes, SENTINELS, shortRun, stalePartial, unicodeLanes } from "./fixtures/synthetic-watch-fixtures.mjs";
 
 const ids = (lanes) => lanes.map((lane) => lane.id);
@@ -22,6 +31,177 @@ const noLeak = (value) => {
   const json = JSON.stringify(value);
   for (const sentinel of SENTINELS) assert.ok(!json.includes(JSON.stringify(sentinel).slice(1, -1)), "private fixture text leaked");
 };
+
+test("lanes: live IDE presence stays quiet, while transcript and CLI runs reach lanes and legacy extras", async (t) => {
+  const w = fixture(t, coreHealthy);
+  const root = join(w.dir, "cursor"), cursorAppData = join(w.dir, "app-data");
+  const storage = join(cursorAppData, "User", "workspaceStorage", "fake-hash");
+  mkdirSync(storage, { recursive: true });
+  const workspace = join(storage, "workspace.json");
+  writeFileSync(workspace, JSON.stringify({ folder: "file:///G%3A/Synthetic/Idle" }));
+  utimesSync(workspace, new Date(w.now), new Date(w.now));
+  const db = join(storage, "state.vscdb");
+  writeFileSync(db, "synthetic mtime fixture");
+  utimesSync(db, new Date(w.now), new Date(w.now));
+  const cursor = createCursorActivity({ root, cursorAppData });
+  t.after(cursor.close);
+  const processRow = (pid, app, args = "", at = w.now - WATCHDOG_MS - 1) => ({
+    ProcessId: pid, Name: `${app}.exe`, CommandLine: `${app}.exe ${args}`, CreationDate: iso(at),
+  });
+  const onlyIdes = [processRow(1, "Cursor"), processRow(2, "Code", '--folder-uri="file:///G:/Synthetic/Idle"'),
+    processRow(3, "Antigravity", '"G:\\Synthetic\\Idle"')];
+  const interactive = processRow(4, "cursor-agent", '--workspace="G:\\Synthetic\\Idle"', w.now - 360_001);
+  let records = [...onlyIdes, interactive];
+  let now = w.now;
+  const processSensor = createProcessSensor({ platform: "win32", clock: () => now, refreshMs: 1,
+    exec: (_file, _args, _opts, done) => done(null, JSON.stringify(records)) });
+  t.after(() => processSensor.close());
+  const poll = () => w.poll(now, { cursor, processSensor });
+  poll();
+  await setImmediate();
+  const wireIdle = poll();
+  const ide = { open: true, ides: [
+    { id: "antigravity", name: "Antigravity", label: "Đang mở IDE" },
+    { id: "cursor", name: "Cursor", label: "Đang mở IDE" },
+    { id: "vscode", name: "VS Code", label: "Đang mở IDE" },
+  ] };
+  const project = wireIdle.projects.cotk;
+  assert.deepEqual(project.ide, ide);
+  assert.equal(wireIdle.projects.hoc.ide, undefined);
+  assert.deepEqual(ids(project.lanes), core);
+  assert.ok(project.lanes.every((lane) => lane.status === "quiet" && !lane.active && !lane.startedAt));
+  assert.equal(project.roles.extras, undefined);
+  const idle = w.snapshot(wireIdle);
+  const room = { id: "cotk", name: "Fixture", watchKey: "cotk" };
+  assert.deepEqual(idle.desks.cotk.ide, ide);
+  assert.equal(idle.desks.cotk.state, "quiet");
+  assert.equal(roomState(room, "connected", idle), "quiet");
+  assert.deepEqual(activeRoles(deskRoles(idle.desks.cotk)), []);
+  assert.deepEqual(boardView("connected", idle, now, [room]).active, []);
+  const map = flowMapModel("connected", idle, now, {}, [room]);
+  assert.deepEqual(map.projects[0].activeAgents, []);
+  assert.ok(map.agents.every((agent) => agent.count === 0 && !agent.watchdog));
+  assert.ok(map.links.every((link) => link.state !== "running" && !link.watchdog));
+
+  const transcriptDir = join(root, "projects", "G--Synthetic-Idle", "agent-transcripts");
+  const transcript = join(transcriptDir, "synthetic.jsonl");
+  mkdirSync(transcriptDir, { recursive: true });
+  const rows = [
+    { timestamp: iso(now - 200), type: "turn_start", cwd: String.raw`G:\Synthetic\Idle` },
+    { timestamp: iso(now), type: "tool_call", name: "Edit", args: { command: SENTINELS.join(" ") } },
+  ];
+  const save = () => {
+    writeFileSync(transcript, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+    utimesSync(transcript, new Date(now), new Date(now));
+    cursor.invalidate();
+  };
+  save();
+  const running = poll();
+  const lane = running.projects.cotk.lanes.find(({ id }) => id === "cursor");
+  assert.deepEqual(lane, { id: "cursor", kind: "ide", provider: "cursor", name: "Cursor · Agent", short: "Cursor", role: "IDE Agent",
+    status: "running", active: true, activity: "Đang sửa mã", startedAt: iso(now - 200), lastActivity: iso(now) });
+  assert.deepEqual(running.projects.cotk.roles.extras, [lane]);
+  assert.deepEqual(activeRoles(deskRoles(w.snapshot(running).desks.cotk)), [{ short: "Cursor", activity: "Đang sửa mã" }]);
+  assert.equal(roomState(room, "connected", w.snapshot(running)), "running");
+  noLeak(running);
+
+  // The same old interactive process can settle a newer, attributed transcript turn upon exit.
+  now += 10;
+  records = onlyIdes;
+  poll();
+  await setImmediate();
+  const endedOnExit = poll().projects.cotk.lanes.find(({ id }) => id === "cursor");
+  assert.equal(endedOnExit.status, "recent");
+  assert.equal(endedOnExit.startedAt, undefined);
+
+  rows.push({ type: "turn_complete", timestamp: iso(now) });
+  save();
+  const recent = poll();
+  const settled = recent.projects.cotk.lanes.find(({ id }) => id === "cursor");
+  assert.equal(settled.status, "recent");
+  assert.equal(settled.active, false);
+  assert.equal(settled.startedAt, undefined);
+  assert.deepEqual(recent.projects.cotk.roles.extras, [settled]);
+
+  now += 10;
+  records = [...onlyIdes, processRow(5, "cursor-agent", '-p PRIVATE_PROMPT --workspace="G:\\Synthetic\\Idle"', now - 5)];
+  poll();
+  await setImmediate();
+  const cli = poll().projects.cotk.lanes.find(({ id }) => id === "cursor");
+  assert.equal(cli.status, "running");
+  assert.equal(cli.activity, "Đang chạy lệnh");
+  assert.equal(cli.startedAt, iso(now - 5));
+  now += 10;
+  records = onlyIdes;
+  poll();
+  await setImmediate();
+  assert.equal(poll().projects.cotk.lanes.find(({ id }) => id === "cursor").status, "recent");
+  now += SESSION_RECENT_MS + 1;
+  assert.equal(poll().projects.cotk.lanes.some(({ id }) => id === "cursor"), false);
+});
+
+test("lanes: Cursor EACCES emits canonical unknown health while ENOENT omits the lane", (t) => {
+  const w = fixture(t, coreHealthy);
+  const root = join(w.dir, "cursor"), projects = join(root, "projects");
+  const absent = createCursorActivity({ root, cursorAppData: null });
+  t.after(absent.close);
+  assert.deepEqual(ids(w.poll(w.now, { cursor: absent }).projects.cotk.lanes), core);
+  mkdirSync(projects, { recursive: true });
+  const cursor = createCursorActivity({ root, cursorAppData: null, fs: { ...fs,
+    realpathSync(path) {
+      if (path === projects) throw Object.assign(new Error(SENTINELS[0]), { code: "EACCES" });
+      return fs.realpathSync(path);
+    },
+  } });
+  t.after(cursor.close);
+  const wire = w.poll(w.now, { cursor });
+  const lane = { id: "cursor", kind: "ide", provider: "cursor", name: "Cursor · Agent", short: "Cursor", role: "IDE Agent",
+    status: "unknown", active: false, partial: true };
+  assert.deepEqual(wire.projects.cotk.lanes.at(-1), lane);
+  assert.equal(wire.projects.cotk.roles.extras, undefined);
+  const snapshot = w.snapshot(wire);
+  const desk = snapshot.desks.cotk;
+  assert.deepEqual(desk.lanes.at(-1), lane);
+  assert.deepEqual(unverifiedLanes(desk), ["cursor"]);
+  assert.deepEqual(desk.partial, { agents: false, transcripts: false, cursor: true });
+  const rooms = [{ id: "cotk", name: "Fixture", watchKey: "cotk" }];
+  assert.equal(boardView("connected", snapshot, w.now, rooms).projects[0].label, "Chưa đọc đủ dữ liệu");
+  const project = flowMapModel("connected", snapshot, w.now, {}, rooms).projects[0];
+  assert.equal(project.tone, "unknown");
+  assert.deepEqual(project.activeAgents, []);
+  noLeak(wire);
+  delete wire.projects.cotk.lanes.at(-1).partial;
+  assert.deepEqual(ids(w.snapshot(wire).desks.cotk.lanes), core);
+});
+
+test("lanes: IDE presence and Cursor identities are allowlisted independently of core lane health", (t) => {
+  const w = fixture(t, coreHealthy);
+  const wire = w.poll(w.now, { cursor: () => ({ partial: true, projects: { cotk: {
+    active: false, lastActivity: iso(w.now - 456), startedAt: iso(w.now - 2000), activity: "Đang đọc mã".normalize("NFD"),
+  } } }) });
+  const project = wire.projects.cotk;
+  assert.ok(project.lanes.slice(0, 3).every((lane) => lane.status === "quiet" && !lane.partial));
+  const recent = project.lanes.at(-1);
+  assert.equal(recent.partial, true);
+  assert.equal(recent.status, "recent");
+  assert.equal(recent.activity, "Đang đọc mã");
+  assert.equal(recent.startedAt, undefined);
+  project.ide = { open: true, ides: [
+    { id: "vscode", name: "VS Code", label: "Đang mở IDE".normalize("NFD"), raw: SENTINELS[0] },
+    { id: "vscode", name: "VS Code", label: "Đang mở IDE" },
+    { id: "cursor", name: SENTINELS[1], label: "Đang mở IDE" },
+    { id: "antigravity", name: "Antigravity", label: "Đang chạy" },
+    { id: "constructor", name: "X", label: "Đang mở IDE" }, null,
+  ] };
+  project.lanes.push({ ...recent, id: "other-cursor" });
+  const snapshot = w.snapshot(wire);
+  assert.deepEqual(snapshot.desks.cotk.ide, { open: true, ides: [{ id: "vscode", name: "VS Code", label: "Đang mở IDE" }] });
+  assert.deepEqual(ids(snapshot.desks.cotk.lanes), [...core, "cursor"]);
+  assert.equal(snapshot.desks.cotk.lanes.at(-1).startedAt, undefined);
+  noLeak(snapshot);
+  project.ide.open = 1;
+  assert.equal(w.snapshot(wire).desks.cotk.ide, undefined);
+});
 
 test("lanes: core names, status, UTC times and legacy payload compatibility", (t) => {
   const w = fixture(t, coreHealthy);
@@ -84,6 +264,17 @@ test("lanes: running first, parallel slot order, then id order with eight extra 
   const later = w.poll(w.now + EXEC_LIVE_MS + 1000).projects.izu.lanes.slice(3);
   assert.deepEqual(ids(later), ["alpha", "beta", "delta", "epsilon", "gamma", "model-gpt-6-2-astra", "theta", "zeta"]);
   assert.ok(later.every((lane) => lane.status === "recent"));
+  const withCursor = w.poll(w.now, { cursor: () => ({ projects: { izu: { active: true, lastActivity: iso(w.now), startedAt: iso(w.now) } } }) }).projects.izu;
+  const sorted = [...ordered.slice(0, 4), "cursor", ...ordered.slice(4, -1)];
+  assert.deepEqual(ids(withCursor.lanes), [...core, ...sorted]);
+  assert.deepEqual(ids(withCursor.roles.extras), sorted);
+  const recent = w.poll(w.now, { cursor: () => ({ projects: { izu: { active: false, lastActivity: iso(w.now) } } }) }).projects.izu;
+  assert.deepEqual(ids(recent.lanes), [...core, ...ordered]);
+  assert.deepEqual(ids(recent.roles.extras), ordered);
+  assert.ok(recent.lanes.slice(3).every((lane) => lane.status === "running"));
+  const partial = w.poll(w.now, { cursor: () => ({ projects: {}, partial: true }) });
+  assert.deepEqual(ids(partial.projects.izu.roles.extras), ordered);
+  assert.deepEqual(ids(w.snapshot(partial).desks.izu.lanes), [...core, ...ordered, "cursor"]);
 });
 
 test("lanes: load NFD Vietnamese registry labels from disk and emit NFC names and dispatches", (t) => {

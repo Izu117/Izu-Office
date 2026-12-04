@@ -50,6 +50,9 @@ const MAX_FOCUS = 26;
 // Per-character width estimates for card text that cannot be measured (16 px name, 13 px status).
 const NAME_CHAR = 16;
 const STATUS_CHAR = 7;
+// The open-IDE line under the project status (11.5 px): capped with an ellipsis; the title and aria-label keep it whole.
+const IDE_CHAR = 6.5;
+const MAX_IDE = 24;
 export const MOTION_NOTE = "Windows đang tắt hiệu ứng chuyển động · Đang hiển thị chế độ tĩnh";
 /** The three stacked beam layers, outermost first. */
 export const BEAM_LAYERS = ["flow-beam-glow", "flow-beam-mid", "flow-beam-core"] as const;
@@ -211,7 +214,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   const setLinkFlag = ({ groups }: LinkView, name: string, on: boolean) => {
     for (const group of groups) if (on) setAttr(group, name, "true"); else group.removeAttribute(name);
   };
-  type NodeView = { group: SVGGElement; status: SVGTextElement; name: SVGTextElement; title: SVGTitleElement; focus?: SVGTextElement; extra?: { badge: SVGGElement; text: SVGTextElement } };
+  type NodeView = { group: SVGGElement; status: SVGTextElement; name: SVGTextElement; title: SVGTitleElement; focus?: SVGTextElement; extra?: { badge: SVGGElement; text: SVGTextElement; ide: SVGTextElement } };
   const links = new Map<string, LinkView>();
   const nodes = new Map<string, NodeView>();
   let agentIds: AgentId[] = [];
@@ -220,7 +223,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   const strip = html("ul", { class: "flow-strip", "aria-label": "Agent" });
   const chips = new Map<AgentId, { item: HTMLLIElement; title: HTMLElement; status: HTMLSpanElement; focus: HTMLSpanElement }>();
   const cards = html("div", { class: "flow-cards" });
-  const cardViews = new Map<string, { button: HTMLButtonElement; name: HTMLElement; route: HTMLSpanElement; status: HTMLSpanElement; gate: HTMLSpanElement }>();
+  const cardViews = new Map<string, { button: HTMLButtonElement; name: HTMLElement; route: HTMLSpanElement; status: HTMLSpanElement; gate: HTMLSpanElement; ide: HTMLSpanElement }>();
 
   // Hover, keyboard focus and agent focus only flip attributes: no node moves or resizes.
   const openNeon = (trigger: SVGElement | HTMLButtonElement) => {
@@ -322,9 +325,11 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       const title = svg("title");
       const badgeText = svg("text", { x: box.x + box.w - 34, y: box.y + 24, "text-anchor": "middle" });
       const badge = svg("g", { class: "flow-gate", hidden: "" }, svg("rect", { x: box.x + box.w - 60, y: box.y + 10, width: 52, height: 20, rx: 4 }), badgeText);
-      group.append(title, svg("circle", { class: "flow-node-lamp", cx: box.x + 16, cy: box.y + 25, r: 5 }), name, status, badge);
+      // Third line, below the status and clear of the gate badge; it fits the card height of every layout.
+      const ide = svg("text", { class: "flow-project-ide", x: box.x + 30, y: box.y + 72, hidden: "" });
+      group.append(title, svg("circle", { class: "flow-node-lamp", cx: box.x + 16, cy: box.y + 25, r: 5 }), name, status, badge, ide);
       nodeLayer.append(group);
-      nodes.set("project:" + room.id, { group, status, name, title, extra: { badge, text: badgeText } });
+      nodes.set("project:" + room.id, { group, status, name, title, extra: { badge, text: badgeText, ide } });
     });
     nodeLayer.append(overflowBadge);
     for (const [key, view] of nodes) {
@@ -362,12 +367,13 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       const route = html("span", { class: "flow-card-route" });
       const status = html("span", { class: "flow-card-status" });
       const gate = html("span", { class: "flow-card-gate", hidden: "" });
+      const ide = html("span", { class: "flow-card-ide", hidden: "" });
       const name = html("strong", {}, room.name);
       const button = html("button", { type: "button", class: "flow-card", "data-project": room.id, "data-tone": "unknown", "aria-pressed": "false" }, undefined,
-        html("span", { class: "flow-card-lamp", "aria-hidden": "true" }), name, status, route, gate);
+        html("span", { class: "flow-card-lamp", "aria-hidden": "true" }), name, status, route, gate, ide);
       button.addEventListener("click", () => onSelectProject(room.id));
       cards.append(button);
-      cardViews.set(room.id, { button, name, route, status, gate });
+      cardViews.set(room.id, { button, name, route, status, gate, ide });
     }
     paintFocus();
     if (nodeAt >= 0) {
@@ -469,7 +475,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       setAttr(view.group, "data-tone", project.tone);
       setAttr(view.group, "aria-pressed", isSelected);
       const gates = project.gateCount ? `${project.gateCount} cổng chờ` : "";
-      const described = [project.name, project.shortStatus, gates].filter(Boolean).join(", ");
+      const described = [project.name, project.shortStatus, gates, project.ideLabel].filter(Boolean).join(", ");
       setAttr(view.group, "aria-label", described);
       setText(view.title, described);
       fitText(view.name, cap(project.name, 20), PROJECT.w - 42);
@@ -477,6 +483,8 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       fitText(view.status, project.shortStatus, PROJECT.w - 42, STATUS_CHAR);
       setText(view.extra!.text, project.gateCount ? `${project.gateCount} cổng` : "");
       setHidden(view.extra!.badge, !gates);
+      setHidden(view.extra!.ide, !project.ideLabel);
+      fitText(view.extra!.ide, cap(project.ideLabel ?? "", MAX_IDE), PROJECT.w - 38, IDE_CHAR);
       const card = cardViews.get(project.id)!;
       setText(card.name, project.name);
       setAttr(card.button, "data-tone", project.tone);
@@ -486,6 +494,8 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       setText(card.route, route.length ? route.join(" + ") + " → " + project.name : "");
       setText(card.gate, gates);
       setHidden(card.gate, !gates);
+      setText(card.ide, project.ideLabel ?? "");
+      setHidden(card.ide, !project.ideLabel);
     }
   }
 
