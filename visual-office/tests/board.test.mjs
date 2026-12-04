@@ -642,3 +642,29 @@ test("telemetry transitions live only in motion-craft.css, mirrored for the opt-
   const source = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");
   assert.match(source, /if \(action\.kind === "focus-filter" && view === "map"\) return;/, "an invisible filter does not consume the key");
 });
+
+test("compact 2.5D board shell: 3-icon copy toolbar, collapsible tech drawer, and horizontal agent deck", () => {
+  const source = readFileSync(new URL("../src/office-board.ts", import.meta.url), "utf8");
+  for (const needle of [
+    'title="Copy lệnh mở phiên"',
+    'title="Copy đường dẫn"',
+    'title="Copy lệnh compact-all"',
+    "<span>Mở phiên</span>",
+    "<span>Thư mục</span>",
+    "<span>Compact</span>",
+    'class="board-sr-only" role="status" aria-live="polite"',
+    'class: "board-tech-drawer"',
+    'class: "board-detail-signals"',
+    'class: "board-brain-more"',
+    "agentGlyph(",
+    "sameProject",
+  ]) {
+    assert.ok(source.includes(needle), needle);
+  }
+  const writeStatsFn = source.slice(source.indexOf("function writeStats"), source.indexOf("/**\n * Runs after paintDetail"));
+  assert.doesNotMatch(writeStatsFn, /new RegExp\(/, "lane.short must never be compiled into a RegExp");
+  const css = readFileSync(new URL("../src/office-board.css", import.meta.url), "utf8");
+  assert.match(css, /\.board-actions \{ display:grid; grid-template-columns:repeat\(3, minmax\(0, 1fr\)\);/);
+  assert.match(css, /\.board-stats-lanes \{ display:grid; grid-template-columns:repeat\(3, minmax\(0, 1fr\)\);/);
+  assert.match(css, /--shadow-deck:/);
+});

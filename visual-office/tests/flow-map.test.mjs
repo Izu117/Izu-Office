@@ -685,3 +685,37 @@ test("contrast sources: a quiet project fades its chrome only, brass status deep
   assert.equal(css.includes(`${quiet} {`) || css.includes(`${quiet}${lit} {`), false, "the whole node is never faded");
   assert.match(css, /\.flow-motion-controls:not\(\[hidden\]\) \.flow-motion-toggle\[aria-pressed="false"\] \{ border-color:var\(--amber\);/);
 });
+
+test("2.5D extruded node slabs and agent glyphs stay inside viewBox and keep hover geometry locked", () => {
+  const { doc, find } = fakeDom();
+  const map = createFlowMap(() => {}, doc);
+  map.render("connected", snap(LIVE), NOW, "hoc");
+  const [svg] = find((n) => n.tag === "svg", map.root);
+  for (const id of ["neon", "claude", "codex", "hoc", "izu"]) {
+    const node = find((n) => n.attrs?.class === "flow-node" && n.attrs["data-id"] === id, svg)[0];
+    assert.equal(node.children[0].attrs.class, "flow-node-halo");
+    assert.equal(node.children[1].attrs.class, "flow-node-box");
+    for (const part of ["flow-node-drop", "flow-node-depth-b", "flow-node-depth-r", "flow-node-bevel"]) {
+      const found = find((n) => n.attrs?.class === part, node);
+      assert.equal(found.length, 1, `${id} has ${part}`);
+    }
+    if (["neon", "claude", "codex"].includes(id)) {
+      assert.equal(find((n) => n.attrs?.class === "flow-node-icon", node).length, 1, `${id} has icon`);
+    }
+  }
+  const izuNode = find((n) => n.attrs?.class === "flow-node" && n.attrs["data-id"] === "izu", svg)[0];
+  const izuDepthR = find((n) => n.attrs?.class === "flow-node-depth-r", izuNode)[0];
+  const izuBox = find((n) => n.attrs?.class === "flow-node-box", izuNode)[0];
+  const xs = [...izuDepthR.attrs.d.matchAll(/(\d+(?:\.\d+)?),/g)].map((m) => Number(m[1]));
+  assert.ok(Math.max(...xs) < 1180, "extrusion stays within 1180 viewBox");
+  assert.ok(Math.max(...xs) < Number(izuBox.attrs.x) + Number(izuBox.attrs.width) + 3, "slab clears inner edge of 4px halo");
+  const claudeBox = find((n) => n.attrs?.class === "flow-node-box",
+    find((n) => n.attrs?.class === "flow-node" && n.attrs["data-id"] === "claude", svg)[0])[0];
+  const claudeStart = find((n) => n.attrs?.class === "flow-port flow-port-start",
+    find((n) => n.attrs?.class === "flow-link" && n.attrs["data-from"] === "claude" && n.attrs["data-to"] === "hoc", svg)[1])[0];
+  assert.ok(Number(claudeStart.attrs.cx) >= Number(claudeBox.attrs.x) + Number(claudeBox.attrs.width) + 2.5, "start port sits clear of 2.5D side-wall");
+  const css = readFileSync(new URL("../src/flow-map.css", import.meta.url), "utf8");
+  for (const part of ["--iso-front:", "--iso-side:", "--iso-bevel:", "--iso-stage-shadow:"]) {
+    assert.ok(css.includes(part), part);
+  }
+});

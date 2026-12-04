@@ -53,10 +53,10 @@ document.body.innerHTML = `
     </div>
     <p class="board-notice" role="status" hidden></p>
     <div class="board-kpi-strip" role="group" aria-label="Chỉ số trực tiếp">
-      <div class="board-kpi-tile" data-kpi="projects"><span class="board-kpi-title">Dự án chạy</span><p class="board-kpi-value"><span class="board-lamp" aria-hidden="true" hidden></span><strong>—</strong></p><p class="board-kpi-note">Chưa xác nhận</p></div>
-      <div class="board-kpi-tile" data-kpi="lanes"><span class="board-kpi-title">Tác nhân live</span><p class="board-kpi-value"><strong>—</strong></p><p class="board-kpi-note">Chưa xác nhận</p></div>
-      <button type="button" class="board-kpi-tile" data-kpi="watchdog" aria-controls="board-detail-title" disabled><span class="board-kpi-title">Watchdog &gt; 5p</span><span class="board-kpi-value"><strong>—</strong></span><span class="board-kpi-note">Chưa xác nhận</span></button>
-      <div class="board-kpi-tile" data-kpi="completed"><span class="board-kpi-title">Hoàn tất phiên</span><p class="board-kpi-value"><strong>0</strong></p><p class="board-kpi-note">lượt xong</p></div>
+      <div class="board-kpi-tile" data-kpi="projects"><span class="board-kpi-title"><svg class="board-kpi-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.5 8 2.5l6 3-6 3-6-3Zm0 3.2 6 3 6-3M2 11.7l6 3 6-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Dự án chạy</span><p class="board-kpi-value"><span class="board-lamp" aria-hidden="true" hidden></span><strong>—</strong></p><p class="board-kpi-note">Chưa xác nhận</p></div>
+      <div class="board-kpi-tile" data-kpi="lanes"><span class="board-kpi-title"><svg class="board-kpi-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5h3.5v3.5H3.5Zm5.5 0h3.5v3.5H9ZM6.25 9.5h3.5V13h-3.5ZM5.25 7v1.4h5.5V7M8 8.4V9.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>Tác nhân live</span><p class="board-kpi-value"><strong>—</strong></p><p class="board-kpi-note">Chưa xác nhận</p></div>
+      <button type="button" class="board-kpi-tile" data-kpi="watchdog" aria-controls="board-detail-title" disabled><span class="board-kpi-title"><svg class="board-kpi-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8.8" r="5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 6v3l2 1.2M6.2 2h3.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>Watchdog &gt; 5p</span><span class="board-kpi-value"><strong>—</strong></span><span class="board-kpi-note">Chưa xác nhận</span></button>
+      <div class="board-kpi-tile" data-kpi="completed"><span class="board-kpi-title"><svg class="board-kpi-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m5.5 8.1 1.7 1.7 3.4-3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Hoàn tất phiên</span><p class="board-kpi-value"><strong>0</strong></p><p class="board-kpi-note">lượt xong</p></div>
     </div>
     <div class="board-layout" data-view="board">
       <section class="flow-map" aria-labelledby="flow-map-title">
@@ -88,9 +88,10 @@ document.body.innerHTML = `
       <section class="board-detail" aria-labelledby="board-detail-title">
         <div class="board-section-heading"><h2 id="board-detail-title">Chi tiết dự án</h2></div>
         <div class="board-actions">
-          <button type="button" class="board-copy" data-copy="prompt"><span>Copy lệnh mở phiên</span><span>Đã chép</span><span>Không chép được</span></button>
-          <button type="button" class="board-copy" data-copy="path"><span>Copy đường dẫn</span><span>Đã chép</span><span>Không chép được</span></button>
-          <button type="button" class="board-copy" data-copy="compact"><span>Copy lệnh compact-all</span><span>Đã chép</span><span>Không chép được</span></button>
+          <button type="button" class="board-copy" data-copy="prompt" title="Copy lệnh mở phiên"><svg class="board-copy-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m5 6.5 2 1.7-2 1.8m3.5 0H11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="board-copy-label"><span>Mở phiên</span><span>Đã chép</span><span>Lỗi</span></span></button>
+          <button type="button" class="board-copy" data-copy="path" title="Copy đường dẫn"><svg class="board-copy-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.2 1.5H12.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span class="board-copy-label"><span>Thư mục</span><span>Đã chép</span><span>Lỗi</span></span></button>
+          <button type="button" class="board-copy" data-copy="compact" title="Copy lệnh compact-all"><svg class="board-copy-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.2 8 2.8l5 2.4-5 2.4-5-2.4Zm0 3 5 2.4 5-2.4M3 11.2l5 2.4 5-2.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="board-copy-label"><span>Compact</span><span>Đã chép</span><span>Lỗi</span></span></button>
+          <span class="board-sr-only" role="status" aria-live="polite"></span>
         </div>
         <div class="board-detail-body" aria-live="polite"></div>
       </section>
@@ -120,6 +121,7 @@ const viewButtons = new Map([...document.querySelectorAll<HTMLButtonElement>(".b
 const themeButtons = [...document.querySelectorAll<HTMLButtonElement>(".board-theme button")];
 const gatesPill = $<HTMLButtonElement>(".board-gates");
 const copyButtons = [...document.querySelectorAll<HTMLButtonElement>(".board-copy")];
+const copyLive = $(".board-sr-only");
 const eventsPanel = $(".board-events");
 const eventList = $(".board-event-list");
 const eventEmpty = $(".board-events .board-empty");
@@ -271,6 +273,7 @@ const copyTimers = new Map<HTMLButtonElement, number>();
 function resetCopy(button: HTMLButtonElement): void {
   window.clearTimeout(copyTimers.get(button));
   delete button.dataset.copyState;
+  if (typeof copyLive !== "undefined" && copyLive.textContent && copyButtons.every((item) => !item.dataset.copyState)) copyLive.textContent = "";
 }
 let copySeq = 0;
 async function writeClipboard(text: string, boardSelection?: number): Promise<boolean> {
@@ -307,6 +310,8 @@ for (const button of copyButtons) button.addEventListener("click", async () => {
   if (selection !== selectionSeq) return;
   resetCopy(button);
   button.dataset.copyState = done ? "done" : "failed";
+  const actionLabel = action === "compact" ? "lệnh compact-all" : action === "prompt" ? "lệnh mở phiên" : "đường dẫn";
+  if (typeof copyLive !== "undefined") setText(copyLive, done ? `Đã chép ${actionLabel}` : `Không chép được ${actionLabel}`);
   copyTimers.set(button, window.setTimeout(() => resetCopy(button), 1800));
 });
 
@@ -588,6 +593,30 @@ function paintDots(cards: ActiveCard[]): void {
 }
 
 const LANE_STATUS_TEXT: Record<LaneStatus, string> = { running: "Đang chạy", recent: "Gần đây", quiet: "Yên tĩnh", unknown: "Chưa rõ" };
+const SVG_NS = "http://www.w3.org/2000/svg";
+const AGENT_ICON_PATH: Record<string, string> = {
+  neon: "M8 1.6 9.9 6.1 14.4 8 9.9 9.9 8 14.4 6.1 9.9 1.6 8 6.1 6.1Z",
+  claude: "M8 2 13.5 8 8 14 2.5 8Zm0 3.2L5.6 8 8 10.8 10.4 8Z",
+  codex: "M8 2 13 4.8v6.4L8 14l-5-2.8V4.8Zm0 0v6m5-3.2L8 8 3 4.8",
+  extra: "M9 1.8 4 8.5h4l-1 5.7 5-6.7H8Z",
+};
+
+function agentGlyph(hueKey: string): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "board-stat-icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", AGENT_ICON_PATH[hueKey] ?? AGENT_ICON_PATH.extra);
+  path.setAttribute("fill", hueKey === "codex" ? "none" : "currentColor");
+  if (hueKey === "codex") {
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.4");
+    path.setAttribute("stroke-linejoin", "round");
+  }
+  svg.append(path);
+  return svg;
+}
 
 function statsSection(stats: ProjectStats): HTMLElement {
   // aria-live="off": the detail panel is a live region, and these timers change every second.
@@ -595,7 +624,9 @@ function statsSection(stats: ProjectStats): HTMLElement {
     el("h4", { text: "Lane dự án" }),
     stats.lanes.length
       ? el("ul", { class: "board-stats-lanes" }, ...stats.lanes.map((lane) => el("li", { class: "board-stat-lane", data: { hue: lane.hueKey }, attrs: { title: lane.name } },
-          hueDot(lane.hueKey), el("b", { text: lane.short }), el("span", { class: "board-stat-pill" }), el("span", { class: "board-stat-meta" }), el("span", { class: "board-stat-timer" }))))
+          el("div", { class: "board-stat-head" }, agentGlyph(lane.hueKey), el("b", { text: lane.short }), hueDot(lane.hueKey)),
+          el("div", { class: "board-stat-foot" }, el("span", { class: "board-stat-pill" }), el("span", { class: "board-stat-timer" })),
+          el("span", { class: "board-stat-meta" }))))
       : el("p", { class: "board-brain-none", text: "Chưa có dữ liệu lane" }),
     el("div", { class: "board-spark" },
       el("div", { class: "board-spark-bars", attrs: { role: "img" } }, ...Array.from({ length: SPARK_MINUTES }, () => el("span", { class: "board-spark-bar" }))),
@@ -606,10 +637,17 @@ function writeStats(box: HTMLElement, stats: ProjectStats): void {
   box.querySelectorAll<HTMLElement>(".board-stat-lane").forEach((node, i) => {
     const lane = stats.lanes[i];
     const part = (selector: string) => node.querySelector<HTMLElement>(selector)!;
+    const prefix = lane.short ? `claude-${lane.short.toLowerCase()}-` : "";
+    const metaModel = lane.model && prefix && lane.model.toLowerCase().startsWith(prefix)
+      ? "v" + lane.model.slice(prefix.length).replace(/-/g, ".")
+      : lane.model;
+    const meta = [metaModel, lane.activity].filter(Boolean).join(" · ");
+    const fullMeta = [lane.model, lane.activity].filter(Boolean).join(" · ");
     setData(node, "status", lane.status);
     setData(node, "watchdog", String(lane.watchdog));
     setText(part(".board-stat-pill"), LANE_STATUS_TEXT[lane.status]);
-    setOptional(part(".board-stat-meta"), [lane.model, lane.activity].filter(Boolean).join(" · "));
+    setOptional(part(".board-stat-meta"), meta);
+    if (part(".board-stat-meta").title !== fullMeta) part(".board-stat-meta").title = fullMeta;
     setOptional(part(".board-stat-timer"), lane.elapsedText);
   });
   box.querySelectorAll<HTMLElement>(".board-spark-bar").forEach((bar, i) => {
@@ -618,6 +656,8 @@ function writeStats(box: HTMLElement, stats: ProjectStats): void {
     setData(bar, "active", String(count > 0 && stats.live));
     setData(bar, "history", String(count > 0 && !stats.live));
   });
+  const spark = box.querySelector<HTMLElement>(".board-spark")!;
+  setData(spark, "empty", String(stats.sparkBuckets.every((count) => count === 0)));
   const bars = box.querySelector<HTMLElement>(".board-spark-bars")!;
   const label = `Nhịp 15 phút: ${stats.sparkBuckets.filter((count) => count > 0).length} phút có hoạt động`;
   if (bars.getAttribute("aria-label") !== label) bars.setAttribute("aria-label", label);
@@ -656,24 +696,67 @@ function paintDetail(): void {
     lastDetail = "";
     return;
   }
+  const signalText = (node: HTMLElement, text: string, tone = "neutral") => {
+    node.hidden = text === "";
+    if (text === "") node.removeAttribute?.("data-tone");
+    else node.dataset.tone = tone;
+    setText(node, text);
+  };
+  const syncSignals = (signalsBox: HTMLElement) => {
+    const pills = signalsBox.querySelectorAll<HTMLElement>(".board-signal-pill");
+    const rowMap = new Map(detail.rows);
+    const handoffText = detail.handoff ? `${detail.handoff.route} · ${detail.handoff.status}` : "";
+    const ideRow = rowMap.get("IDE đang mở");
+    const ideText = ideRow ? `IDE · ${ideRow}` : "";
+    const claudeRow = rowMap.get("Hoạt động Claude gần nhất");
+    const claudeText = claudeRow && claudeRow !== "Chưa thấy" && claudeRow !== "Chưa xác nhận" ? `Claude · ${claudeRow}` : "";
+    signalText(pills[0], handoffText, detail.handoff?.tone ?? "neutral");
+    signalText(pills[1], ideText, "ide");
+    signalText(pills[2], claudeText, "clock");
+    signalsBox.hidden = !handoffText && !ideText && !claudeText;
+  };
   const brain = detail.brain;
   const layoutKey = JSON.stringify([detail.id, detail.name, detail.rows.map(([term]) => term),
     brain && [brain.status, Boolean(brain.updated), brain.gates, brain.nextSteps, brain.hygiene ?? null]]);
   const stale = String(feed.connection === "stale" || feed.connection === "unavailable");
   if (detailBox.dataset.stale !== stale) detailBox.dataset.stale = stale;
   if (layoutKey !== lastDetail) {
+    const sameProject = lastDetail.startsWith("[" + JSON.stringify(detail.id) + ",");
+    const prevTech = sameProject ? detailBox.querySelector<HTMLDetailsElement>(".board-tech-drawer") : null;
+    const prevMore = sameProject ? detailBox.querySelector<HTMLDetailsElement>(".board-brain-more") : null;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const focusAt = prevTech && active && prevTech.contains?.(active) ? "tech"
+      : prevMore && active && prevMore.contains?.(active) ? "more" : null;
+    const techOpen = Boolean(prevTech?.open);
+    const moreOpen = Boolean(prevMore?.open);
     lastDetail = layoutKey;
+    const signalsBox = el("div", { class: "board-detail-signals" },
+      el("span", { class: "board-signal-pill", data: { slot: "handoff" }, attrs: { hidden: "" } }),
+      el("span", { class: "board-signal-pill", data: { slot: "ide" }, attrs: { hidden: "" } }),
+      el("span", { class: "board-signal-pill", data: { slot: "claude" }, attrs: { hidden: "" } }));
+    syncSignals(signalsBox);
+    const techDrawer = el("details", { class: "board-tech-drawer", ...(techOpen ? { attrs: { open: "" } } : {}) },
+      el("summary", { class: "board-tech-summary", text: "Thông số phiên" }),
+      el("dl", {}, ...detail.rows.map(([term, value]) => el("div", {}, el("dt", { text: term }), el("dd", { text: value })))));
+    if (techOpen) techDrawer.open = true;
+    const brainEl = brainSection(brain, moreOpen);
     detailBox.replaceChildren(
-      el("h3", { text: detail.name }),
-      el("p", { class: "board-status", text: detail.label, data: { state: detail.tone } }),
-      el("dl", {}, ...detail.rows.map(([term, value]) => el("div", {}, el("dt", { text: term }), el("dd", { text: value })))),
-      brainSection(brain),
+      el("div", { class: "board-detail-head" },
+        el("h3", { text: detail.name }),
+        el("p", { class: "board-status", text: detail.label, data: { state: detail.tone } })),
+      signalsBox,
+      brainEl,
+      techDrawer,
     );
+    if (focusAt === "tech") techDrawer.querySelector<HTMLElement>(".board-tech-summary")?.focus?.({ preventScroll: true });
+    else if (focusAt === "more") brainEl.querySelector<HTMLElement>(".board-brain-more summary")?.focus?.({ preventScroll: true });
     return;
   }
   const status = detailBox.querySelector<HTMLElement>(".board-status")!;
   setText(status, detail.label);
   if (status.dataset.state !== detail.tone) status.dataset.state = detail.tone;
+  const signalsBox = detailBox.querySelector<HTMLElement>(".board-detail-signals");
+  if (signalsBox) syncSignals(signalsBox);
   detailBox.querySelectorAll<HTMLElement>("dd").forEach((node, i) => setText(node, detail.rows[i][1]));
   if (brain?.updated) setText(detailBox.querySelector<HTMLElement>(".board-brain-head time")!, "Cập nhật " + brain.updated);
   const badge = brain?.hygiene ? detailBox.querySelector<HTMLElement>(".board-hygiene-badge") : null;
@@ -681,8 +764,8 @@ function paintDetail(): void {
 }
 
 // Shared Brain notes for the selected project only (read-only, already sanitized by the watcher). Text only, no links.
-function brainSection(brain: BrainDetail | null): HTMLElement {
-  const head = el("div", { class: "board-brain-head" }, el("h4", { text: "Trạng thái Shared Brain" }));
+function brainSection(brain: BrainDetail | null, moreOpen = false): HTMLElement {
+  const head = el("div", { class: "board-brain-head" }, el("h4", { text: "Shared Brain" }));
   const section = el("section", { class: "board-brain", attrs: { "aria-label": "Shared Brain" } }, head);
   if (brain?.updated) head.append(el("time", { text: "Cập nhật " + brain.updated }));
   const hygiene = brain?.hygiene;
@@ -702,10 +785,24 @@ function brainSection(brain: BrainDetail | null): HTMLElement {
   // null: no recognized handoff, so the list is unknown rather than empty.
   const list = (tag: "ul" | "ol", items: string[] | null, empty: string) =>
     items?.length ? el(tag, {}, ...items.map((item) => el("li", { text: item }))) : el("p", { class: "board-brain-none", text: items ? empty : "Chưa có dữ liệu" });
+  const hasGates = (brain.gates?.length ?? 0) > 0;
+  const gateEmpty = brain.gates !== null && !hasGates;
+  const hasLongDetail = brain.status.length > 55 || (brain.nextSteps?.length ?? 0) > 0;
   section.append(
-    el("p", { class: "board-brain-status", text: brain.status }),
-    el("div", { class: "board-brain-gates", data: { pending: String((brain.gates?.length ?? 0) > 0) } }, el("h4", { text: "Cổng đang chờ" }), list("ul", brain.gates, "Không có")),
+    el("p", { class: "board-brain-status", text: brain.status, ...(hasLongDetail ? { data: { clamped: "true" } } : {}) }),
+    el("div", { class: "board-brain-gates", data: { pending: String(hasGates), empty: String(gateEmpty) } },
+      el("h4", { text: hasGates ? "Cổng đang chờ" : "Cổng chờ" }),
+      list("ul", brain.gates, "Không có")),
     el("div", { class: "board-brain-next" }, el("h4", { text: "Bước tiếp theo" }), list("ol", brain.nextSteps, "Chưa ghi")));
+  if (hasLongDetail) {
+    const more = el("details", { class: "board-brain-more", ...(moreOpen ? { attrs: { open: "" } } : {}) },
+      el("summary", { text: "Chi tiết handoff" }),
+      el("div", { class: "board-brain-full" },
+        el("p", { class: "board-brain-full-status", text: brain.status }),
+        ...(brain.nextSteps?.length ? [el("ol", {}, ...brain.nextSteps.map((step) => el("li", { text: step })))] : [])));
+    if (moreOpen) more.open = true;
+    section.append(more);
+  }
   return section;
 }
 

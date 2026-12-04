@@ -5,6 +5,8 @@
   --neon:#9b6b2f; --neon-hi:#d49a2a; --claude:#285b46; --claude-hi:#3ab26a; --codex:#354f64; --codex-hi:#5b7f9c;
   --neon-ink:var(--neon); --claude-ink:var(--claude); --codex-ink:var(--codex); --halo:.15;
   --neon-core:var(--neon-hi); --claude-core:var(--claude-hi); --codex-core:var(--codex-hi); --beam-glow:.16;
+  --iso-front:#dbd7c6; --iso-side:#ccc7b3; --iso-drop:rgb(24 56 48 / 12%); --iso-bevel:rgb(255 255 255 / 85%);
+  --iso-stage-shadow:inset 0 1px 0 rgb(255 255 255 / 70%), 0 3px 0 #c7c3b2, 0 8px 18px -8px rgb(24 56 48 / 16%);
 }
 /* Dark telemetry: brass, emerald and steel on deep forest-slate. Running text uses the bright tones for AA contrast; the
    beam core is a near-white tint of each hue. */
@@ -12,6 +14,8 @@
   --neon:#d49a2a; --neon-hi:#f5b841; --claude:#2d8a64; --claude-hi:#34d399; --codex:#4b7da8; --codex-hi:#60a5fa;
   --neon-ink:var(--neon-hi); --claude-ink:var(--claude-hi); --codex-ink:var(--codex-hi); --halo:.24;
   --neon-core:#fff3d6; --claude-core:#e3fff2; --codex-core:#e6f1ff; --beam-glow:.24;
+  --iso-front:#0a100e; --iso-side:#070b0a; --iso-drop:rgb(0 0 0 / 50%); --iso-bevel:rgb(231 240 235 / 11%);
+  --iso-stage-shadow:inset 0 1px 0 rgb(231 240 235 / 7%), 0 3px 0 #070b0a, 0 12px 24px -10px rgb(0 0 0 / 60%);
 }
 /* Per-agent hue for a link and its pill. */
 .flow-link[data-from="neon"], .flow-pill[data-from="neon"] { --hue:var(--neon); --hue-hi:var(--neon-hi); --core:var(--neon-core); }
@@ -21,7 +25,7 @@
    and teal: distinct from brass, emerald and steel, and never purple. Light tones are the deeper -700/-600 steps for AA text
    on paper; dark uses the bright -400 steps with a near-white core, like the core agents. */
 .office-board {
-  --cyan:#0e7490; --cyan-hi:#0891b2; --rose:#be123c; --rose-hi:#e11d48; --lime:#4d7c0f; --lime-hi:#65a30d;
+  --cyan:#0e7490; --cyan-hi:#0891b2; --rose:#be123c; --rose-hi:#e11d48; --lime:#3f6a0b; --lime-hi:#65a30d;
   --sky:#0369a1; --sky-hi:#0284c7; --teal:#0f766e; --teal-hi:#0d9488;
 }
 :root[data-theme="dark"] .office-board {
@@ -41,7 +45,7 @@
 /* Which layout shows. The detail panel is the same element in both. */
 .board-layout[data-view="board"] > .flow-map { display:none; }
 .board-layout[data-view="map"] > nav, .board-layout[data-view="map"] > .board-center { display:none; }
-.board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 356px; }
+.board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 372px; }
 .flow-map { min-width:0; }
 .flow-map h2 { margin-bottom:10px; }
 
@@ -77,8 +81,8 @@
 .flow-overflow-badge rect { fill:var(--surface); stroke:var(--node-rule); stroke-width:1.5; stroke-dasharray:4 3; }
 .flow-overflow-badge text { fill:var(--quiet); font-size:13px; font-weight:650; font-variant-numeric:tabular-nums; }
 
-/* Blueprint stage. */
-.flow-stage { padding:8px; border:1px solid var(--rule); border-radius:8px; background:var(--paper); }
+/* Blueprint 2.5D stage. */
+.flow-stage { padding:8px; border:1px solid var(--rule); border-radius:9px; background:var(--paper); box-shadow:var(--iso-stage-shadow); }
 .flow-svg { display:block; width:100%; height:auto; border-radius:4px; background:var(--surface); font-family:"Segoe UI", sans-serif; }
 .flow-svg [hidden] { display:none; }
 .flow-grid-line { fill:none; stroke:var(--grid-line); stroke-width:.6; }
@@ -111,6 +115,8 @@
 .flow-svg[data-active-only="true"] .flow-node[data-kind="project"][data-tone="quiet"] .flow-node-name { fill:var(--quiet); }
 .flow-svg[data-active-only="true"] .flow-node[data-kind="project"][data-tone="quiet"]:is(:hover, :focus-visible, [aria-pressed="true"]) :is(.flow-node-box, .flow-node-accent, .flow-node-lamp) { opacity:1; }
 .flow-svg[data-active-only="true"] .flow-node[data-kind="project"][data-tone="quiet"]:is(:hover, :focus-visible, [aria-pressed="true"]) .flow-node-name { fill:var(--ink); }
+.flow-svg[data-active-only="true"] .flow-node[data-kind="project"][data-tone="quiet"] :is(.flow-node-depth-b, .flow-node-depth-r, .flow-node-bevel, .flow-node-drop) { opacity:.35; }
+.flow-svg[data-active-only="true"] .flow-node[data-kind="project"][data-tone="quiet"]:is(:hover, :focus-visible, [aria-pressed="true"]) :is(.flow-node-depth-b, .flow-node-depth-r, .flow-node-bevel, .flow-node-drop) { opacity:1; }
 .flow-cards[data-active-only="true"] .flow-card[data-tone="quiet"] { display:none; }
 
 .flow-beams { pointer-events:none; }
@@ -150,9 +156,25 @@
 /* Nodes. */
 .flow-node { cursor:pointer; outline:none; }
 .flow-node-box { fill:var(--surface); stroke:var(--node-rule); stroke-width:1.5; }
+.flow-node-drop { fill:var(--iso-drop); pointer-events:none; }
+.flow-node-depth-b { fill:var(--iso-front); stroke:var(--node-rule); stroke-width:.9; stroke-linejoin:round; pointer-events:none; }
+.flow-node-depth-r { fill:var(--iso-side); stroke:var(--node-rule); stroke-width:.9; stroke-linejoin:round; pointer-events:none; }
+.flow-node-bevel { fill:none; stroke:var(--iso-bevel); stroke-width:1.2; stroke-linecap:round; pointer-events:none; }
+.flow-node-icon { fill:var(--quiet); pointer-events:none; }
+.flow-node[data-id="neon"] .flow-node-icon { fill:var(--neon-ink); }
+.flow-node[data-id="claude"] .flow-node-icon { fill:var(--claude-ink); }
+.flow-node[data-id="codex"] .flow-node-icon { fill:none; stroke:var(--codex-ink); stroke-width:1.35; stroke-linejoin:round; }
+.flow-node[data-slot] .flow-node-icon { fill:var(--lane); }
+:root[data-theme="dark"] .flow-node[data-slot] .flow-node-icon { fill:var(--lane-hi); }
+.flow-node[data-tone="running"] .flow-node-depth-b { stroke:var(--line-strong); }
+.flow-node[data-id="neon"][data-tone="running"] .flow-node-depth-b { stroke:var(--neon); }
+.flow-node[data-id="claude"][data-tone="running"] .flow-node-depth-b, .flow-node[data-kind="project"][data-tone="running"] .flow-node-depth-b { stroke:var(--claude); }
+.flow-node[data-id="codex"][data-tone="running"] .flow-node-depth-b { stroke:var(--codex); }
+.flow-node[data-slot][data-tone="running"] .flow-node-depth-b { stroke:var(--lane); }
 .flow-node:hover .flow-node-box { fill:var(--hover); stroke:var(--ink); }
 .flow-node:focus-visible .flow-node-box { stroke:var(--focus); stroke-dasharray:5 3; }
 .flow-node[aria-pressed="true"] .flow-node-box { fill:var(--active); stroke:var(--claude); }
+.flow-node[aria-pressed="true"] .flow-node-depth-b { stroke:var(--claude); }
 .flow-node[data-tone="unknown"] .flow-node-box { stroke-dasharray:4 3; }
 /* Running status ring: a fixed rect just outside the box; only its opacity breathes (motion allowed) or holds (reduced). */
 .flow-node-halo { fill:none; stroke:var(--claude-hi); stroke-width:2; opacity:0; pointer-events:none; }
@@ -241,7 +263,7 @@
 .flow-card-ide[hidden] { display:none; }
 
 @media (max-width:1280px) {
-  .board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 310px; }
+  .board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 332px; }
 }
 @media (max-width:980px) {
   .board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr); }

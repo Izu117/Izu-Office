@@ -58,9 +58,15 @@ const MAX_IDE = 24;
 const DOT_STEP = 10;
 const SHORT_CARD = PROJECT.h + LANE_GAP;
 const MAX_IDE_BESIDE_DOTS = 18;
-// Agent header: the role is capped so it never reaches the running-count pill on the right.
-const MAX_ROLE = 18;
+// Agent header: the role is capped beside its icon so it never reaches the running-count pill on the right.
+const MAX_ROLE = 16;
 const COUNT = { w: 24, h: 18, right: 10, top: 13 };
+const AGENT_GLYPH: Record<string, (x: number, y: number) => string> = {
+  neon: (x, y) => `M${x + 6},${y} L${x + 7.7},${y + 4.3} L${x + 12},${y + 6} L${x + 7.7},${y + 7.7} L${x + 6},${y + 12} L${x + 4.3},${y + 7.7} L${x},${y + 6} L${x + 4.3},${y + 4.3} Z`,
+  claude: (x, y) => `M${x + 6},${y + 0.5} L${x + 11.5},${y + 6} L${x + 6},${y + 11.5} L${x + 0.5},${y + 6} Z M${x + 6},${y + 3.4} L${x + 3.4},${y + 6} L${x + 6},${y + 8.6} L${x + 8.6},${y + 6} Z`,
+  codex: (x, y) => `M${x + 6},${y + 0.5} L${x + 11},${y + 3.3} L${x + 11},${y + 8.7} L${x + 6},${y + 11.5} L${x + 1},${y + 8.7} L${x + 1},${y + 3.3} Z M${x + 6},${y + 0.5} L${x + 6},${y + 6} M${x + 11},${y + 3.3} L${x + 6},${y + 6} L${x + 1},${y + 3.3}`,
+  extra: (x, y) => `M${x + 7},${y + 0.5} L${x + 2.5},${y + 6.5} L${x + 6},${y + 6.5} L${x + 5},${y + 11.5} L${x + 9.5},${y + 5.5} L${x + 6},${y + 5.5} Z`,
+};
 export const MOTION_NOTE = "Windows đang tắt hiệu ứng chuyển động · Đang hiển thị chế độ tĩnh";
 /** The three stacked beam layers, outermost first. */
 export const BEAM_LAYERS = ["flow-beam-glow", "flow-beam-mid", "flow-beam-core"] as const;
@@ -109,7 +115,7 @@ export function linkGeometry(from: AgentId, to: string, projectIndex: number, la
   const a = agentBox(from, fromSlot);
   const sy = a.y + a.h / 2;
   const hub = (target: Box, dy: number, labelY: number) => {
-    const points: Point[] = [[a.x + a.w, sy + dy], [HUB_X, sy + dy], [HUB_X, target.y + target.h / 2], [target.x, target.y + target.h / 2]];
+    const points: Point[] = [[a.x + a.w + 2.5, sy + dy], [HUB_X, sy + dy], [HUB_X, target.y + target.h / 2], [target.x, target.y + target.h / 2]];
     return { d: orthoPath(points), start: points[0], end: points[3], label: [HUB_X + 12, labelY] as Point, align: "start" as const };
   };
   if (projectIndex < 0 && to === "claude") return hub(AGENT_BOX.claude, -18, 268);
@@ -118,13 +124,13 @@ export function linkGeometry(from: AgentId, to: string, projectIndex: number, la
   if (toSlot !== undefined) {
     const target = agentBox(to, toSlot);
     const x = LANE_RISER(toSlot), ty = target.y + target.h / 2;
-    const points: Point[] = [[x, a.y + a.h], [x, ty], [target.x, ty]];
+    const points: Point[] = [[x, a.y + a.h + 2.5], [x, ty], [target.x, ty]];
     return { d: orthoPath(points), start: points[0], end: points[2], label: [x, ty], align: "none" };
   }
   const offset = fromSlot === undefined && Object.hasOwn(ENTRY, from) ? ENTRY[from] : LANE_ENTRY(fromSlot ?? 0);
   const trunk = fromSlot === undefined && Object.hasOwn(TRUNK, from) ? TRUNK[from] : LANE_TRUNK(fromSlot ?? 0);
   const cy = PROJECT.top + projectIndex * layout.step + offset;
-  const points: Point[] = [[a.x + a.w, sy], [trunk, sy], [trunk, cy], [PROJECT.x, cy]];
+  const points: Point[] = [[a.x + a.w + 2.5, sy], [trunk, sy], [trunk, cy], [PROJECT.x, cy]];
   // Neon and Claude pills sit above their rail; Codex and every dynamic lane below theirs.
   const below = from === "codex" || fromSlot !== undefined;
   const pillY = cy + (below ? 1 : -1) * (PILL_H / 2 + PILL_RAIL_GAP);
@@ -203,8 +209,8 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
 
   // SVG shell: kept across topology changes, so the motion and focus attributes on it persist.
   const canvas = svg("svg", { class: "flow-svg", viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": "Sơ đồ luồng: 3 agent và 6 dự án", "data-connection": "connecting", "data-motion": "off" });
-  const defs = svg("defs", {}, svg("pattern", { id: "flow-grid", width: 20, height: 20, patternUnits: "userSpaceOnUse" },
-    svg("path", { d: "M20,0 L0,0 0,20", class: "flow-grid-line" }), svg("circle", { cx: 0, cy: 0, r: 1.1, class: "flow-grid-dot" })));
+  const defs = svg("defs", {}, svg("pattern", { id: "flow-grid", width: 28, height: 28, patternUnits: "userSpaceOnUse" },
+    svg("path", { d: "M28,0 L0,0 0,28", class: "flow-grid-line" }), svg("circle", { cx: 0, cy: 0, r: 1.15, class: "flow-grid-dot" })));
   const grid = svg("rect", { x: 0, y: 0, width: W, height: H, fill: "url(#flow-grid)", class: "flow-grid" });
   canvas.append(defs, grid);
 
@@ -309,10 +315,17 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
     }
 
     // The halo ring always exists (only its opacity changes), so a running node never changes its bounding box.
-    const nodeGroup = (kind: "agent" | "project", id: string, box: Box, label: string) =>
-      svg("g", { class: "flow-node", "data-kind": kind, "data-id": id, "data-tone": "unknown", tabindex: 0, role: "button", "aria-pressed": "false", "aria-label": label, ...(kind === "agent" ? slotAttr(id) : {}) },
-        svg("rect", { class: "flow-node-halo", x: box.x - 4, y: box.y - 4, width: box.w + 8, height: box.h + 8, rx: 9, "aria-hidden": "true" }),
-        svg("rect", { class: "flow-node-box", x: box.x, y: box.y, width: box.w, height: box.h, rx: 6 }));
+    // Extruded 2.5D isometric-style bevels (2.5px, clear inside the 4px halo ring) & outer drop shadow.
+    const nodeGroup = (kind: "agent" | "project", id: string, box: Box, label: string) => {
+      const { x, y, w, h } = box;
+      return svg("g", { class: "flow-node", "data-kind": kind, "data-id": id, "data-tone": "unknown", tabindex: 0, role: "button", "aria-pressed": "false", "aria-label": label, ...(kind === "agent" ? slotAttr(id) : {}) },
+        svg("rect", { class: "flow-node-halo", x: x - 4, y: y - 4, width: w + 8, height: h + 8, rx: 9, "aria-hidden": "true" }),
+        svg("rect", { class: "flow-node-box", x, y, width: w, height: h, rx: 6 }),
+        svg("path", { class: "flow-node-drop", d: `M${x + 10},${y + h + 4.5} L${x + w + 4.5},${y + h + 4.5} L${x + w + 4.5},${y + 10} L${x + w + 7},${y + 12.5} L${x + w + 7},${y + h + 7} L${x + 12.5},${y + h + 7} Z`, "aria-hidden": "true" }),
+        svg("path", { class: "flow-node-depth-b", d: `M${x + 4},${y + h} L${x + w - 1},${y + h} L${x + w + 2.5},${y + h + 2.5} L${x + 6.5},${y + h + 2.5} Z`, "aria-hidden": "true" }),
+        svg("path", { class: "flow-node-depth-r", d: `M${x + w},${y + 4} L${x + w + 2.5},${y + 6.5} L${x + w + 2.5},${y + h + 2.5} L${x + w},${y + h - 1} Z`, "aria-hidden": "true" }),
+        svg("path", { class: "flow-node-bevel", d: `M${x + 7},${y + 1.5} L${x + w - 7},${y + 1.5}`, "aria-hidden": "true" }));
+    };
     for (const agent of agents) {
       const box = agentBox(agent.id, agent.slot);
       const group = nodeGroup("agent", agent.id, box, agent.name);
@@ -325,10 +338,12 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       const countText = svg("text", { x: countX + COUNT.w / 2, y: box.y + COUNT.top + 13, "text-anchor": "middle" });
       const count = svg("g", { class: "flow-agent-count", hidden: "", "aria-hidden": "true" },
         svg("rect", { x: countX, y: box.y + COUNT.top, width: COUNT.w, height: COUNT.h, rx: COUNT.h / 2 }), countText);
+      const glyph = (AGENT_GLYPH[agent.id] ?? AGENT_GLYPH.extra)(box.x + 19, box.y + 15);
       group.append(
         title,
         svg("rect", { class: "flow-node-bar", x: box.x, y: box.y, width: 6, height: box.h, rx: 3 }),
-        svg("text", { class: "flow-node-role", x: box.x + 22, y: box.y + 26 }, doc.createTextNode(cap(agent.role, MAX_ROLE))),
+        svg("path", { class: "flow-node-icon", d: glyph, "aria-hidden": "true" }),
+        svg("text", { class: "flow-node-role", x: box.x + 36, y: box.y + 26 }, doc.createTextNode(cap(agent.role, MAX_ROLE))),
         name, status, focus, count);
       nodeLayer.append(group);
       nodes.set("agent:" + agent.id, { group, status, name, title, focus, count: { badge: count, text: countText } });
