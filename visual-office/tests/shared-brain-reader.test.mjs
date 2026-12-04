@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AgentActivity } from "../agent-activity.mjs";
-import { BRAIN_PROJECTS, MAX_ITEM, MAX_ITEMS, MAX_RAW_LINE, MAX_STATUS, createSharedBrainCache, parseHandoff, parseRouter, readSharedBrain, sanitize } from "../shared-brain-reader.mjs";
+import { BRAIN_PROJECTS, MAX_ITEM, MAX_ITEMS, MAX_RAW_LINE, MAX_STATUS, createBrainDiscovery, createSharedBrainCache, parseHandoff, parseRouter, readSharedBrain, sanitize } from "../shared-brain-reader.mjs";
 import { watchProjects } from "../session-watch.mjs";
 
 // Synthetic Shared Brain trees under os.tmpdir() only; the real G:\AI-Workstation\SHARED_BRAIN is never read here.
@@ -281,14 +281,37 @@ test("the environment variable overrides the default root, and the cache rereads
     cached(1000); cached(4000);
     assert.equal(reads, 1);
     writeFileSync(join(root, "handoffs/OCR.md"), "# OCR\n\n- Hai.\n");
-    assert.deepEqual(cached(6000).projects.ocr.summary, ["Hai."]);
+    assert.deepEqual(cached(4999).projects.ocr.summary, ["Một."]);
+    cached.invalidate();
+    assert.deepEqual(cached(5000).projects.ocr.summary, ["Hai."]);
     assert.equal(reads, 2);
+    cached(9999);
+    assert.equal(reads, 2);
+    cached(10000);
+    assert.equal(reads, 3);
     const throwing = createSharedBrainCache({ read: () => { throw new Error("boom"); } });
     assert.deepEqual(throwing(0), { available: false, projects: {} });
   } finally {
     if (saved === undefined) delete process.env.IZU_SHARED_BRAIN_ROOT; else process.env.IZU_SHARED_BRAIN_ROOT = saved;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("discovery invalidation reloads the index and retired statuses inside the TTL", (t) => {
+  const root = brain({});
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const index = join(root, "BRAIN_INDEX.md");
+  const router = join(root, "ACTIVE_HANDOFF.md");
+  const row = "| `Synthetic` | [Synthetic](handoffs/Synthetic.md) |";
+  const discover = createBrainDiscovery({ root, exists: () => true });
+  assert.deepEqual(discover(1000), []);
+  writeFileSync(index, row + "\n");
+  assert.deepEqual(discover(1001), []);
+  discover.invalidate();
+  assert.deepEqual(discover(1002).map(({ id }) => id), ["synthetic"]);
+  writeFileSync(router, row + " Retired |\n");
+  discover.invalidate();
+  assert.deepEqual(discover(1003), []);
 });
 
 test("the watcher attaches each project's own note and keeps every live field when Shared Brain fails", () => {

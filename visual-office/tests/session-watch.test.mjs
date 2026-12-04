@@ -9,6 +9,7 @@ import { setImmediate } from "node:timers/promises";
 import { AgentActivity } from "../agent-activity.mjs";
 import { projectRoots, verifyGitRoot } from "../cli-bridge.mjs";
 import { CodexActivity } from "../codex-activity.mjs";
+import { createProcessSensor } from "../process-sensor.mjs";
 import { execFileSync } from "node:child_process";
 import { officeSnapshot } from "../src/office-snapshot.ts";
 import { watchKeys } from "../src/office-rooms.ts";
@@ -29,6 +30,41 @@ const projectDir = (home, root) => join(home, "projects", root.replace(/[^a-z0-9
 // The six watched keys, in room order, each on a synthetic relative root.
 const KEYS = ["hoc", "cotk", "davinci", "auto", "ocr", "izu"];
 const FIXTURE_ROOTS = new Map(KEYS.map((id) => [id, id + "-project"]));
+
+test("process nudges sample after 400ms, remain single-flight, and respect closure", async (t) => {
+  const callbacks = [];
+  let now = 1000;
+  const exec = (_file, _args, _options, done) => callbacks.push(done);
+  const sensor = createProcessSensor({ platform: "win32", clock: () => now, exec });
+  t.after(() => sensor.close());
+  const inputs = { roots: FIXTURE_ROOTS, agents: [] };
+  sensor.read(inputs);
+  callbacks[0](null, "[]");
+  await setImmediate();
+  now += 399;
+  sensor.nudge();
+  assert.equal(callbacks.length, 1);
+  now += 1;
+  sensor.read(inputs);
+  assert.equal(callbacks.length, 1, "read still respects its 1500ms cache");
+  sensor.nudge();
+  assert.equal(callbacks.length, 2, "only an explicit nudge refreshes early");
+  now += 500;
+  sensor.nudge();
+  assert.equal(callbacks.length, 2, "a nudge never overlaps a running query");
+  callbacks[1](new Error("synthetic query failure"));
+  await setImmediate();
+  assert.equal(sensor.read(inputs).stale, true);
+  sensor.nudge();
+  assert.equal(callbacks.length, 3, "a later nudge can recover from a query failure");
+  sensor.close();
+  callbacks[2](null, "[]");
+  await setImmediate();
+  now += 500;
+  sensor.nudge();
+  createProcessSensor({ platform: "linux", exec }).nudge();
+  assert.equal(callbacks.length, 3, "closed and unsupported sensors do no work");
+});
 
 const SESSION = "10000000-0000-4000-8000-000000000001";
 

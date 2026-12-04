@@ -15,7 +15,7 @@ import { containedCursorPath, createCursorActivity } from "./cursor-activity.mjs
 import { createProcessSensor } from "./process-sensor.mjs";
 import { IDE_NAMES, IDE_OPEN_LABEL, PROVIDER_ADAPTERS } from "./provider-adapters.mjs";
 import { createBrainHygiene, readOnlyGitArgs, readOnlyGitOptions } from "./brain-hygiene.mjs";
-import { BRAIN_PROJECTS, createBrainDiscovery, createSharedBrainCache, safeWorkspace } from "./shared-brain-reader.mjs";
+import { BRAIN_PROJECTS, DEFAULT_ROOT, createBrainDiscovery, createSharedBrainCache, safeWorkspace } from "./shared-brain-reader.mjs";
 import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 const DEFAULT_READ_BYTES = 256 * 1024;
@@ -1452,16 +1452,17 @@ function watchSources(sources, signal, notify, cursor) {
     if (timer) return;
     timer = setTimeout(() => {
       timer = undefined;
+      const nudge = [...changed].some((item) => !item.sharedBrain);
       for (const item of changed) item.invalidate?.();
       changed.clear();
       refresh();
-      notify();
+      notify(nudge);
     }, WATCH_DEBOUNCE_MS);
   };
   const bind = (source) => {
     let directory = source.directory;
     let name = source.name;
-    let recursive = !source.cursorRoot && !name;
+    let recursive = !source.sharedBrain && !source.cursorRoot && !name;
     for (;;) {
       try {
         let target = directory;
@@ -1479,10 +1480,12 @@ function watchSources(sources, signal, notify, cursor) {
         }
         if (source.handle && source.watching === directory && source.target === target) return;
         const handle = watch(target, { signal, recursive, persistent: false }, (event, file) => {
-          if (name && file && pathIdentity(file) !== pathIdentity(name)) return;
           if (event === "rename" && !name && (!file || pathIdentity(file) === pathIdentity(basename(directory)))) {
             source.handle = undefined;
             handle.close();
+          } else if (file && (name ? pathIdentity(file) !== pathIdentity(name) :
+            source.names && !source.names.has(pathIdentity(file)))) {
+            return;
           }
           wake(source);
         });
@@ -1495,13 +1498,15 @@ function watchSources(sources, signal, notify, cursor) {
         handle.on("error", () => { disconnected(); handle.close(); });
         handle.on("close", disconnected);
         const previous = source.handle;
+        const recovered = source.sharedBrain && source.retryAt;
         Object.assign(source, { handle, watching: directory, target, retryAt: 0 });
         previous?.close();
+        if (recovered) wake(source);
         return;
       } catch (error) {
         if (recursive && error?.code === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM") { recursive = false; continue; }
         const parent = dirname(directory);
-        if (!["ENOENT", "ENOTDIR"].includes(error?.code)) {
+        if (source.sharedBrain || !["ENOENT", "ENOTDIR"].includes(error?.code)) {
           source.retryAt = Date.now() + SSE_TICK_MS;
           return;
         }
@@ -1531,7 +1536,16 @@ function watchSources(sources, signal, notify, cursor) {
       if ((source.cursorRoot || !source.handle || source.watching !== source.directory) && !(source.retryAt > Date.now())) bind(source);
     }
   };
-  signal.addEventListener("abort", () => { clearTimeout(timer); changed.clear(); }, { once: true });
+  signal.addEventListener("abort", () => {
+    clearTimeout(timer);
+    changed.clear();
+    for (const source of [...sources, ...cursorSources.values()]) {
+      const handle = source.handle;
+      source.handle = undefined;
+      handle?.close();
+    }
+    cursorSources.clear();
+  }, { once: true });
   refresh();
   return refresh;
 }
@@ -1546,10 +1560,20 @@ export function sessionWatch(options = {}) {
       const activity = options.activity ?? defaultActivity;
       const host = options.allowedHost ?? "127.0.0.1:4173";
       let interval, pendingTick, pollLease;
-      let closed = false;
-      const notify = () => {
-        if (closed || !clients.size || pendingTick) return;
-        pendingTick = setImmediate(() => { pendingTick = undefined; tick(); });
+      let closed = false, nudgePending = false;
+      const notify = (nudge = false) => {
+        if (closed || !clients.size) return;
+        if (nudge === true) nudgePending = true;
+        if (pendingTick) return;
+        pendingTick = setImmediate(() => {
+          pendingTick = undefined;
+          const shouldNudge = nudgePending;
+          nudgePending = false;
+          tick();
+          if (shouldNudge && clients.size) {
+            try { sensor?.nudge?.(); } catch { /* Sampling failures must not interrupt SSE. */ }
+          }
+        });
       };
       const worktreeController = new AbortController();
       const fileController = new AbortController();
@@ -1558,18 +1582,29 @@ export function sessionWatch(options = {}) {
       const antigravity = options.antigravity === undefined && activity === defaultActivity ? defaultAntigravity : options.antigravity;
       const cursor = options.cursor === undefined && activity === defaultActivity ? defaultCursor : options.cursor;
       const agents = options.agents === undefined && activity === defaultActivity ? defaultAgents : options.agents;
+      const sharedBrainRoot = options.sharedBrainRoot === null ? null
+        : options.sharedBrainRoot ?? (process.env.IZU_SHARED_BRAIN_ROOT || (!options.roots ? DEFAULT_ROOT : null));
+      const sharedBrain = options.sharedBrain === undefined && sharedBrainRoot && (activity === defaultActivity || options.sharedBrainRoot)
+        ? createSharedBrainCache({ root: sharedBrainRoot }) : options.sharedBrain;
+      const discover = options.discover === undefined && sharedBrainRoot
+        ? createBrainDiscovery({ root: sharedBrainRoot }) : options.discover;
+      const watchBrain = sharedBrainRoot && (sharedBrain?.invalidate || (!options.roots && discover?.invalidate));
+      const invalidateBrain = () => { sharedBrain?.invalidate?.(); discover?.invalidate?.(); };
       const refreshWatches = server.httpServer ? watchSources([
         { directory: resolve(claudeHome, "projects") },
         codex?.home && { directory: resolve(codex.home, "sessions"), invalidate: () => codex.invalidate?.() },
         antigravity?.root && { directory: resolve(antigravity.root, "brain"), invalidate: () => antigravity.invalidate?.() },
         cursor?.root && { directory: resolve(cursor.root, "projects"), cursorRoot: cursor.root, discover: true, invalidate: () => cursor.invalidate?.() },
         agents?.file && { directory: dirname(resolve(agents.file)), name: basename(agents.file), invalidate: () => agents.invalidate?.() },
+        watchBrain && { directory: resolve(sharedBrainRoot), names: new Set(["BRAIN_INDEX.md", "ACTIVE_HANDOFF.md"].map((name) => pathIdentity(name))),
+          sharedBrain: true, invalidate: invalidateBrain },
+        watchBrain && { directory: resolve(sharedBrainRoot, "handoffs"), sharedBrain: true, invalidate: invalidateBrain },
       ].filter(Boolean), fileController.signal, notify, cursor) : undefined;
       const worktrees = options.listWorktrees ?? createWorktreeCache({ onChange: notify, signal: worktreeController.signal });
       const hygiene = options.brainHygiene === undefined && server.httpServer && !options.roots
         ? createBrainHygiene({ onChange: notify }) : options.brainHygiene;
       const read = (query = {}) => {
-        const payload = watchProjects({ discover: defaultDiscovery, ...options, runStarts,
+        const payload = watchProjects({ ...options, discover: discover === undefined ? defaultDiscovery : discover, sharedBrain, runStarts,
           listWorktrees: worktrees, processSensor: sensor, brainHygiene: hygiene, ...query });
         refreshWatches?.(true);
         return payload;
@@ -1604,6 +1639,7 @@ export function sessionWatch(options = {}) {
         clearInterval(interval);
         clearImmediate(pendingTick);
         interval = pendingTick = undefined;
+        nudgePending = false;
         if (!pollLease) sensor?.stop?.();
       };
       const fingerprint = ({ observedAt, ...state }) => JSON.stringify(state);

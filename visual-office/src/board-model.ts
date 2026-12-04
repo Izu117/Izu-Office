@@ -1,7 +1,10 @@
 import { rooms, type RoomConfig } from "./office-rooms.ts";
 import { activityTime } from "./claude-activity.ts";
-import { deskRoles, type BrainHygiene, type Connection, type Desk, type OfficeSnapshot } from "./office-snapshot.ts";
+import { deskRoles, unverifiedLanes, type BrainHygiene, type Connection, type Desk, type OfficeSnapshot } from "./office-snapshot.ts";
 import { activeRoles, connectionText, deskFacts, handoffStatus, roomState, stateLine, syncText, type RoomState } from "./studio-live.ts";
+// A cycle with flow-map-model.ts (it imports the room helpers below): safe because neither module uses the other while loading.
+import { RECENT_MS, WATCHDOG_MS, formatElapsed, projectLinkId } from "./flow-map-model.ts";
+import type { FeedEvent } from "./event-feed.ts";
 
 /**
  * Pure projection of the watcher snapshot for the work board (/?scene=board). No DOM or data collection.
@@ -135,4 +138,210 @@ export function projectDetail(room: RoomConfig, connection: Connection, snapshot
     ...(hygiene ? { hygiene, hygieneStale: connection === "stale" || connection === "unavailable" } : {}),
   } : null;
   return { id: room.id, name: room.name, label: stateLine(room, connection, snapshot), tone: toneOf(roomState(room, connection, snapshot)), handoff, rows, brain };
+}
+
+/* Mission-control telemetry: additive projections beside boardView() and projectDetail(). Deterministic, no DOM. */
+export type LaneHueKey = "neon" | "claude" | "codex" | "extra";
+export type ActiveLaneChip = { id: string; short: string; hueKey: LaneHueKey; model?: string; activity?: string; elapsedMs?: number; elapsedText?: string; watchdog: boolean };
+/** `watchdogPct`: the longest timed run as a share of the watchdog threshold, capped at 100. */
+export type ActiveCard = { id: string; name: string; label: string; maxElapsedMs?: number; watchdog: boolean; watchdogPct: number; lanes: ActiveLaneChip[] };
+export type BoardKpis = {
+  runningProjects: number; totalProjects: number; runningLanes: number; watchdogCount: number; overdueProjectId: string | null;
+  sessionCompleted: number; providerBreakdown: { hueKey: LaneHueKey; short: string; count: number }[];
+};
+export type LaneStatus = "running" | "recent" | "quiet" | "unknown";
+export type StatLane = { id: string; name: string; short: string; hueKey: LaneHueKey; status: LaneStatus; model?: string; activity?: string; elapsedText?: string; watchdog: boolean };
+export type ProjectStats = { live: boolean; lanes: StatLane[]; sparkBuckets: number[]; sparkMax: number; sessionRuns: number; runningCount: number; recentCount: number };
+
+export const SPARK_MINUTES = 15;
+/** Events remembered by the page for the sparkline (the visible feed itself keeps only its newest few). */
+export const SESSION_EVENTS_MAX = 500;
+const MINUTE_MS = 60_000;
+const FUTURE_SKEW_MS = MINUTE_MS;
+const HUES: readonly LaneHueKey[] = ["neon", "claude", "codex", "extra"];
+const withinClockSkew = (at: number, now: number) => at - now <= FUTURE_SKEW_MS;
+const eventKey = (event: FeedEvent) => `${event.key}@${event.at}`;
+
+/** Merges the feed's current list into the page's session history, once per event, newest first. Preview entries never enter. */
+export function rememberEvents(history: readonly FeedEvent[], latest: readonly FeedEvent[], max: number = SESSION_EVENTS_MAX): FeedEvent[] {
+  const known = new Set(history.map(eventKey));
+  const added = latest.filter((event) => {
+    const key = eventKey(event);
+    if (event.demo || known.has(key)) return false;
+    known.add(key);
+    return true;
+  });
+  return [...added, ...history].sort((a, b) => b.at - a.at).slice(0, max);
+}
+
+/** Counts finish identities for this page load, even when the sparkline drops their events. */
+function finishCounter() {
+  const seen = new Set<string>();
+  const unmatched = new Map<string, number>();
+  const projects = new Map<string, number>();
+  let total = 0;
+  return {
+    observe(events: readonly FeedEvent[]): void {
+      for (const event of events) {
+        if (event.demo || event.seed) continue;
+        const lane = /^([^|]+)\|(stop|run\|.+)$/.exec(event.key);
+        const delegation = event.key.includes("|delegation|") && event.key.endsWith("|completed");
+        if (!lane && !delegation) continue;
+        // The feed keeps the delegation target in its label and the launch time in its key.
+        const target = delegation ? /^Claude → ([^·]+) · /.exec(event.text)?.[1] : undefined;
+        const key = lane?.[2] === "stop" ? eventKey(event) : JSON.stringify([event.key, target]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        // Pair one lane and one delegation only when project, target and finish time agree.
+        // The feed already matches a diffed stop to its buffered run.
+        const targetLane = target === "Codex CLI" ? "codex" : target === "Antigravity CLI" ? "gemini" : undefined;
+        const link = lane?.[1] ?? (targetLane && projectLinkId(targetLane, event.projectId));
+        if (link) {
+          const group = JSON.stringify([event.projectId, link, event.at]);
+          const balance = unmatched.get(group) ?? 0;
+          const delta = lane ? 1 : -1;
+          if (balance + delta === 0) unmatched.delete(group);
+          else unmatched.set(group, balance + delta);
+          if (balance * delta < 0) continue;
+        }
+        total++;
+        projects.set(event.projectId, (projects.get(event.projectId) ?? 0) + 1);
+      }
+    },
+    completed(projectId?: string): number {
+      return projectId === undefined ? total : projects.get(projectId) ?? 0;
+    },
+  };
+}
+
+export function createSessionTelemetry() {
+  const finishes = finishCounter();
+  let events: FeedEvent[] = [];
+  return {
+    get events(): readonly FeedEvent[] { return events; },
+    observe(latest: readonly FeedEvent[]): void {
+      finishes.observe(latest);
+      events = rememberEvents(events, latest);
+    },
+    completed: finishes.completed,
+  };
+}
+
+type TelemetryHistory = readonly FeedEvent[] | ReturnType<typeof createSessionTelemetry>;
+
+function completedIn(history: TelemetryHistory, projectId?: string): number {
+  if ("completed" in history) return history.completed(projectId);
+  const finishes = finishCounter();
+  finishes.observe(history);
+  return finishes.completed(projectId);
+}
+
+type LaneRead = { id: string; name: string; short: string; hueKey: LaneHueKey; running: boolean; model?: string; activity?: string; startedAt?: number; lastActivityAt?: number };
+
+/** Every lane of one desk through deskRoles() (canonical lanes first, legacy roles as fallback), as the flow map reads them. */
+function deskLanes(desk: Desk | undefined): LaneRead[] {
+  const roles = deskRoles(desk);
+  if (!roles) return [];
+  const { neon, claude, codex, extras } = roles;
+  const family = /^(?:claude-)?(opus|sonnet|haiku)(?:$|-)/i.exec(claude.model ?? "")?.[1];
+  const claudeShort = family ? family[0].toUpperCase() + family.slice(1).toLowerCase() : "Claude";
+  const neonModel = desk?.lanes?.find((lane) => lane.id === "neon")?.model;
+  return [
+    { id: "neon", name: "Antigravity · Neon", short: "Neon", hueKey: "neon", running: neon.active, model: neonModel, activity: neon.focus,
+      startedAt: neon.startedAt ?? (neon.dispatch?.live ? neon.dispatch.launchedAt : undefined), lastActivityAt: neon.lastActivityAt },
+    { id: "claude", name: "Claude", short: claudeShort, hueKey: "claude", running: claude.active || claude.workers > 0, model: claude.model, activity: claude.activity,
+      startedAt: claude.startedAt, lastActivityAt: claude.lastActivityAt },
+    { id: "codex", name: "Codex", short: "Codex", hueKey: "codex", running: codex.active, model: codex.model, activity: codex.activity,
+      startedAt: codex.startedAt, lastActivityAt: codex.lastActivityAt },
+    ...(extras ?? []).map((extra): LaneRead => ({ id: extra.id, name: extra.name, short: extra.short, hueKey: "extra", running: extra.active, model: extra.model,
+      activity: extra.activity, startedAt: extra.startedAt, lastActivityAt: extra.lastActivityAt })),
+  ];
+}
+
+/** A running lane's timer applies the Board's clock-skew tolerance and the shared watchdog threshold. */
+function laneTimer(startedAt: number | undefined, now: number): { elapsedMs?: number; elapsedText?: string; watchdog: boolean } {
+  if (startedAt === undefined || !withinClockSkew(startedAt, now)) return { watchdog: false };
+  const elapsedMs = Math.max(0, now - startedAt);
+  return { elapsedMs, elapsedText: formatElapsed(elapsedMs), watchdog: elapsedMs >= WATCHDOG_MS };
+}
+
+export function boardTelemetry(connection: Connection, snapshot: OfficeSnapshot | null, now: number, list: readonly RoomConfig[] = rooms,
+  history: TelemetryHistory = []): { kpis: BoardKpis; activeCards: ActiveCard[] } {
+  const watched = boardRooms(list);
+  const live = connection === "connected" && snapshot !== null;
+  // One card per project boardView() lists as active, so the two never disagree; a card may have no named lane.
+  const running = live ? watched.filter((room) => roomState(room, connection, snapshot) === "running") : [];
+  const activeCards = running.map((room): ActiveCard => {
+    const lanes = deskLanes(snapshot!.desks[room.watchKey!]).filter((lane) => lane.running)
+      .map(({ id, short, hueKey, model, activity, startedAt }): ActiveLaneChip => ({ id, short, hueKey, ...(model ? { model } : {}),
+        ...(activity ? { activity } : {}), ...laneTimer(startedAt, now) }));
+    const timed = lanes.flatMap((lane) => (lane.elapsedMs === undefined ? [] : [lane.elapsedMs]));
+    const maxElapsedMs = timed.length ? Math.max(...timed) : undefined;
+    return { id: room.id, name: room.name, label: stateLine(room, connection, snapshot), ...(maxElapsedMs !== undefined ? { maxElapsedMs } : {}),
+      watchdog: lanes.some((lane) => lane.watchdog), watchdogPct: Math.min(100, Math.round(((maxElapsedMs ?? 0) / WATCHDOG_MS) * 100)), lanes };
+  });
+  // Overdue first, then the longest run; the sort is stable, so ties keep the project order.
+  activeCards.sort((a, b) => Number(b.watchdog) - Number(a.watchdog) || (b.maxElapsedMs ?? -1) - (a.maxElapsedMs ?? -1));
+  const chips = activeCards.flatMap((card) => card.lanes);
+  const breakdown = new Map<string, BoardKpis["providerBreakdown"][number]>();
+  for (const { hueKey, short } of chips) {
+    const key = hueKey + "|" + short;
+    breakdown.set(key, { hueKey, short, count: (breakdown.get(key)?.count ?? 0) + 1 });
+  }
+  return {
+    kpis: {
+      runningProjects: activeCards.length, totalProjects: watched.length, runningLanes: chips.length,
+      watchdogCount: chips.filter((chip) => chip.watchdog).length,
+      overdueProjectId: activeCards.find((card) => card.watchdog)?.id ?? null,
+      sessionCompleted: completedIn(history),
+      providerBreakdown: [...breakdown.values()].sort((a, b) => HUES.indexOf(a.hueKey) - HUES.indexOf(b.hueKey)),
+    },
+    activeCards,
+  };
+}
+
+/** One project's lanes and its last 15 minutes. Only a connected snapshot can mark a lane running or add a live run. */
+export function projectStats(room: RoomConfig, connection: Connection, snapshot: OfficeSnapshot | null, now: number,
+  history: TelemetryHistory = []): ProjectStats | null {
+  if (!room.watchKey) return null;
+  const desk = snapshot?.desks[room.watchKey];
+  const live = connection === "connected" && snapshot !== null;
+  const unverified = new Set(unverifiedLanes(desk));
+  if (deskRoles(desk)?.neon.partial) unverified.add("neon");
+  const reads = deskLanes(desk);
+  const lanes = reads.map((lane): StatLane => {
+    const age = lane.lastActivityAt === undefined ? undefined : now - lane.lastActivityAt;
+    const status: LaneStatus = !live ? "unknown" : lane.running ? "running"
+      : age !== undefined && age >= 0 && age <= RECENT_MS ? "recent" : unverified.has(lane.id) ? "unknown" : "quiet";
+    const timer = status === "running" ? laneTimer(lane.startedAt, now) : { watchdog: false, elapsedText: undefined };
+    return { id: lane.id, name: lane.name, short: lane.short, hueKey: lane.hueKey, status, ...(lane.model ? { model: lane.model } : {}),
+      ...(status === "running" && lane.activity ? { activity: lane.activity } : {}), ...(timer.elapsedText ? { elapsedText: timer.elapsedText } : {}), watchdog: timer.watchdog };
+  });
+
+  // Bucket 14 is the current minute, bucket 0 is 14 minutes ago. A read stamped slightly ahead of this clock counts as now.
+  const bucketOf = (at: number) => SPARK_MINUTES - 1 - Math.floor(Math.max(0, now - at) / MINUTE_MS);
+  const sparkBuckets: number[] = new Array(SPARK_MINUTES).fill(0);
+  const events = "events" in history ? history.events : history;
+  const own = events.filter((event) => !event.demo && event.projectId === room.id);
+  for (const event of own) {
+    const bucket = bucketOf(event.at);
+    if (bucket >= 0 && withinClockSkew(event.at, now)) sparkBuckets[bucket] += 1;
+  }
+  if (live) for (const lane of reads) {
+    if (!lane.running || (lane.startedAt !== undefined && !withinClockSkew(lane.startedAt, now))) continue;
+    const from = lane.startedAt === undefined ? SPARK_MINUTES - 1 : Math.max(0, bucketOf(lane.startedAt));
+    for (let bucket = from; bucket < SPARK_MINUTES; bucket++) sparkBuckets[bucket] += 1;
+  }
+  return {
+    live, lanes, sparkBuckets, sparkMax: Math.max(1, ...sparkBuckets), sessionRuns: completedIn(history, room.id),
+    runningCount: lanes.filter((lane) => lane.status === "running").length,
+    recentCount: lanes.filter((lane) => lane.status === "recent").length,
+  };
+}
+
+/** Case and Vietnamese-diacritic insensitive: "hoc" finds "Hốc List". An empty query matches everything. */
+export function matchesProject(name: string, query: string): boolean {
+  const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/đ/g, "d");
+  return fold(name).includes(fold(query.trim()));
 }

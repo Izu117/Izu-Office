@@ -892,6 +892,8 @@ internal sealed class Telemetry : IDisposable
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly string baseUrl;
     private readonly int sseStaleMilliseconds, staleAfterMilliseconds;
+    private readonly Action updated;
+    private readonly System.Threading.Timer staleDeadline;
     private readonly JavaScriptSerializer serializer = Json.Serializer();
     private readonly Thread thread;
     private HttpWebRequest request;
@@ -900,11 +902,15 @@ internal sealed class Telemetry : IDisposable
     private Snapshot snapshot;
     private long receivedAt;
 
-    internal Telemetry(string baseUrl = BaseUrl, int sseStaleMilliseconds = 10000, int staleAfterMilliseconds = 20000)
+    internal Telemetry(string baseUrl = BaseUrl, int sseStaleMilliseconds = 10000, int staleAfterMilliseconds = 20000,
+        Action updated = null)
     {
         this.baseUrl = baseUrl;
         this.sseStaleMilliseconds = sseStaleMilliseconds;
         this.staleAfterMilliseconds = staleAfterMilliseconds;
+        this.updated = updated;
+        if (updated != null)
+            staleDeadline = new System.Threading.Timer(OnStaleDeadline, null, Timeout.Infinite, Timeout.Infinite);
         thread = new Thread(Work) { IsBackground = true, Name = "Izu telemetry" };
         thread.Start();
     }
@@ -921,17 +927,21 @@ internal sealed class Telemetry : IDisposable
     internal void SetServer(int pid)
     {
         HttpWebRequest abort;
+        bool hadSnapshot;
         lock (sync)
         {
             if (closing || serverPid == pid) return;
             serverPid = pid;
             generation++;
+            hadSnapshot = snapshot != null;
             snapshot = null;
             receivedAt = 0;
+            if (staleDeadline != null) staleDeadline.Change(Timeout.Infinite, Timeout.Infinite);
             abort = request;
             wake.Set();
         }
         if (abort != null) abort.Abort();
+        if (hadSnapshot && updated != null) updated();
     }
 
     private void Work()
@@ -995,8 +1005,26 @@ internal sealed class Telemetry : IDisposable
             if (closing || generation != epoch) return false;
             snapshot = parsed;
             receivedAt = clock.ElapsedMilliseconds;
-            return true;
+            if (staleDeadline != null) staleDeadline.Change((long)staleAfterMilliseconds + 1, Timeout.Infinite);
         }
+        if (updated != null) updated();
+        return true;
+    }
+
+    private void OnStaleDeadline(object state)
+    {
+        lock (sync)
+        {
+            if (closing || snapshot == null) return;
+            // A queued deadline can run after Publish has refreshed the reading.
+            long remaining = staleAfterMilliseconds - (clock.ElapsedMilliseconds - receivedAt);
+            if (remaining >= 0)
+            {
+                staleDeadline.Change(remaining + 1, Timeout.Infinite);
+                return;
+            }
+        }
+        updated();
     }
 
     private void Fetch(int epoch, bool stream, ref bool sawSnapshot)
@@ -1144,6 +1172,7 @@ internal sealed class Telemetry : IDisposable
         {
             if (closing) return;
             closing = true;
+            if (staleDeadline != null) staleDeadline.Dispose();
             abort = request;
             wake.Set();
         }
@@ -1154,17 +1183,29 @@ internal sealed class Telemetry : IDisposable
 
 internal static class Theme
 {
-    internal static readonly Color Background = Color.FromArgb(0x0D, 0x11, 0x17);
-    internal static readonly Color Card = Color.FromArgb(0x16, 0x1B, 0x22);
-    internal static readonly Color Border = Color.FromArgb(0x26, 0x2C, 0x36);
-    internal static readonly Color Primary = Color.FromArgb(0xE6, 0xED, 0xF3);
-    internal static readonly Color Muted = Color.FromArgb(0x8B, 0x94, 0x9E);
-    internal static readonly Color Slate = Color.FromArgb(0x6E, 0x76, 0x81);
-    internal static readonly Color Green = Color.FromArgb(0x3F, 0xB9, 0x50);
-    internal static readonly Color Blue = Color.FromArgb(0x58, 0xA6, 0xFF);
-    internal static readonly Color Purple = Color.FromArgb(0xD2, 0xA8, 0xFF);
-    internal static readonly Color Amber = Color.FromArgb(0xF0, 0x88, 0x3E);
+    internal static readonly Color Background = Color.FromArgb(0x0F, 0x16, 0x14);
+    internal static readonly Color Card = Color.FromArgb(0x15, 0x1F, 0x1C);
+    internal static readonly Color Border = Color.FromArgb(0x26, 0x37, 0x32);
+    internal static readonly Color Primary = Color.FromArgb(0xE7, 0xF0, 0xEB);
+    internal static readonly Color Muted = Color.FromArgb(0x8D, 0xA0, 0x97);
+    internal static readonly Color Slate = Color.FromArgb(0x7F, 0x93, 0x8A);
+    internal static readonly Color Brass = Color.FromArgb(0xD4, 0x9A, 0x2A);
+    internal static readonly Color Green = Color.FromArgb(0x34, 0xD3, 0x99);
+    internal static readonly Color Blue = Color.FromArgb(0x60, 0xA5, 0xFA);
+    internal static readonly Color Cyan = Color.FromArgb(0x22, 0xD3, 0xEE);
+    internal static readonly Color Amber = Color.FromArgb(0xF5, 0x9E, 0x0B);
     internal static readonly Color Red = Color.FromArgb(0xF8, 0x51, 0x49);
+
+    internal static Color AgentAccent(string role)
+    {
+        switch (role)
+        {
+            case "neon": return Brass;
+            case "claude": return Green;
+            case "codex": return Blue;
+            default: return Cyan;
+        }
+    }
 
     internal static string Status(ServerMode mode)
     {
@@ -1423,7 +1464,7 @@ internal sealed class Popup : Form
         var timer = new Rectangle(timerX, bounds.Y, timerWidth, bounds.Height);
         var flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
         long seconds = row.Elapsed(now);
-        Color accent = row.Role == "claude" ? Theme.Purple : row.Role == "neon" ? Theme.Green : Theme.Blue;
+        Color accent = Theme.AgentAccent(row.Role);
         TextRenderer.DrawText(e.Graphics, row.Project + " · " + row.Label, boldFont, main, Theme.Primary, flags);
         TextRenderer.DrawText(e.Graphics, row.Focus, bodyFont, focus, Theme.Muted, flags);
         TextRenderer.DrawText(e.Graphics, ElapsedText(seconds), boldFont, timer,
@@ -1464,7 +1505,8 @@ internal sealed class Popup : Form
 
 internal sealed class MiniHud : Form
 {
-    private const int MaxRows = 3;
+    internal const int MaxRows = 4;
+    private const int ConduitWidth = 44, AgentWidth = 86, RowHeight = 30;
     private const int WmMouseActivate = 0x0021, MaNoActivate = 3;
     private const int ExTopMost = 0x00000008, ExToolWindow = 0x00000080, ExNoActivate = 0x08000000;
     private const double RestOpacity = 0.88;
@@ -1473,6 +1515,7 @@ internal sealed class MiniHud : Form
 
     private readonly Font bodyFont = new Font("Segoe UI", 8.5f);
     private readonly Font boldFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+    private readonly System.Windows.Forms.Timer flowTimer;
     private readonly float zoom;
     private readonly Action toggle, openMap, showMenu, moved;
     private List<AgentRow> visibleRows = new List<AgentRow>();
@@ -1480,10 +1523,17 @@ internal sealed class MiniHud : Form
     private string summary = "", empty = "";
     private Color dot = Theme.Slate, summaryTone = Theme.Muted;
     private int overflow, disposed;
-    private bool stale, watchdog, toggleHot, togglePressed, clickStartedOnToggle, pressed, dragging;
+    private bool expanded, stale, watchdog, toggleHot, togglePressed, clickStartedOnToggle, pressed, dragging;
+    private float flowPhase;
     private Point pressCursor, pressLocation;
 
-    internal bool Expanded;
+    internal bool Expanded
+    {
+        get { return expanded; }
+        set { expanded = value; UpdateFlowTimerState(); }
+    }
+
+    internal bool FlowAnimationActive { get { return disposed == 0 && flowTimer.Enabled; } }
     // Where the user left the collapsed pill. Expanding re-clamps from here, so collapsing returns to it.
     internal Point? PillAnchor { get; set; }
 
@@ -1494,6 +1544,13 @@ internal sealed class MiniHud : Form
         this.showMenu = showMenu;
         this.moved = moved;
         using (var graphics = Graphics.FromHwnd(IntPtr.Zero)) zoom = graphics.DpiX / 96f;
+        flowTimer = new System.Windows.Forms.Timer { Interval = 66 };
+        flowTimer.Tick += delegate
+        {
+            flowPhase = (flowPhase + 0.066f) % 1f;
+            Invalidate(new Rectangle(Scale(10) + Scale(AgentWidth), Scale(32) + 1,
+                Scale(ConduitWidth), visibleRows.Count * Scale(RowHeight)));
+        };
         AutoScaleMode = AutoScaleMode.None;
         Text = "Izu Mini-HUD";
         FormBorderStyle = FormBorderStyle.None;
@@ -1504,7 +1561,7 @@ internal sealed class MiniHud : Form
         DoubleBuffered = true;
         AllowTransparency = true; // Keeps the layered style stable while hover changes the opacity.
         Opacity = RestOpacity;
-        Size = new Size(Scale(300), Scale(32));
+        Size = new Size(CollapsedWidth, Scale(32));
     }
 
     protected override bool ShowWithoutActivation { get { return true; } }
@@ -1532,6 +1589,8 @@ internal sealed class MiniHud : Form
 
     private int Scale(int px) { return (int)Math.Round(px * zoom); }
 
+    internal int CollapsedWidth { get { return Scale(268); } }
+    internal int ExpandedWidth { get { return Scale(396); } }
     private Rectangle ToggleBounds { get { return new Rectangle(ClientSize.Width - Scale(26), 0, Scale(26), Scale(32)); } }
 
     private static bool Overdue(AgentRow row, DateTimeOffset at) { return row.Role != "neon" && row.Elapsed(at) >= 300; }
@@ -1580,11 +1639,12 @@ internal sealed class MiniHud : Form
         return new Rectangle(x, y, bounds.Width, bounds.Height);
     }
 
-    // A card dropped on the bottom edge must collapse to a pill on that edge, not to its former header position.
-    internal static Point AnchorFor(Rectangle dropped, Rectangle work, int pillHeight, int edgePadding)
+    // Preserve a shared edge for both sizes when the card is dropped against the right or bottom.
+    internal static Point AnchorFor(Rectangle dropped, Rectangle work, Size pill, int edgePadding)
     {
+        bool right = dropped.Right >= work.Right - edgePadding && dropped.Left > work.Left + edgePadding;
         bool bottom = dropped.Bottom >= work.Bottom - edgePadding && dropped.Top > work.Top + edgePadding;
-        return bottom ? new Point(dropped.X, dropped.Bottom - pillHeight) : dropped.Location;
+        return new Point(right ? dropped.Right - pill.Width : dropped.X, bottom ? dropped.Bottom - pill.Height : dropped.Y);
     }
 
     internal void Render(ServerMode mode, TelemetryReading observed, DateTimeOffset clock, bool overdue)
@@ -1605,13 +1665,27 @@ internal sealed class MiniHud : Form
             : mode != ServerMode.Running ? "Chưa rõ trạng thái."
             : snapshot == null ? "Đang chờ dữ liệu…" : "Chưa có tác nhân đang chạy.";
         AccessibleName = "Izu · " + summary;
+        UpdateFlowTimerState();
         Invalidate();
+    }
+
+    private void UpdateFlowTimerState()
+    {
+        if (flowTimer == null || disposed != 0) return;
+        flowTimer.Enabled = Visible && Expanded && !stale && visibleRows.Count > 0;
+        if (!flowTimer.Enabled) flowPhase = 0;
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        UpdateFlowTimerState();
     }
 
     private int ContentHeight()
     {
         if (!Expanded) return Scale(32);
-        int height = Scale(32) + 1 + Scale(26) * Math.Max(1, visibleRows.Count) + Scale(4);
+        int height = Scale(32) + 1 + Scale(RowHeight) * Math.Max(1, visibleRows.Count) + Scale(4);
         if (overflow > 0) height += Scale(20);
         if (stale) height += Scale(20);
         return height;
@@ -1620,20 +1694,21 @@ internal sealed class MiniHud : Form
     internal Rectangle CurrentWork()
     {
         return PillAnchor.HasValue
-            ? Screen.FromRectangle(new Rectangle(PillAnchor.Value, new Size(Scale(300), Scale(32)))).WorkingArea
+            ? Screen.FromRectangle(new Rectangle(PillAnchor.Value, new Size(CollapsedWidth, Scale(32)))).WorkingArea
             : Screen.PrimaryScreen.WorkingArea;
     }
 
     internal void Place(Rectangle work)
     {
-        var size = new Size(Math.Min(Scale(300), work.Width), Math.Min(ContentHeight(), work.Height));
+        var size = new Size(Math.Min(Expanded ? ExpandedWidth : CollapsedWidth, work.Width), Math.Min(ContentHeight(), work.Height));
+        UpdateFlowTimerState();
         if (dragging)
         {
             Size = size;
             return;
         }
         int padding = Scale(14);
-        Point origin = PillAnchor ?? new Point(work.Right - size.Width - padding, work.Top + padding);
+        Point origin = PillAnchor ?? new Point(work.Right - Math.Min(CollapsedWidth, work.Width) - padding, work.Top + padding);
         Rectangle next = SnapAndClamp(new Rectangle(origin, size), work, Scale(16), padding);
         if (Bounds != next) Bounds = next;
         if (Visible) SyncOpacity();
@@ -1707,6 +1782,7 @@ internal sealed class MiniHud : Form
         togglePressed = false;
         FinishDrag();
         if (clickedToggle) toggle();
+        UpdateFlowTimerState();
     }
 
     protected override void OnMouseCaptureChanged(EventArgs e)
@@ -1722,7 +1798,7 @@ internal sealed class MiniHud : Form
         dragging = false;
         Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
         Bounds = SnapAndClamp(Bounds, work, Scale(16), Scale(14));
-        PillAnchor = AnchorFor(Bounds, work, Scale(32), Scale(14));
+        PillAnchor = AnchorFor(Bounds, work, new Size(CollapsedWidth, Scale(32)), Scale(14));
         SyncOpacity();
         moved();
     }
@@ -1748,47 +1824,129 @@ internal sealed class MiniHud : Form
             TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
         TextRenderer.DrawText(graphics, "IZU", boldFont, new Rectangle(left, 0, brand, header), Theme.Primary, LineFlags);
         left += brand + Scale(8);
+        if (!Expanded && !stale)
+        {
+            foreach (AgentRow row in visibleRows)
+            {
+                FillDot(graphics, Theme.AgentAccent(row.Role), left, header / 2, Scale(5));
+                left += Scale(9);
+            }
+            if (visibleRows.Count > 0) left += Scale(4);
+        }
         TextRenderer.DrawText(graphics, summary, bodyFont, new Rectangle(left, 0, Math.Max(1, button.Left - left - Scale(4)), header),
             summaryTone, LineFlags);
         TextRenderer.DrawText(graphics, Expanded ? "▴" : "▾", boldFont, button, toggleHot ? Theme.Primary : Theme.Muted,
             LineFlags | TextFormatFlags.HorizontalCenter);
 
-        if (Expanded) PaintCard(graphics, width, header);
+        if (Expanded) PaintCard(graphics, e.ClipRectangle, width, header);
         using (var pen = new Pen(watchdog ? Theme.Amber : Theme.Border))
             graphics.DrawRectangle(pen, 0, 0, width - 1, ClientSize.Height - 1);
     }
 
-    private void PaintCard(Graphics graphics, int width, int header)
+    private void PaintCard(Graphics graphics, Rectangle clip, int width, int header)
     {
         using (var pen = new Pen(Theme.Border)) graphics.DrawLine(pen, 0, header, width, header);
-        int y = header + 1, inset = Scale(10), textLeft = Scale(24), timerWidth = Scale(68);
+        int y = header + 1, inset = Scale(10), rowHeight = Scale(RowHeight), pillHeight = Scale(22);
         foreach (AgentRow row in visibleRows)
         {
-            long seconds = row.Elapsed(now);
-            Color accent = row.Role == "claude" ? Theme.Purple : row.Role == "neon" ? Theme.Green : Theme.Blue;
-            FillDot(graphics, accent, inset + Scale(1), y + Scale(13), Scale(6));
-            var timer = new Rectangle(width - inset - timerWidth, y, timerWidth, Scale(26));
-            TextRenderer.DrawText(graphics, row.Project + " · " + row.Label, bodyFont,
-                new Rectangle(textLeft, y, Math.Max(1, timer.Left - textLeft - Scale(6)), Scale(26)), Theme.Primary, LineFlags);
-            TextRenderer.DrawText(graphics, Popup.ElapsedText(seconds), boldFont, timer,
-                seconds >= 300 ? Theme.Amber : accent, LineFlags | TextFormatFlags.Right);
-            y += Scale(26);
+            Color accent = Theme.AgentAccent(row.Role);
+            int top = y + (rowHeight - pillHeight) / 2, center = y + rowHeight / 2;
+            var agent = new Rectangle(inset, top, Scale(AgentWidth), pillHeight);
+            var conduit = new Rectangle(agent.Right, y, Scale(ConduitWidth), rowHeight);
+            var project = new Rectangle(conduit.Right, top, width - inset - conduit.Right, pillHeight);
+            if (clip.IntersectsWith(agent))
+            {
+                PaintPill(graphics, agent, Color.FromArgb(105, accent));
+                FillDot(graphics, accent, agent.Left + Scale(7), center, Scale(6));
+                int labelX = agent.Left + Scale(18);
+                TextRenderer.DrawText(graphics, ShortLabel(row), bodyFont,
+                    new Rectangle(labelX, top, agent.Right - labelX - Scale(6), pillHeight), Theme.Primary, LineFlags);
+            }
+            if (clip.IntersectsWith(conduit)) PaintConduit(graphics, conduit, accent, center);
+            if (project.Width > Scale(20) && clip.IntersectsWith(project))
+            {
+                PaintPill(graphics, project, Theme.Border);
+                int textPadding = Scale(8), timerWidth = Math.Min(Scale(76), project.Width - 2 * textPadding);
+                var timer = new Rectangle(project.Right - textPadding - timerWidth, top, timerWidth, pillHeight);
+                int labelX = project.Left + textPadding;
+                var label = new Rectangle(labelX, top, Math.Max(0, timer.Left - labelX - Scale(6)), pillHeight);
+                if (label.Width > 0)
+                    TextRenderer.DrawText(graphics, FitProjectLabel(graphics, row.Project, label.Width), bodyFont,
+                        label, Theme.Primary, LineFlags);
+                long seconds = row.Elapsed(now);
+                TextRenderer.DrawText(graphics, Popup.ElapsedText(seconds), boldFont, timer,
+                    seconds >= 300 ? Theme.Amber : accent, LineFlags | TextFormatFlags.Right);
+            }
+            y += rowHeight;
         }
-        int lineWidth = Math.Max(1, width - textLeft - inset);
+        int lineWidth = Math.Max(1, width - 2 * inset);
         if (visibleRows.Count == 0)
         {
-            TextRenderer.DrawText(graphics, empty, bodyFont, new Rectangle(textLeft, y, lineWidth, Scale(26)), Theme.Muted, LineFlags);
-            y += Scale(26);
+            TextRenderer.DrawText(graphics, empty, bodyFont, new Rectangle(inset, y, lineWidth, rowHeight), Theme.Muted, LineFlags);
+            y += rowHeight;
         }
         if (overflow > 0)
         {
-            TextRenderer.DrawText(graphics, "+" + overflow + " lane khác", bodyFont,
-                new Rectangle(textLeft, y, lineWidth, Scale(20)), Theme.Muted, LineFlags);
+            TextRenderer.DrawText(graphics, "+" + overflow + " luồng khác · Bấm đúp mở Sơ đồ luồng", bodyFont,
+                new Rectangle(inset, y, lineWidth, Scale(20)), Theme.Muted, LineFlags);
             y += Scale(20);
         }
         if (stale)
             TextRenderer.DrawText(graphics, "Dữ liệu cũ (>20s) — đang kết nối lại…", bodyFont,
-                new Rectangle(inset, y, Math.Max(1, width - inset * 2), Scale(20)), Theme.Amber, LineFlags);
+                new Rectangle(inset, y, lineWidth, Scale(20)), Theme.Amber, LineFlags);
+    }
+
+    private string FitProjectLabel(Graphics graphics, string label, int width)
+    {
+        if (TextRenderer.MeasureText(graphics, label, bodyFont, Size.Empty, LineFlags).Width <= width) return label;
+        foreach (int start in StringInfo.ParseCombiningCharacters(label))
+        {
+            if (start == 0) continue;
+            string suffix = "…" + label.Substring(start);
+            if (TextRenderer.MeasureText(graphics, suffix, bodyFont, Size.Empty, LineFlags).Width <= width) return suffix;
+        }
+        return "…";
+    }
+
+    private void PaintPill(Graphics graphics, Rectangle bounds, Color border)
+    {
+        var previous = graphics.SmoothingMode;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        int diameter = Scale(10);
+        using (var shape = new GraphicsPath())
+        using (var fill = new SolidBrush(Theme.Card))
+        using (var pen = new Pen(border, Scale(1)))
+        {
+            shape.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+            shape.AddArc(bounds.Right - diameter - 1, bounds.Top, diameter, diameter, 270, 90);
+            shape.AddArc(bounds.Right - diameter - 1, bounds.Bottom - diameter - 1, diameter, diameter, 0, 90);
+            shape.AddArc(bounds.Left, bounds.Bottom - diameter - 1, diameter, diameter, 90, 90);
+            shape.CloseFigure();
+            graphics.FillPath(fill, shape);
+            graphics.DrawPath(pen, shape);
+        }
+        graphics.SmoothingMode = previous;
+    }
+
+    private void PaintConduit(Graphics graphics, Rectangle conduit, Color accent, int center)
+    {
+        var previous = graphics.SmoothingMode;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        int start = conduit.Left + Scale(6), tip = conduit.Right - Scale(5), wing = Scale(4);
+        using (var pen = new Pen(accent, 1.5f * zoom))
+        {
+            graphics.DrawLine(pen, start, center, tip, center);
+            graphics.DrawLine(pen, tip - wing, center - wing, tip, center);
+            graphics.DrawLine(pen, tip - wing, center + wing, tip, center);
+        }
+        if (!stale)
+        {
+            int x = start + (int)Math.Round(flowPhase * (tip - wing - start));
+            int glow = Scale(9), core = Scale(5);
+            FillDot(graphics, Color.FromArgb(100, accent), x - glow / 2, center, glow);
+            FillDot(graphics, Theme.Primary, x - core / 2, center, core);
+        }
+        graphics.SmoothingMode = previous;
     }
 
     private static void FillDot(Graphics graphics, Color color, int x, int centerY, int size)
@@ -1802,6 +1960,7 @@ internal sealed class MiniHud : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing && Interlocked.Exchange(ref disposed, 1) != 0) return;
+        if (disposing) flowTimer.Dispose();
         base.Dispose(disposing);
         if (disposing)
         {
@@ -1860,6 +2019,8 @@ internal sealed class TrayApp : ApplicationContext
         interactive = showIcon;
         popup = new Popup(ToggleMute, delegate { Open(Map); }, TogglePower, delegate { Request(ServerAction.Restart); });
         hud = new MiniHud(ToggleHudExpanded, delegate { Open(Map); }, ShowHudMenu, SaveHudPosition);
+        // Catch up on changes that arrived before the HUD had a handle to post to.
+        hud.HandleCreated += delegate { OnTelemetryChanged(); };
         hud.Expanded = preferences.HudExpanded;
         if (preferences.HudX.HasValue && preferences.HudY.HasValue)
             hud.PillAnchor = new Point(preferences.HudX.Value, preferences.HudY.Value);
@@ -1903,7 +2064,7 @@ internal sealed class TrayApp : ApplicationContext
         };
         tray.BalloonTipClicked += delegate { Open(Map); };
 
-        telemetry = new Telemetry();
+        telemetry = new Telemetry(updated: interactive ? (Action)OnTelemetryChanged : null);
         monitor = new ServerMonitor(repo, telemetry, inspect);
         tick = new System.Windows.Forms.Timer { Interval = 1000 };
         tick.Tick += delegate { Update(); };
@@ -1947,6 +2108,19 @@ internal sealed class TrayApp : ApplicationContext
 
     internal bool PopupVisible { get { return popup.Visible; } }
     internal bool HudVisible { get { return hud.Visible; } }
+
+    private void OnTelemetryChanged()
+    {
+        if (!interactive || Volatile.Read(ref disposed) != 0 || hud.IsDisposed || !hud.IsHandleCreated) return;
+        try
+        {
+            hud.BeginInvoke((Action)delegate
+            {
+                if (disposed == 0) SyncHud();
+            });
+        }
+        catch (InvalidOperationException) { } // Includes ObjectDisposedException if teardown races BeginInvoke.
+    }
 
     private void SyncHud()
     {
@@ -2282,6 +2456,9 @@ internal static class SelfTest
             CheckBrowserGuard();
             passed.Add("browser-guard");
 
+            CheckTrayPalette();
+            passed.Add("tray-palette");
+
             CheckMiniHud(now, serializer);
             passed.Add("mini-hud");
 
@@ -2604,6 +2781,17 @@ internal static class SelfTest
         }
     }
 
+    private static void CheckTrayPalette()
+    {
+        Check(Theme.AgentAccent("neon") == Color.FromArgb(0xD4, 0x9A, 0x2A) &&
+            Theme.AgentAccent("claude") == Color.FromArgb(0x34, 0xD3, 0x99) &&
+            Theme.AgentAccent("codex") == Color.FromArgb(0x60, 0xA5, 0xFA), "core agent accents");
+        Check(new[] { "hydrogen", "cursor", "external", "delegation" }.All(role =>
+            Theme.AgentAccent(role) == Color.FromArgb(0x22, 0xD3, 0xEE)), "dynamic agent accents");
+        Check(!typeof(Theme).Assembly.GetReferencedAssemblies().Any(assembly =>
+            assembly.Name.IndexOf("WebView2", StringComparison.OrdinalIgnoreCase) >= 0), "native tray dependencies");
+    }
+
     private static void CheckMiniHud(DateTimeOffset now, JavaScriptSerializer serializer)
     {
         CheckHudPreferences();
@@ -2620,8 +2808,10 @@ internal static class SelfTest
         Check(snap(500, 994, 130) == new Rectangle(500, 896, 300, 130), "HUD grows upward at the bottom edge");
         Check(MiniHud.SnapAndClamp(new Rectangle(-2500, 950, 300, 130), new Rectangle(-1920, 0, 1920, 1040), 0, 0) ==
             new Rectangle(-1920, 910, 300, 130), "HUD clamp on a negative-origin monitor");
-        Check(MiniHud.AnchorFor(new Rectangle(500, 896, 300, 130), work, 32, 14) == new Point(500, 994) &&
-            MiniHud.AnchorFor(new Rectangle(500, 400, 300, 130), work, 32, 14) == new Point(500, 400), "HUD drop anchor");
+        var pillSize = new Size(268, 32);
+        Check(MiniHud.AnchorFor(new Rectangle(500, 896, 300, 130), work, pillSize, 14) == new Point(500, 994) &&
+            MiniHud.AnchorFor(new Rectangle(500, 400, 300, 130), work, pillSize, 14) == new Point(500, 400) &&
+            MiniHud.AnchorFor(new Rectangle(1510, 896, 396, 130), work, pillSize, 14) == new Point(1638, 994), "HUD drop anchor");
 
         Func<string, string, int, AgentRow> row = (role, label, seconds) =>
             new AgentRow(role + label, "Izu Office", label, "Đang xử lý", role, now.AddSeconds(-seconds));
@@ -2653,9 +2843,10 @@ internal static class SelfTest
             pill(ServerMode.Unknown, null, false) == "Chưa rõ trạng thái", "HUD server states");
 
         var all = new[] { neon, sonnet, sol, extra, luna };
-        var visible = MiniHud.SelectVisibleRows(all, now, 3);
-        Check(visible.SequenceEqual(new[] { sol, luna, neon }) && all.Length - visible.Count == 2, "HUD visible rows");
-        Check(MiniHud.SelectVisibleRows(new[] { sonnet }, now, 3).Single() == sonnet, "HUD short list");
+        var visible = MiniHud.SelectVisibleRows(all, now, MiniHud.MaxRows);
+        Check(MiniHud.MaxRows == 4 && visible.SequenceEqual(new[] { sol, luna, neon, sonnet }) &&
+            all.Length - visible.Count == 1, "HUD visible rows");
+        Check(MiniHud.SelectVisibleRows(new[] { sonnet }, now, MiniHud.MaxRows).Single() == sonnet, "HUD short list");
 
         using (var hud = new MiniHud(delegate { }, delegate { }, delegate { }, delegate { }))
         {
@@ -2665,24 +2856,49 @@ internal static class SelfTest
             hud.Render(ServerMode.Running, observed, now, true);
             hud.Place(work);
             Rectangle initial = hud.Bounds;
-            Check(work.Contains(initial) && initial.Right < work.Right && initial.Top > work.Top, "HUD default position");
-            hud.PillAnchor = new Point(500, work.Bottom - initial.Height);
+            Check(initial.Width == hud.CollapsedWidth && work.Contains(initial) && initial.Right < work.Right &&
+                initial.Top > work.Top, "HUD default position");
+            hud.Expanded = true;
+            hud.Place(work);
+            Check(hud.Width == hud.ExpandedWidth && work.Contains(hud.Bounds) && hud.Right == initial.Right &&
+                hud.Top == initial.Top && !hud.FlowAnimationActive, "HUD default expansion and hidden timer");
+            hud.Expanded = false;
+            hud.PillAnchor = new Point(work.Right - initial.Width, work.Bottom - initial.Height);
             hud.Place(work);
             Rectangle low = hud.Bounds;
             hud.Expanded = true;
             hud.Place(work);
-            Check(work.Contains(hud.Bounds) && hud.Height > low.Height && hud.Bottom == low.Bottom, "HUD expands upward");
+            Check(work.Contains(hud.Bounds) && hud.Width == hud.ExpandedWidth && hud.Width > low.Width &&
+                hud.Height > low.Height && hud.Bottom == low.Bottom && hud.Right == low.Right, "HUD expands upward and leftward");
             int freshHeight = hud.Height;
             using (var bitmap = new Bitmap(hud.Width, hud.Height))
                 hud.DrawToBitmap(bitmap, new Rectangle(Point.Empty, hud.Size));
+            hud.Show();
+            Check(hud.Visible && hud.FlowAnimationActive, "visible expanded HUD animates");
             hud.Render(ServerMode.Running, new TelemetryReading(observed.Snapshot, true), now, false);
+            Check(!hud.FlowAnimationActive, "rendering stale telemetry stops animation immediately");
             hud.Place(work);
             Check(hud.Height > freshHeight, "HUD stale row");
+            hud.Render(ServerMode.Running, observed, now, false);
+            Check(hud.FlowAnimationActive, "fresh HUD resumes animation");
+            hud.Render(ServerMode.Running, new TelemetryReading(snapshotOf(new AgentRow[0]), false), now, false);
+            Check(!hud.FlowAnimationActive, "rendering an empty snapshot stops animation immediately");
+            hud.Render(ServerMode.Running, observed, now, false);
+            hud.Expanded = false;
+            Check(!hud.FlowAnimationActive, "collapsing stops animation immediately");
+            hud.Place(work);
+            hud.Expanded = true;
+            Check(hud.FlowAnimationActive, "expanding resumes animation");
+            hud.Hide();
+            Check(!hud.FlowAnimationActive, "hiding stops animation");
             hud.Expanded = false;
             hud.Place(work);
             Check(hud.Bounds == low && !hud.Visible, "HUD collapses to its anchor");
+            hud.Expanded = true;
+            hud.Place(work);
+            hud.Show();
             hud.Dispose();
-            Check(hud.IsDisposed, "HUD dispose");
+            Check(hud.IsDisposed && !hud.FlowAnimationActive, "HUD dispose stops animation");
         }
     }
 
@@ -2858,52 +3074,62 @@ internal static class SelfTest
             + "\"claude\":{\"active\":true,\"startedAt\":\"2026-12-03T08:00:01Z\"}}}";
         const string first = "event: snapshot\r\ndata: {\"projects\":{" + projects + "}}\r\n\r\n";
         const string next = "event: snapshot\r\ndata: {\"projects\":{" + projects + ",\"second\":{}}}\r\n\r\n";
+        const string empty = "event: snapshot\r\ndata: {\"projects\":{}}\r\n\r\n";
         var server = new TcpListener(IPAddress.Loopback, 0);
         server.Start();
         try
         {
             int port = ((IPEndPoint)server.LocalEndpoint).Port;
-            using (var telemetry = new Telemetry("http://127.0.0.1:" + port, staleAfterMilliseconds: 750))
+            using (var changedSignal = new AutoResetEvent(false))
+            using (var telemetry = new Telemetry("http://127.0.0.1:" + port, staleAfterMilliseconds: 750,
+                updated: delegate { changedSignal.Set(); }))
             {
                 telemetry.SetServer(1);
                 using (var stream = Accept(server, "stream", port))
                 {
                     WriteResponse(stream, headers + first);
-                    Check(SpinWait.SpinUntil(() => telemetry.Reading.Snapshot != null, 1500), "initial telemetry snapshot");
+                    Check(changedSignal.WaitOne(1500), "initial telemetry snapshot notification");
                     var fresh = telemetry.Reading;
                     Check(!fresh.IsStale && fresh.Snapshot.Agents.Count == 2, "fresh telemetry reading");
                     var ledger = new AlertLedger();
                     Check(ledger.Update(fresh.Snapshot, ServerMode.Running, 0, now, false, fresh.IsStale).Count == 1 &&
                         ledger.HasWatchdog, "initial watchdog alert");
 
-                    Check(SpinWait.SpinUntil(() => telemetry.Reading.IsStale, 2500), "telemetry becomes stale");
+                    Check(changedSignal.WaitOne(2500), "stale notification without further snapshots");
                     var stale = telemetry.Reading;
-                    Check(ReferenceEquals(fresh.Snapshot, stale.Snapshot), "retain snapshot while stale");
+                    Check(stale.IsStale && ReferenceEquals(fresh.Snapshot, stale.Snapshot), "retain snapshot while stale");
                     var later = now.AddSeconds(1);
                     Check(ledger.Update(stale.Snapshot, ServerMode.Running, 0, later, false, stale.IsStale).Count == 0 &&
                         ledger.HasWatchdog, "stale reading suppresses new alerts and preserves the watchdog");
 
                     WriteResponse(stream, next);
-                    Check(SpinWait.SpinUntil(delegate
-                    {
-                        var reading = telemetry.Reading;
-                        return reading.Snapshot != null && reading.Snapshot.Projects == 2 && !reading.IsStale;
-                    }, 1500), "fresh snapshot clears staleness");
+                    Check(changedSignal.WaitOne(1500), "recovered telemetry notification");
                     var recovered = telemetry.Reading;
+                    Check(recovered.Snapshot != null && recovered.Snapshot.Projects == 2 && !recovered.IsStale,
+                        "fresh snapshot clears staleness");
                     Check(ledger.Update(recovered.Snapshot, ServerMode.Running, 0, later, false, recovered.IsStale).Single() ==
                         "Có tác nhân chạy quá 5 phút. Bấm để mở Izu Office." &&
                         ledger.Update(recovered.Snapshot, ServerMode.Running, 0, later, false).Count == 0,
                         "recovery alerts once for newly overdue agents");
 
+                    WriteResponse(stream, empty);
+                    Check(changedSignal.WaitOne(1500), "empty snapshot notification");
+                    var noAgents = telemetry.Reading;
+                    Check(noAgents.Snapshot != null && noAgents.Snapshot.Agents.Count == 0 && !noAgents.IsStale,
+                        "notification sees the fresh empty snapshot");
+
                     telemetry.SetServer(2);
+                    Check(changedSignal.WaitOne(0), "PID replacement notification");
                     var changed = telemetry.Reading;
                     Check(changed.Snapshot == null && !changed.IsStale, "PID replacement clears the reading");
                 }
                 using (var stream = Accept(server, "stream", port))
                 {
                     WriteResponse(stream, headers + first);
-                    Check(SpinWait.SpinUntil(() => telemetry.Reading.IsStale, 2500), "replacement owner telemetry becomes stale");
+                    Check(changedSignal.WaitOne(1500) && telemetry.Reading.Snapshot != null, "replacement owner snapshot notification");
+                    Check(changedSignal.WaitOne(2500) && telemetry.Reading.IsStale, "replacement owner stale notification");
                     telemetry.SetServer(0);
+                    Check(changedSignal.WaitOne(0), "server stop notification");
                     var stopped = telemetry.Reading;
                     Check(stopped.Snapshot == null && !stopped.IsStale, "stopping clears stale telemetry");
                 }

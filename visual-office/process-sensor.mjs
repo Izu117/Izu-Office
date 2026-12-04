@@ -296,6 +296,8 @@ function queryProcesses(run, agents) {
   });
 }
 
+const MIN_NUDGE_MS = 400;
+
 export function createProcessSensor({ platform = process.platform, refreshMs = 1500, exec = execFile, clock = Date.now } = {}) {
   let snapshot = { available: false, checkedAt: 0, stale: true, byProject: new Map(), seenExit: new Map(),
     ideHosts: new Set(), ideByProject: new Map(), cursorHasExplicitWorkspace: false };
@@ -312,10 +314,18 @@ export function createProcessSensor({ platform = process.platform, refreshMs = 1
     timer = setTimeout(() => { timer = undefined; refresh(); }, Math.max(0, attemptedAt + refreshMs - clock()));
     timer.unref();
   };
-  const refresh = () => {
+  const refresh = (nudged = false) => {
     if (closed || platform !== "win32" || inFlight) return;
-    if (attemptedScope === scope && clock() - attemptedAt < refreshMs) { schedule(); return; }
-    attemptedAt = clock();
+    const now = clock();
+    if (nudged) {
+      if (now - attemptedAt < MIN_NUDGE_MS) return;
+    } else if (attemptedScope === scope && now - attemptedAt < refreshMs) {
+      schedule();
+      return;
+    }
+    clearTimeout(timer);
+    timer = undefined;
+    attemptedAt = now;
     attemptedScope = scope;
     const sampledInputs = inputs;
     const key = scope;
@@ -364,6 +374,7 @@ export function createProcessSensor({ platform = process.platform, refreshMs = 1
       return { ...snapshot, stale: snapshot.stale || sampledScope !== scope || clock() - snapshot.checkedAt >= refreshMs + QUERY_TIMEOUT_MS };
     },
     canConfirm(group) { return !unattributed.has(group); },
+    nudge() { refresh(true); },
     start(notify) { onChange = notify; schedule(); },
     stop,
     close() { closed = true; stop(); },

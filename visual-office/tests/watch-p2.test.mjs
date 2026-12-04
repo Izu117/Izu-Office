@@ -226,12 +226,25 @@ test("P2 SSE wakes on all four file sources and closes its handles", async (t) =
   const w = fixture(t, shortRun, Date.now());
   let now = w.burst.startAt - 1;
   const handlers = new Map();
-  const options = { ...w.options, processSensor: null, get now() { return now; } };
+  const frames = new EventEmitter();
+  const sharedBrainRoot = join(w.dir, "synthetic-brain");
+  const router = join(sharedBrainRoot, "ACTIVE_HANDOFF.md");
+  const handoff = join(sharedBrainRoot, "handoffs", "Izu-Office.md");
+  const index = join(sharedBrainRoot, "BRAIN_INDEX.md");
+  write(router, "| Izu-Office | [Izu-Office](handoffs/Izu-Office.md) | Initial status. |\n");
+  write(handoff, "# Izu-Office\n\n- Initial summary.\n");
+  write(index, "# Shared Brain\n");
+  const discover = Object.assign(() => [], { invalidate: () => frames.emit("discovery-invalidated") });
+  let nudges = 0;
+  const processSensor = {
+    read: () => ({ available: true, stale: false, checkedAt: now, byProject: new Map() }),
+    nudge: () => { nudges++; },
+  };
+  const options = { ...w.options, sharedBrainRoot, sharedBrain: undefined, discover, processSensor, get now() { return now; } };
   const root = options.roots.get("izu");
   w.claude(root, now - 5000, { complete: true });
   sessionWatch(options).configureServer({ httpServer: server, middlewares: { use: (path, handler) => handlers.set(path, handler) } });
   const req = Object.assign(new EventEmitter(), { url: "/", method: "GET", headers: { host: "127.0.0.1:4173" }, socket: { remoteAddress: "127.0.0.1" } });
-  const frames = new EventEmitter();
   let ended = false;
   const res = Object.assign(new EventEmitter(), {
     writeHead: (status) => assert.equal(status, 200),
@@ -240,14 +253,16 @@ test("P2 SSE wakes on all four file sources and closes its handles", async (t) =
   });
   const initial = once(frames, "snapshot");
   handlers.get("/__izu/stream")(req, res);
-  assert.equal(lane((await initial)[0], "codex").status, "quiet");
-  const wake = async (source, mutate) => {
+  const [first] = await initial;
+  assert.equal(lane(first, "codex").status, "quiet");
+  assert.equal(first.projects.izu.sharedBrain.status, "Initial status.");
+  const wake = async (source, mutate, event = "snapshot") => {
     const start = performance.now();
     const controller = new AbortController();
     // The synthetic server has no socket to keep the event loop alive.
     const deadline = setTimeout(() => controller.abort(), 950);
     try {
-      const pending = once(frames, "snapshot", { signal: controller.signal });
+      const pending = once(frames, event, { signal: controller.signal });
       mutate();
       const [payload] = await pending;
       const elapsed = performance.now() - start;
@@ -268,6 +283,14 @@ test("P2 SSE wakes on all four file sources and closes its handles", async (t) =
   assert.equal(lane(neon, "neon").status, "running");
   const registry = await wake("Registry", () => w.registry([{ id: "fable", name: "Fable", commandMatch: ["fable"] }]));
   assert.equal(lane(registry, "fable").status, "running");
+  assert.equal(nudges, 4);
+  const notes = await wake("Shared Brain router", () => write(router,
+    "| Izu-Office | [Izu-Office](handoffs/Izu-Office.md) | Updated status. |\n"));
+  assert.equal(notes.projects.izu.sharedBrain.status, "Updated status.");
+  const summary = await wake("Shared Brain handoff", () => write(handoff, "# Izu-Office\n\n- Updated summary.\n"));
+  assert.deepEqual(summary.projects.izu.sharedBrain.summary, ["Updated summary."]);
+  await wake("Shared Brain index", () => write(index, "# Updated index\n"), "discovery-invalidated");
+  assert.equal(nudges, 4, "Shared Brain-only wakes skip process sampling");
   server.emit("close");
   assert.equal(ended, true);
   let afterClose = 0;
@@ -275,6 +298,7 @@ test("P2 SSE wakes on all four file sources and closes its handles", async (t) =
   w.claude(root, now + 100);
   await delay(70);
   assert.equal(afterClose, 0);
+  assert.equal(nudges, 4);
 });
 
 test("QA-1 backs off synchronous fs.watch permission errors across file wakes", (t) => {
@@ -282,27 +306,42 @@ test("QA-1 backs off synchronous fs.watch permission errors across file wakes", 
   const server = new EventEmitter();
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: w.now });
   const claudeDir = join(w.options.claudeHome, "projects");
+  const brainDir = join(w.dir, "unavailable-brain");
+  const brainAttempts = new Map([[brainDir, 0], [join(brainDir, "handoffs"), 0]]);
+  const recovered = new Set();
   let attempts = 0;
   let registryWake;
   const spy = t.mock.method(fs, "watch", (path, _options, callback) => {
     if (path === claudeDir && ++attempts === 1) throw Object.assign(new Error("synthetic permission failure"), { code: "EACCES" });
     if (path === w.dir) registryWake = callback;
-    return Object.assign(new EventEmitter(), { close() { this.emit("close"); } });
+    if (brainAttempts.has(path)) {
+      const count = brainAttempts.get(path) + 1;
+      brainAttempts.set(path, count);
+      if (count === 1) throw Object.assign(new Error("synthetic Shared Brain failure"), { code: path === brainDir ? "ENOENT" : "EACCES" });
+      recovered.add(path);
+    }
+    return Object.assign(new EventEmitter(), { close() { recovered.delete(path); this.emit("close"); } });
   });
   syncBuiltinESMExports();
   t.after(() => { server.emit("close"); spy.mock.restore(); syncBuiltinESMExports(); });
-  sessionWatch({ ...w.options, codex: null, antigravity: null, processSensor: null }).configureServer({
+  sessionWatch({ ...w.options, codex: null, antigravity: null, processSensor: null,
+    sharedBrainRoot: brainDir, sharedBrain: undefined }).configureServer({
     httpServer: server, middlewares: { use() {} },
   });
   assert.equal(attempts, 1);
   registryWake("change", "office-agents.json");
   t.mock.timers.tick(100);
   assert.equal(attempts, 1);
+  assert.deepEqual([...brainAttempts.values()], [1, 1]);
   t.mock.timers.tick(900);
   registryWake("change", "office-agents.json");
   t.mock.timers.tick(100);
   assert.equal(attempts, 2);
+  assert.deepEqual([...brainAttempts.values()], [2, 2]);
   registryWake("change", "office-agents.json");
   t.mock.timers.tick(100);
   assert.equal(attempts, 2);
+  assert.equal(recovered.size, 2);
+  server.emit("close");
+  assert.equal(recovered.size, 0);
 });

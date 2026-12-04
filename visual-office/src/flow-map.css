@@ -35,37 +35,50 @@
 [data-slot="3"] { --lane:var(--sky); --lane-hi:var(--sky-hi); --lane-core:var(--sky-core, var(--sky-hi)); }
 [data-slot="4"] { --lane:var(--teal); --lane-hi:var(--teal-hi); --lane-core:var(--teal-core, var(--teal-hi)); }
 .flow-link[data-slot], .flow-pill[data-slot] { --hue:var(--lane); --hue-hi:var(--lane-hi); --core:var(--lane-core); }
+/* A run past the watchdog turns its whole link amber; declared after the agent hues so it wins. */
+.flow-link[data-watchdog="true"] { --hue:var(--amber); --hue-hi:var(--neon-hi); --core:var(--neon-core); }
 
 /* Which layout shows. The detail panel is the same element in both. */
 .board-layout[data-view="board"] > .flow-map { display:none; }
 .board-layout[data-view="map"] > nav, .board-layout[data-view="map"] > .board-center { display:none; }
-.board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 425px; }
+.board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 356px; }
 .flow-map { min-width:0; }
-.flow-map h2 { margin-bottom:16px; }
+.flow-map h2 { margin-bottom:10px; }
 
-.flow-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; margin-bottom:14px; }
-.flow-summary { display:inline-flex; align-items:center; gap:9px; padding:5px 14px; border:1px solid var(--rule); border-radius:999px; background:var(--surface); font-size:15px; font-variant-numeric:tabular-nums; }
+.flow-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; margin-bottom:10px; }
+.flow-summary { display:inline-flex; align-items:center; gap:8px; padding:3px 12px; border:1px solid var(--rule); border-radius:999px; background:var(--surface); font-size:13.5px; font-variant-numeric:tabular-nums; }
 .flow-summary i { width:9px; height:9px; border-radius:50%; background:var(--idle); }
 .flow-summary[data-state="connected"] i { background:var(--claude-hi); }
 .flow-summary[data-state="stale"] i, .flow-summary[data-state="unavailable"] i { background:var(--neon-hi); }
 .flow-summary[data-state="demo"] i { background:var(--neon-hi); box-shadow:0 0 0 2px var(--warn-bg), 0 0 0 3px var(--neon-hi); }
-.flow-demo, .flow-motion-toggle { min-height:36px; padding:4px 14px; border:1px solid var(--rule); border-radius:5px; background:transparent; color:var(--quiet); font-size:15px; }
-.flow-demo:hover, .flow-motion-toggle:hover { color:var(--ink); border-color:var(--line-strong); }
+.flow-demo, .flow-motion-toggle, .flow-active-filter { min-height:30px; padding:3px 12px; border:1px solid var(--rule); border-radius:6px; background:var(--surface); color:var(--quiet); font-size:13.5px; }
+/* Two classes, so the size beats the board's `button { font:inherit }`. */
+.flow-toolbar .flow-demo, .flow-toolbar .flow-motion-toggle, .flow-toolbar .flow-active-filter { font-size:13.5px; }
+/* Pushes the two view buttons to the right edge whether or not the motion controls are shown. */
+.flow-active-filter { margin-inline-start:auto; }
+.flow-demo:hover, .flow-motion-toggle:hover, :where(.flow-active-filter):hover { color:var(--ink); border-color:var(--line-strong); }
 .flow-demo[aria-pressed="true"], .flow-motion-toggle[aria-pressed="true"] { background:var(--warn-bg); border-color:var(--neon-hi); color:var(--amber); }
-.flow-banner { margin-bottom:14px; padding:10px 16px; border:1px solid var(--warn-rule); border-left:4px solid var(--neon-hi); border-radius:5px; background:var(--warn-bg); color:var(--amber); font-size:16px; font-weight:600; }
+.flow-active-filter[aria-pressed="true"] { background:var(--active); border-color:var(--claude); color:var(--ink); }
+/* The system turned animation off: the opt-in is offered as a warm invitation. */
+.flow-motion-controls:not([hidden]) .flow-motion-toggle[aria-pressed="false"] { border-color:var(--amber); background:var(--warn-bg); color:var(--amber); font-weight:600; }
+.flow-banner { padding:7px 13px; border:1px solid var(--warn-rule); border-left:4px solid var(--neon-hi); border-radius:5px; background:var(--warn-bg); color:var(--amber); font-size:14px; font-weight:600; }
+/* Two classes, so the gap survives the board's `p { margin:0 }`. */
+.flow-map .flow-banner { margin-bottom:10px; }
 .flow-banner[hidden] { display:none; }
-.flow-motion-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin-inline-end:auto; }
+/* The note wraps inside its own share, so the two view buttons stay together on the first row. */
+.flow-motion-controls { display:flex; flex:1 1 260px; min-width:0; align-items:center; gap:6px 10px; margin-inline-end:auto; }
+.flow-motion-controls .flow-motion-toggle { flex:none; }
 .flow-motion-controls[hidden] { display:none; }
-.flow-motion-note { color:var(--quiet); font-size:14px; }
+.flow-motion-note { color:var(--quiet); font-size:12.5px; }
 /* Lanes beyond the five drawn ones. */
-.flow-overflow { padding:5px 12px; border:1px dashed var(--line-strong); border-radius:999px; background:var(--surface); color:var(--quiet); font-size:14px; font-weight:650; font-variant-numeric:tabular-nums; }
+.flow-overflow { padding:3px 10px; border:1px dashed var(--line-strong); border-radius:999px; background:var(--surface); color:var(--quiet); font-size:12.5px; font-weight:650; font-variant-numeric:tabular-nums; }
 .flow-overflow[hidden] { display:none; }
 .flow-overflow:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 .flow-overflow-badge rect { fill:var(--surface); stroke:var(--node-rule); stroke-width:1.5; stroke-dasharray:4 3; }
 .flow-overflow-badge text { fill:var(--quiet); font-size:13px; font-weight:650; font-variant-numeric:tabular-nums; }
 
 /* Blueprint stage. */
-.flow-stage { padding:10px; border:1px solid var(--rule); border-radius:6px; background:var(--paper); }
+.flow-stage { padding:8px; border:1px solid var(--rule); border-radius:8px; background:var(--paper); }
 .flow-svg { display:block; width:100%; height:auto; border-radius:4px; background:var(--surface); font-family:"Segoe UI", sans-serif; }
 .flow-svg [hidden] { display:none; }
 .flow-grid-line { fill:none; stroke:var(--grid-line); stroke-width:.6; }
@@ -88,6 +101,17 @@
 .flow-svg[data-focus] .flow-link { opacity:.14; }
 .flow-svg[data-focus] .flow-link[data-lit] { opacity:1; }
 .flow-svg[data-focus] .flow-link[data-lit][data-state="quiet"] { opacity:.55; }
+/* "Chỉ đang chạy": quiet routes disappear (spotlit or not), recent ones and quiet projects step back. */
+.flow-svg[data-active-only="true"] .flow-link[data-state="quiet"] { opacity:0; pointer-events:none; }
+.flow-svg[data-active-only="true"][data-focus] .flow-link[data-state="quiet"] { opacity:0; }
+.flow-svg[data-active-only="true"] .flow-link[data-state="recent"] { opacity:.28; }
+.flow-svg[data-active-only="true"][data-focus] .flow-link[data-lit][data-state="recent"] { opacity:.8; }
+/* A quiet project steps back through its chrome and a muted name; its text is never faded, so it stays AA. */
+.flow-svg[data-active-only="true"] .flow-node[data-kind="project"][data-tone="quiet"] :is(.flow-node-box, .flow-node-accent, .flow-node-lamp) { opacity:.42; }
+.flow-svg[data-active-only="true"] .flow-node[data-kind="project"][data-tone="quiet"] .flow-node-name { fill:var(--quiet); }
+.flow-svg[data-active-only="true"] .flow-node[data-kind="project"][data-tone="quiet"]:is(:hover, :focus-visible, [aria-pressed="true"]) :is(.flow-node-box, .flow-node-accent, .flow-node-lamp) { opacity:1; }
+.flow-svg[data-active-only="true"] .flow-node[data-kind="project"][data-tone="quiet"]:is(:hover, :focus-visible, [aria-pressed="true"]) .flow-node-name { fill:var(--ink); }
+.flow-cards[data-active-only="true"] .flow-card[data-tone="quiet"] { display:none; }
 
 .flow-beams { pointer-events:none; }
 /* Light beam A → B: three stacked copies of the trace (pathLength 100) carry one 18-unit dash. The gap (200) is longer
@@ -150,6 +174,26 @@
 .flow-node[data-id="neon"][data-tone="running"] .flow-node-status { fill:var(--neon-ink); }
 .flow-node[data-id="claude"][data-tone="running"] .flow-node-status, .flow-node[data-kind="project"][data-tone="running"] .flow-node-status { fill:var(--claude-ink); }
 .flow-node[data-id="codex"][data-tone="running"] .flow-node-status { fill:var(--codex-ink); }
+/* Light theme: brass status text falls below AA on the hover and selected fills, so it takes the deeper amber. */
+:root:not([data-theme="dark"]) .flow-node[data-id="neon"][data-tone="running"] .flow-node-status { fill:var(--amber); }
+/* A running or recent agent lights its bar in the bright tone. */
+.flow-node[data-id="neon"]:is([data-tone="running"], [data-tone="recent"]) .flow-node-bar { fill:var(--neon-hi); }
+.flow-node[data-id="claude"]:is([data-tone="running"], [data-tone="recent"]) .flow-node-bar { fill:var(--claude-hi); }
+.flow-node[data-id="codex"]:is([data-tone="running"], [data-tone="recent"]) .flow-node-bar { fill:var(--codex-hi); }
+.flow-node[data-slot]:is([data-tone="running"], [data-tone="recent"]) .flow-node-bar { fill:var(--lane-hi); }
+/* Running projects per agent, in the card header. */
+.flow-agent-count rect { fill:var(--active); stroke:var(--line-strong); stroke-width:1; }
+.flow-agent-count text { fill:var(--ink); font-size:11.5px; font-weight:700; font-variant-numeric:tabular-nums; }
+/* Project tone bar, and one dot per agent running there. */
+.flow-node-accent { fill:var(--rule); pointer-events:none; }
+.flow-node[data-tone="running"] .flow-node-accent { fill:var(--green); }
+.flow-node[data-tone="recent"] .flow-node-accent { fill:var(--recent); }
+.flow-node[data-tone="unknown"] .flow-node-accent { fill:var(--stale); }
+.flow-project-dots circle { fill:var(--quiet); }
+.flow-project-dots circle[data-agent="neon"] { fill:var(--neon-hi); }
+.flow-project-dots circle[data-agent="claude"] { fill:var(--claude-hi); }
+.flow-project-dots circle[data-agent="codex"] { fill:var(--codex-hi); }
+.flow-project-dots circle[data-slot] { fill:var(--lane-hi); }
 /* Light: the deep lane tone reads on paper; dark: the bright one (same rule as the core inks). */
 .flow-node[data-slot][data-tone="running"] .flow-node-status { fill:var(--lane); }
 :root[data-theme="dark"] .flow-node[data-slot][data-tone="running"] .flow-node-status { fill:var(--lane-hi); }
@@ -165,25 +209,29 @@
 /* Narrow screens: a stacked strip and cards replace the schematic. */
 .flow-strip, .flow-cards { display:none; }
 .flow-strip { margin:0; padding:0; list-style:none; gap:8px; }
-.flow-chip { display:grid; gap:1px; padding:10px 14px; border:1px solid var(--rule); border-left:4px solid var(--quiet); border-radius:5px; background:var(--surface); min-width:0; }
+.flow-chip { display:grid; gap:1px; padding:7px 12px; border:1px solid var(--rule); border-left:4px solid var(--quiet); border-radius:5px; background:var(--surface); min-width:0; }
 .flow-chip[data-agent="neon"] { border-left-color:var(--neon); }
 .flow-chip[data-agent="claude"] { border-left-color:var(--claude); }
 .flow-chip[data-agent="codex"] { border-left-color:var(--codex); }
 .flow-chip[data-slot] { border-left-color:var(--lane); }
-.flow-chip-role, .flow-chip-status { color:var(--quiet); font-size:14px; }
+.flow-chip-role, .flow-chip-status { color:var(--quiet); font-size:12.5px; }
 .flow-chip[data-tone="running"] .flow-chip-status { color:var(--claude-ink); font-weight:600; }
-.flow-chip-focus { font-size:14px; overflow-wrap:anywhere; }
+.flow-chip-focus { font-size:12.5px; overflow-wrap:anywhere; }
 .flow-chip-focus[hidden] { display:none; }
 .flow-chip[data-watchdog="true"] .flow-chip-focus { color:var(--amber); font-weight:600; }
-.flow-cards { margin-top:14px; gap:8px; }
-.flow-card { width:100%; min-width:0; display:grid; grid-template-columns:auto minmax(0, 1fr); column-gap:10px; align-items:center; padding:10px 14px; border:1px solid var(--rule); border-radius:5px; background:var(--surface); text-align:left; }
+.flow-cards { margin-top:10px; gap:6px; }
+.flow-card { width:100%; min-width:0; display:grid; grid-template-columns:auto minmax(0, 1fr); column-gap:10px; align-items:center; padding:7px 12px; border:1px solid var(--rule); border-radius:5px; background:var(--surface); text-align:left; }
 .flow-card > :not(.flow-card-lamp) { grid-column:2; overflow-wrap:anywhere; }
 .flow-card:hover, .flow-card[aria-pressed="true"] { background:var(--active); border-color:var(--line); }
+/* `display:grid` above would otherwise beat the hidden attribute. */
+.flow-card[hidden], .flow-cards-empty[hidden] { display:none; }
+/* Stands in for the list when nothing runs, about one card tall, so the content below does not jump far. */
+.flow-cards-empty { display:grid; place-items:center; min-height:56px; padding:7px 12px; border:1px dashed var(--line-strong); border-radius:5px; background:var(--surface); color:var(--quiet); font-size:13.5px; text-align:center; }
 .flow-card-lamp { grid-row:1 / span 5; width:9px; height:9px; border:1px solid var(--dot); border-radius:50%; }
 .flow-card[data-tone="running"] .flow-card-lamp { background:var(--claude); border-color:var(--claude); }
 .flow-card[data-tone="recent"] .flow-card-lamp { background:var(--recent); border-color:var(--recent-rule); }
 .flow-card[data-tone="unknown"] .flow-card-lamp { border-style:dashed; border-color:var(--stale); }
-.flow-card-status, .flow-card-route { color:var(--quiet); font-size:14px; line-height:1.35; }
+.flow-card-status, .flow-card-route { color:var(--quiet); font-size:12.5px; line-height:1.35; }
 .flow-card-route:empty { display:none; }
 .flow-card[data-tone="running"] .flow-card-route { color:var(--claude-ink); font-weight:600; }
 .flow-card-gate { justify-self:start; margin-top:4px; padding:1px 8px; border:1px solid var(--neon-hi); border-radius:4px; background:var(--warn-bg); color:var(--amber); font-size:13px; font-weight:650; }
@@ -192,12 +240,12 @@
 .flow-card-ide { justify-self:start; margin-top:4px; padding:1px 8px; border:1px solid var(--rule); border-radius:4px; background:var(--surface); color:var(--quiet); font-size:13px; font-weight:600; }
 .flow-card-ide[hidden] { display:none; }
 
-@media (max-width:1400px) {
-  .board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 300px; }
+@media (max-width:1280px) {
+  .board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr) 310px; }
 }
-@media (max-width:1050px) {
+@media (max-width:980px) {
   .board-layout[data-view="map"] { grid-template-columns:minmax(0, 1fr); }
-  .board-layout[data-view="map"] .board-detail { grid-column:1; border-left:0; padding-left:0; }
+  .board-layout[data-view="map"] .board-detail { grid-column:1; }
 }
 @media (max-width:760px) {
   .flow-stage { display:none; }

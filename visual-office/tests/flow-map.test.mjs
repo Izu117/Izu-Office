@@ -207,6 +207,7 @@ function fakeDom() {
       append(...kids) { for (const kid of kids) { kid.parent = this; this.children.push(kid); } },
       remove() { if (this.parent) this.parent.children = this.parent.children.filter((kid) => kid !== this); this.parent = null; },
       addEventListener(type, fn) { this.listeners[type] = fn; },
+      focus(options) { doc.activeElement = this; this.focusOptions = options; },
       get textContent() { return this.children.length ? this.children.map((kid) => kid.textContent).join("") : this._text; },
       set textContent(value) { this.children = []; this._text = String(value); },
       set innerHTML(_) { throw new Error("markup assignment"); },
@@ -509,4 +510,178 @@ test("a running Cursor lane is drawn as a live dynamic lane", () => {
   assert.deepEqual(link(map, "cursor:izu"), { id: "cursor:izu", from: "cursor", to: "izu", state: "running", label: "Đang sửa mã", elapsedMs: 60_000, watchdog: false });
   assert.deepEqual(project(map, "izu").activeAgents, ["cursor"]);
   assert.equal(project(map, "izu").shortStatus, "Cursor đang chạy");
+});
+
+test("\"Chỉ đang chạy\": a page-only toggle marks the map and the cards, and survives polls and rebuilds", () => {
+  const { doc, find } = fakeDom();
+  const handle = createFlowMap(() => {}, doc);
+  const one = (name) => find((n) => n.attrs?.class === name, handle.root)[0];
+  const [toggle, svg, cards] = ["flow-active-filter", "flow-svg", "flow-cards"].map(one);
+  assert.deepEqual([toggle.tag, toggle.attrs.type, toggle.textContent, toggle.attrs["aria-pressed"]], ["button", "button", "Chỉ đang chạy", "false"]);
+  assert.equal(toggle.parent.attrs.class, "flow-toolbar");
+  assert.equal(toggle.parent.children.indexOf(toggle) + 1, toggle.parent.children.indexOf(one("flow-demo")), "beside the preview button");
+  const marks = () => [toggle.attrs["aria-pressed"], svg.attrs["data-active-only"], cards.attrs["data-active-only"]];
+  assert.deepEqual(marks(), ["false", undefined, undefined]);
+  toggle.listeners.click();
+  assert.deepEqual(marks(), ["true", "true", "true"]);
+  handle.render("connected", snap(LIVE), NOW, "hoc");
+  const lane = { id: "cursor", kind: "ide", provider: "cursor", name: "Cursor · Agent", short: "Cursor", role: "IDE Agent", status: "running", active: true };
+  handle.render("connected", snap({ izu: { lanes: [lane] } }), NOW, "hoc");
+  assert.deepEqual(marks(), ["true", "true", "true"], "a new topology keeps the filter");
+  toggle.listeners.click();
+  assert.deepEqual(marks(), ["false", undefined, undefined]);
+  const css = readFileSync(new URL("../src/flow-map.css", import.meta.url), "utf8");
+  assert.match(css, /\.flow-svg\[data-active-only="true"\] \.flow-link\[data-state="quiet"\] \{ opacity:0; pointer-events:none; \}/);
+  assert.match(css, /\.flow-cards\[data-active-only="true"\] \.flow-card\[data-tone="quiet"\] \{ display:none; \}/);
+});
+
+test("overdue links carry data-watchdog only from five minutes on live or preview data", () => {
+  const { doc, find } = fakeDom();
+  const handle = createFlowMap(() => {}, doc);
+  const flags = (from, to) => find((n) => n.attrs?.class === "flow-link" && n.attrs["data-from"] === from && n.attrs["data-to"] === to, handle.root)
+    .map((n) => n.attrs["data-watchdog"]);
+  handle.render("connected", snap(LIVE), NOW, "hoc");
+  assert.deepEqual(flags("codex", "izu"), ["true", "true"], "conduit and beam");
+  assert.deepEqual(flags("claude", "hoc"), [undefined, undefined], "299.999 s is not overdue");
+  handle.render("connected", snap(LIVE), NOW + 1, "hoc");
+  assert.deepEqual(flags("claude", "hoc"), ["true", "true"]);
+  for (const connection of ["stale", "unavailable"]) {
+    handle.render("connected", snap(LIVE), NOW + 1, "hoc");
+    handle.render(connection, snap(LIVE), NOW + 1, "hoc");
+    assert.equal(find((n) => n.attrs?.class === "flow-link" && "data-watchdog" in n.attrs, handle.root).length, 0, connection);
+  }
+  find((n) => n.attrs?.class === "flow-demo", handle.root)[0].listeners.click();
+  assert.deepEqual(flags("codex", "izu"), ["true", "true"], "the preview's overdue audit");
+});
+
+test("project accent bars, running-agent dots and agent counts follow each render without changing the layer structure", () => {
+  const { doc, find } = fakeDom();
+  const handle = createFlowMap(() => {}, doc);
+  const [svg] = find((n) => n.tag === "svg", handle.root);
+  const node = (id) => find((n) => n.attrs?.class === "flow-node" && n.attrs["data-id"] === id, svg)[0];
+  const part = (id, name) => find((n) => n.attrs?.class === name, node(id))[0];
+  const dots = (id) => part(id, "flow-project-dots").children;
+  const count = (id) => [!("hidden" in part(id, "flow-agent-count").attrs), part(id, "flow-agent-count").textContent];
+  const structure = () => {
+    assert.deepEqual(svg.children.filter((n) => n.tag === "g").map((n) => n.attrs.class), ["flow-conduits", "flow-beams", "flow-nodes", "flow-labels"]);
+    assert.ok(svg.children.find((n) => n.attrs?.class === "flow-beams").children.every((n) => n.children.length === 6));
+  };
+  const live = { ...LIVE, izu: { ...LIVE.izu, ide: OPEN_CURSOR } };
+  handle.render("connected", snap(live), NOW, "hoc");
+  structure();
+  const box = part("hoc", "flow-node-box").attrs;
+  const accent = part("hoc", "flow-node-accent");
+  assert.deepEqual(["x", "y", "width", "height", "rx"].map((key) => accent.attrs[key]), [box.x, box.y, "4", box.height, "2"]);
+  assert.deepEqual(dots("hoc").map((n) => [n.attrs["data-agent"], n.attrs.r, Number(n.attrs.cx)]),
+    [["neon", "3", Number(box.x) + Number(box.width) - 14], ["claude", "3", Number(box.x) + Number(box.width) - 24]]);
+  assert.equal(Number(dots("hoc")[0].attrs.cy), Number(box.y) + Number(box.height) - 12);
+  assert.deepEqual(dots("izu").map((n) => n.attrs["data-agent"]), ["codex"]);
+  assert.deepEqual(dots("ocr"), []);
+  const ide = part("izu", "flow-project-ide");
+  assert.ok(Number(ide.attrs.x) + ide.textContent.length * 6.5 < Number(dots("izu")[0].attrs.cx) - 3, "the IDE line stays left of the dots");
+  assert.deepEqual([count("neon"), count("claude"), count("codex")], [[true, "1"], [true, "1"], [true, "1"]]);
+  const first = dots("hoc")[0];
+  handle.render("connected", snap(live), NOW + 1000, "hoc");
+  assert.equal(dots("hoc")[0], first, "an unchanged set is not redrawn");
+  handle.render("stale", snap(live), NOW, "hoc");
+  structure();
+  assert.deepEqual([dots("hoc"), dots("izu")], [[], []]);
+  assert.deepEqual(count("claude"), [false, ""]);
+  assert.equal(node("hoc").attrs["data-tone"], "unknown");
+  assert.equal(part("hoc", "flow-node-accent"), accent, "the bar is built once and coloured by the node's tone");
+});
+
+// A mounted flow map plus the mobile pieces the "Chỉ đang chạy" tests read.
+function mobileCards() {
+  const { doc, find } = fakeDom();
+  const handle = createFlowMap(() => {}, doc);
+  const all = (name) => find((n) => n.attrs?.class === name, handle.root);
+  const card = (id) => all("flow-card").find((n) => n.attrs["data-project"] === id);
+  const shown = () => all("flow-card").filter((n) => !("hidden" in n.attrs)).map((n) => n.attrs["data-project"]);
+  const [toggle] = all("flow-active-filter");
+  const note = () => all("flow-cards-empty")[0];
+  const noteShown = () => !("hidden" in note().attrs);
+  return { doc, handle, all, card, shown, toggle, note, noteShown };
+}
+const EVERY_CARD = ["hoc", "cotk", "davinci", "auto", "ocr", "izu"];
+const recentRoles = () => ({ roles: { ...quietRoles(), claude: { active: false, workers: 0, lastActivity: at(NOW - 10 * 60000) } } });
+
+test("\"Chỉ đang chạy\" on mobile: only running cards stay on current data, with a note when none run; unknown cards survive stale data", () => {
+  const { handle, all, card, shown, toggle, note, noteShown } = mobileCards();
+  handle.render("connected", snap(LIVE), NOW, "hoc");
+  assert.deepEqual([card("cotk").attrs["data-tone"], card("ocr").attrs["data-tone"]], ["recent", "quiet"]);
+  assert.deepEqual([shown(), noteShown()], [EVERY_CARD, false]);
+  toggle.listeners.click();
+  assert.deepEqual([shown(), noteShown()], [["hoc", "izu"], false], "recent and quiet are both hidden");
+  assert.deepEqual([note().tag, note().attrs.role, note().textContent, note().parent.attrs.class], ["p", "note", "Không có luồng đang chạy", "flow-cards"]);
+
+  handle.render("connected", snap({ cotk: LIVE.cotk }), NOW, "hoc");
+  assert.deepEqual([shown(), noteShown()], [[], true]);
+  for (const connection of ["stale", "unavailable"]) {
+    handle.render(connection, snap(LIVE), NOW, "hoc");
+    assert.ok(all("flow-card").every((n) => n.attrs["data-tone"] === "unknown"), connection);
+    assert.deepEqual([shown(), noteShown()], [EVERY_CARD, false], connection);
+  }
+  const lane = { id: "cursor", kind: "ide", provider: "cursor", name: "Cursor · Agent", short: "Cursor", role: "IDE Agent", status: "running", active: true };
+  handle.render("connected", snap({ izu: { lanes: [lane] } }), NOW, "hoc");
+  assert.deepEqual([shown(), noteShown(), all("flow-cards-empty").length], [["izu"], false, 1], "a rebuild keeps one note and the filter");
+  handle.render("connected", snap({}), NOW, "hoc");
+  assert.equal(noteShown(), true);
+  toggle.listeners.click();
+  assert.deepEqual([shown(), noteShown()], [EVERY_CARD, false]);
+
+  all("flow-demo")[0].listeners.click();
+  toggle.listeners.click();
+  assert.ok(shown().length > 0 && shown().every((id) => card(id).attrs["data-tone"] === "running"), "the preview is filtered too");
+
+  const css = readFileSync(new URL("../src/flow-map.css", import.meta.url), "utf8");
+  assert.match(css, /\.flow-card\[hidden\], \.flow-cards-empty\[hidden\] \{ display:none; \}/);
+  assert.match(css, /\.flow-cards-empty \{[^}]*min-height:\d+px;[^}]*color:var\(--quiet\)/);
+});
+
+test("\"Chỉ đang chạy\" never drops focus: a card about to hide hands it to a visible card, else to the toggle", () => {
+  const { doc, handle, card, shown, toggle } = mobileCards();
+  const both = snap(LIVE);
+  const hocOnly = snap({ ...LIVE, izu: recentRoles() });
+  handle.render("connected", both, NOW, "hoc");
+  card("ocr").focus();
+  toggle.listeners.click();
+  assert.equal(doc.activeElement, card("hoc"), "turning the filter on rescues a quiet card");
+  assert.deepEqual(doc.activeElement.focusOptions, { preventScroll: true });
+
+  card("izu").focus();
+  handle.render("connected", hocOnly, NOW, "hoc");
+  assert.equal(card("izu").attrs["data-tone"], "recent");
+  assert.deepEqual(shown(), ["hoc"]);
+  assert.equal(doc.activeElement, card("hoc"), "a poll flipping the card to recent");
+
+  handle.render("connected", both, NOW, "hoc");
+  card("hoc").focus();
+  handle.render("connected", snap({ izu: LIVE.izu }), NOW, "hoc");
+  assert.equal(card("hoc").attrs["data-tone"], "quiet");
+  assert.equal(doc.activeElement, card("izu"), "a poll flipping the card to quiet");
+
+  handle.render("connected", snap({}), NOW, "hoc");
+  assert.deepEqual(shown(), []);
+  assert.equal(doc.activeElement, toggle, "no running card left");
+
+  const elsewhere = { tag: "elsewhere" };
+  doc.activeElement = elsewhere;
+  handle.render("connected", both, NOW, "hoc");
+  handle.render("connected", snap({}), NOW, "hoc");
+  assert.equal(doc.activeElement, elsewhere, "focus outside the cards is left alone");
+});
+
+test("contrast sources: a quiet project fades its chrome only, brass status deepens on light, and the motion opt-in has an amber border", () => {
+  const css = readFileSync(new URL("../src/flow-map.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const quiet = '.flow-svg[data-active-only="true"] .flow-node[data-kind="project"][data-tone="quiet"]';
+  const lit = ':is(:hover, :focus-visible, [aria-pressed="true"])';
+  const chrome = " :is(.flow-node-box, .flow-node-accent, .flow-node-lamp)";
+  for (const rule of [`${quiet}${chrome} { opacity:.42; }`, `${quiet} .flow-node-name { fill:var(--quiet); }`,
+    `${quiet}${lit}${chrome} { opacity:1; }`, `${quiet}${lit} .flow-node-name { fill:var(--ink); }`,
+    ':root:not([data-theme="dark"]) .flow-node[data-id="neon"][data-tone="running"] .flow-node-status { fill:var(--amber); }']) {
+    assert.ok(css.includes(rule), rule);
+  }
+  assert.equal(css.includes(`${quiet} {`) || css.includes(`${quiet}${lit} {`), false, "the whole node is never faded");
+  assert.match(css, /\.flow-motion-controls:not\(\[hidden\]\) \.flow-motion-toggle\[aria-pressed="false"\] \{ border-color:var\(--amber\);/);
 });

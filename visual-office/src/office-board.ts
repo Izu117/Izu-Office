@@ -3,14 +3,16 @@ import "./flow-map.css";
 import "./neon-composer.css";
 import "./motion-craft.css";
 import { RECONNECT_GRACE_MS, createLocalClock, createWatchFeed } from "./watch-feed.ts";
-import { boardRooms, boardView, projectDetail, type BoardView, type BrainDetail } from "./board-model.ts";
+import { SPARK_MINUTES, boardRooms, boardTelemetry, boardView, createSessionTelemetry, matchesProject, projectDetail, projectStats,
+  type ActiveCard, type BoardKpis, type BoardView, type BrainDetail, type LaneStatus, type ProjectStats } from "./board-model.ts";
 import { roomsFor, type RoomConfig } from "./office-rooms.ts";
 import { createFlowMap } from "./flow-map.ts";
+import { formatElapsed } from "./flow-map-model.ts";
 import { mountLegacyNotice } from "./legacy-notice.ts";
 import { createNeonComposer } from "./neon-composer.ts";
 import { routeFor, searchForView, type OfficeView } from "./route.ts";
 import { activityTime } from "./claude-activity.ts";
-import { createEventFeed, eventId, focusIndex, freshEventIds, visibleEvents } from "./event-feed.ts";
+import { createEventFeed, eventId, focusIndex, freshEventIds, visibleEvents, type FeedEvent } from "./event-feed.ts";
 import { compactPrompt, gatePillEnabled, nextPendingGateProject, pendingGateProjects, sessionStartPrompt, workspacePath } from "./project-actions.ts";
 import { applyTheme, resolveTheme, savedTheme, saveTheme, searchForTheme, type Theme } from "./theme.ts";
 import { applyMotionOverride, resolveMotionOverride, savedMotionOverride, saveMotionOverride, searchForMotion } from "./motion-pref.ts";
@@ -50,13 +52,24 @@ document.body.innerHTML = `
       </div>
     </div>
     <p class="board-notice" role="status" hidden></p>
+    <div class="board-kpi-strip" role="group" aria-label="Chỉ số trực tiếp">
+      <div class="board-kpi-tile" data-kpi="projects"><span class="board-kpi-title">Dự án chạy</span><p class="board-kpi-value"><span class="board-lamp" aria-hidden="true" hidden></span><strong>—</strong></p><p class="board-kpi-note">Chưa xác nhận</p></div>
+      <div class="board-kpi-tile" data-kpi="lanes"><span class="board-kpi-title">Tác nhân live</span><p class="board-kpi-value"><strong>—</strong></p><p class="board-kpi-note">Chưa xác nhận</p></div>
+      <button type="button" class="board-kpi-tile" data-kpi="watchdog" aria-controls="board-detail-title" disabled><span class="board-kpi-title">Watchdog &gt; 5p</span><span class="board-kpi-value"><strong>—</strong></span><span class="board-kpi-note">Chưa xác nhận</span></button>
+      <div class="board-kpi-tile" data-kpi="completed"><span class="board-kpi-title">Hoàn tất phiên</span><p class="board-kpi-value"><strong>0</strong></p><p class="board-kpi-note">lượt xong</p></div>
+    </div>
     <div class="board-layout" data-view="board">
       <section class="flow-map" aria-labelledby="flow-map-title">
         <h2 id="flow-map-title">Luồng tín hiệu</h2>
       </section>
       <nav aria-labelledby="board-projects-title">
         <h2 id="board-projects-title">Dự án</h2>
+        <div class="board-filter">
+          <input type="search" class="board-filter-input" placeholder="Lọc dự án (/)" aria-label="Lọc dự án" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
+          <button type="button" class="board-filter-clear" aria-label="Xoá lọc" hidden>×</button>
+        </div>
         <div class="board-rooms"></div>
+        <p class="board-filter-none" role="status" hidden>Không có dự án khớp</p>
       </nav>
       <div class="board-center">
         <section aria-labelledby="board-active-title">
@@ -110,6 +123,11 @@ const copyButtons = [...document.querySelectorAll<HTMLButtonElement>(".board-cop
 const eventsPanel = $(".board-events");
 const eventList = $(".board-event-list");
 const eventEmpty = $(".board-events .board-empty");
+const kpiStrip = $(".board-kpi-strip");
+const kpiTile = (name: string) => $(`.board-kpi-tile[data-kpi="${name}"]`);
+const filterInput = $<HTMLInputElement>(".board-filter-input");
+const filterClear = $<HTMLButtonElement>(".board-filter-clear");
+const filterNone = $(".board-filter-none");
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: { class?: string; text?: string; data?: Record<string, string>; attrs?: Record<string, string> } = {}, ...children: Node[]): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -133,11 +151,18 @@ function addNavButton(room: RoomConfig): void {
   const indicator = el("span", { class: "board-indicator", attrs: { "aria-hidden": "true" }, data: { tone: "unknown" } });
   const label = el("span", { class: "board-room-state" });
   const ide = el("span", { class: "board-ide-pill", attrs: { hidden: "" } });
-  const button = el("button", { attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: room.id } }, indicator, el("span", { class: "board-room-name", text: room.name }), label, ide);
+  const head = el("span", { class: "board-room-head" }, el("span", { class: "board-room-name", text: room.name }), el("span", { class: "board-room-dots", attrs: { "aria-hidden": "true" } }));
+  const button = el("button", { attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: room.id } }, indicator, head, label, ide);
   roomsBox.append(button);
   navButtons.set(room.id, button);
 }
 for (const room of projects) addNavButton(room);
+
+function roomButtonForFocus(id: string): HTMLButtonElement | undefined {
+  const button = navButtons.get(id);
+  if (button && !button.hidden) return button;
+  return projects.map((room) => navButtons.get(room.id)).find((roomButton) => roomButton && !roomButton.hidden);
+}
 
 /** Keep the navigation in the same order as the snapshot and number shortcuts. */
 function syncProjects(): void {
@@ -155,18 +180,25 @@ function syncProjects(): void {
     const current = roomsBox.children[index];
     if (button !== current) roomsBox.insertBefore(button, current ?? null);
   });
+  if (typeof applyFilter === "function") applyFilter();
   if (focusedId && document.activeElement !== navButtons.get(focusedId)) {
-    navButtons.get(projectIds[focusIndex(projectIds, focusedId, focusedAt)])?.focus({ preventScroll: true });
+    const id = projectIds[focusIndex(projectIds, focusedId, focusedAt)];
+    const button = typeof roomButtonForFocus === "function" ? roomButtonForFocus(id) : navButtons.get(id);
+    const target = button ?? (typeof filterInput !== "undefined" ? filterInput : undefined);
+    target?.focus({ preventScroll: true });
   }
   if (!projectIds.includes(selected)) select(projects[0].id);
 }
 
 function select(id: string): void {
   if (id !== selected) for (const button of copyButtons) resetCopy(button);
+  if (typeof navButtons !== "undefined" && typeof clearFilter === "function") {
+    if (navButtons.get(id)?.hidden) clearFilter();
+  }
   selectionSeq++;
   selected = id;
-  paintSelection();
   paintDetail();
+  paintSelection();
   paintMap();
 }
 // Built once, outside render(): a poll never recreates it after it is dismissed.
@@ -175,6 +207,31 @@ document.addEventListener("click", (event) => {
   const target = (event.target as Element).closest<HTMLElement>("button[data-room]");
   if (target?.dataset.room) select(target.dataset.room);
 });
+
+// The filter hides sidebar buttons in place so project order and shortcut numbers stay fixed.
+function applyFilter(): void {
+  const query = filterInput.value;
+  let shown = 0;
+  for (const room of projects) {
+    const match = matchesProject(room.name, query);
+    navButtons.get(room.id)!.hidden = !match;
+    if (match) shown++;
+  }
+  filterClear.hidden = query === "";
+  filterNone.hidden = shown > 0;
+}
+function clearFilter(): void {
+  filterInput.value = "";
+  applyFilter();
+}
+filterInput.addEventListener("input", applyFilter);
+filterInput.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.isComposing) return;
+  event.preventDefault();
+  clearFilter();
+  roomButtonForFocus(selected)?.focus();
+});
+filterClear.addEventListener("click", () => { clearFilter(); filterInput.focus({ preventScroll: true }); });
 
 // Theme: only colours change, so switching never moves anything. A URL that pins ?theme= is rewritten to match.
 function paintTheme(): void {
@@ -256,6 +313,8 @@ for (const button of copyButtons) button.addEventListener("click", async () => {
 // Recent events: diffed in memory from connected polls only; the preview shows its own fixed list only on the map while
 // it is on.
 const events = createEventFeed();
+/** This page's own memory of real events, for the session count and the 15-minute rhythm; the listed feed is much shorter. */
+const session = createSessionTelemetry();
 let demoSince = 0;
 let lastEvents = "";
 // Real events already shown (or absorbed while the preview was listed): only a first sighting gets the one-shot highlight.
@@ -326,6 +385,8 @@ function setView(next: OfficeView, updateUrl: boolean): void {
   clearFreshEvents();
   (next === "map" ? $(".flow-map") : $(".board-center")).append(eventsPanel);
   setText(heading, VIEW_TITLES[next]);
+  // The map keeps its full height; the telemetry tiles belong to the board.
+  kpiStrip.hidden = next === "map";
   paintTitle();
   for (const [id, button] of viewButtons) button.setAttribute("aria-pressed", String(id === next));
   if (updateUrl) history.replaceState(history.state, "", location.pathname + searchForView(location.search, next) + location.hash);
@@ -337,26 +398,39 @@ for (const [id, button] of viewButtons) button.addEventListener("click", () => {
 
 // Single-key shortcuts (shortcuts.ts). A key is consumed only when it actually did something.
 let projectIds = projects.map((room) => room.id);
-// N opens the composer on keyup: Chromium delivers the "n" char after keydown (even after a 0ms timeout), so a textarea focused before release still receives it.
+// N and / wait for keyup because Chromium can insert the shortcut character into a field focused during keydown.
 let pendingComposerKey: string | null = null;
+let pendingFilterKey = false;
 document.addEventListener("keydown", (event) => {
   const composerOpen = document.querySelector(".neon-composer[open]") !== null;
   const action = resolveShortcut(event, { composerOpen, projectIds });
   if (!action) return;
   if (action.kind === "next-gate" && !gotoNextGate()) return;
+  // The filter lives in the board's project column, which the map hides.
+  if (action.kind === "focus-filter" && view === "map") return;
   // Consumed before acting.
   event.preventDefault();
   if (action.kind === "composer") pendingComposerKey = event.key.toLowerCase();
   else if (action.kind === "toggle-view") setView(view === "map" ? "board" : "map", true);
   else if (action.kind === "select-project") select(action.projectId);
+  else if (action.kind === "focus-filter") pendingFilterKey = true;
 });
 document.addEventListener("keyup", (event) => {
+  if (pendingFilterKey && event.key === "/") {
+    pendingFilterKey = false;
+    if (document.querySelector(".neon-composer[open]") === null && view !== "map") {
+      filterInput.focus({ preventScroll: true });
+    }
+  }
   if (pendingComposerKey === null || event.key.toLowerCase() !== pendingComposerKey) return;
   pendingComposerKey = null;
   if (document.querySelector(".neon-composer[open]") === null) composer.open(selected);
 });
-// Alt+Tab mid-press never delivers the keyup here, so a stale N must not open the composer later.
-window.addEventListener("blur", () => { pendingComposerKey = null; });
+// Alt+Tab mid-press can leave a shortcut without a keyup here.
+window.addEventListener("blur", () => {
+  pendingComposerKey = null;
+  pendingFilterKey = false;
+});
 // Live run/gate badge in the tab title, from real data only (never the preview).
 function paintTitle(): void {
   const title = tabTitle(feed.connection, feed.snapshot, Date.now(), VIEW_TITLES[view]);
@@ -378,6 +452,8 @@ let lastDetail = "";
 function paintSelection(): void {
   for (const [id, button] of navButtons) button.setAttribute("aria-pressed", String(id === selected));
   for (const row of tbody.rows) row.classList.toggle("is-selected", row.dataset.row === selected);
+  // The stats block follows the selection too; select() paints the detail panel first.
+  paintStats();
 }
 
 function paintView(view: BoardView): void {
@@ -398,19 +474,12 @@ function paintView(view: BoardView): void {
     // The pill may be ellipsized in a narrow column; the tooltip keeps every name.
     if (ide.title !== (project.ideLabel ?? "")) ide.title = project.ideLabel ?? "";
   }
-  const key = JSON.stringify([view.active, view.activeSummary, view.activeEmpty, view.handoffs, view.handoffEmpty]);
+  const key = JSON.stringify([view.activeSummary, view.handoffs, view.handoffEmpty]);
   if (key === lastView) return;
   lastView = key;
   // Rebuilding the table drops the focused node; remember which project had focus and give it back afterwards.
   const focused = document.activeElement instanceof HTMLElement && tbody.contains(document.activeElement) ? document.activeElement.dataset.room : undefined;
   setText(activeSummary, view.activeSummary);
-  activeBox.replaceChildren(...(view.active.length
-    // Only a connected snapshot reaches this list, so the lamp (and its pulse) is always a supported live claim.
-    ? view.active.map((item) => el("article", { class: "board-live", data: { room: item.id } },
-        el("p", { class: "board-live-status" }, el("span", { class: "board-lamp", attrs: { "aria-hidden": "true" } }), document.createTextNode("Đang chạy")),
-        el("strong", { text: item.name }),
-        el("p", { text: item.label })))
-    : [el("p", { class: "board-empty", text: view.activeEmpty ?? "" })]));
   tbody.replaceChildren(...view.handoffs.map((item) => el("tr", { data: { row: item.id } },
     el("td", {}, el("button", { text: item.name, attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: item.id } })),
     el("td", { text: item.route }),
@@ -420,6 +489,159 @@ function paintView(view: BoardView): void {
   handoffEmpty.hidden = view.handoffs.length > 0;
   if (view.handoffEmpty) setText(handoffEmpty, view.handoffEmpty);
   paintSelection();
+}
+
+const setData = (node: HTMLElement, key: string, value: string) => { if (node.dataset[key] !== value) node.dataset[key] = value; };
+/** Writes optional text and hides the node while there is none. */
+function setOptional(node: HTMLElement, text: string | undefined): void {
+  node.hidden = !text;
+  setText(node, text ?? "");
+}
+function setVar(node: HTMLElement, name: string, value: string): void {
+  if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value);
+}
+const hueDot = (hue: string) => el("i", { class: "board-hue-dot", data: { hue }, attrs: { "aria-hidden": "true" } });
+
+function paintKpis(kpis: BoardKpis, live: boolean): void {
+  const part = (name: string, selector: string) => kpiTile(name).querySelector<HTMLElement>(selector)!;
+  const write = (name: string, value: string, note: string) => {
+    setText(part(name, "strong"), value);
+    setText(part(name, ".board-kpi-note"), note);
+  };
+  // Without current data the live tiles show a dash: a zero would be a claim.
+  write("projects", live ? `${kpis.runningProjects} / ${kpis.totalProjects}` : "—", live ? "dự án đang theo dõi" : "Chưa xác nhận");
+  part("projects", ".board-lamp").hidden = !(live && kpis.runningProjects > 0);
+  setText(part("lanes", "strong"), live ? String(kpis.runningLanes) : "—");
+  const note = part("lanes", ".board-kpi-note");
+  const signature = JSON.stringify([live, kpis.providerBreakdown]);
+  if (note.dataset.signature !== signature) {
+    note.dataset.signature = signature;
+    note.replaceChildren(...(kpis.providerBreakdown.length
+      ? kpis.providerBreakdown.map((item) => el("span", { class: "board-agent-pill" }, hueDot(item.hueKey), document.createTextNode(item.count > 1 ? `${item.short} ×${item.count}` : item.short)))
+      : [document.createTextNode(live ? "Chưa thấy tác nhân chạy" : "Chưa xác nhận")]));
+  }
+  write("watchdog", live ? String(kpis.watchdogCount) : "—", !live ? "Chưa xác nhận" : kpis.watchdogCount ? "lượt quá 5 phút · bấm để xem" : "Chưa thấy lượt quá hạn");
+  const watchdog = kpiTile("watchdog") as HTMLButtonElement;
+  watchdog.disabled = kpis.overdueProjectId === null;
+  setData(watchdog, "alert", String(kpis.overdueProjectId !== null));
+  // The page-wide data-room click handler does the jump.
+  if (kpis.overdueProjectId === null) delete watchdog.dataset.room;
+  else setData(watchdog, "room", kpis.overdueProjectId);
+  setText(part("completed", "strong"), String(kpis.sessionCompleted));
+}
+
+function liveCard(card: ActiveCard): HTMLElement {
+  return el("article", { class: "board-live", data: { room: card.id } },
+    el("div", { class: "board-live-top" },
+      // The button is stretched over the whole card (office-board.css), so a click anywhere selects the project.
+      el("button", { class: "board-live-open", attrs: { type: "button", "aria-controls": "board-detail-title" }, data: { room: card.id } }, el("strong", { text: card.name })),
+      // Only a connected snapshot produces a card, so the lamp (and its pulse) is always a supported live claim.
+      el("p", { class: "board-live-status" }, el("span", { class: "board-lamp", attrs: { "aria-hidden": "true" } }), document.createTextNode("Đang chạy")),
+      el("span", { class: "board-live-timer" })),
+    el("p", { class: "board-live-label" }),
+    el("ul", { class: "board-lane-chips" }, ...card.lanes.map((lane) => el("li", { class: "board-lane-chip", data: { hue: lane.hueKey } },
+      hueDot(lane.hueKey), el("b", { text: lane.short }), el("span", { class: "board-lane-activity" }), el("span", { class: "board-lane-timer" })))),
+    el("div", { class: "board-live-rail", attrs: { "aria-hidden": "true" } }, el("span")));
+}
+
+let lastCards = "";
+/** Cards are rebuilt only when projects or lanes change; timers, labels and rails are written in place. */
+function paintCards(cards: ActiveCard[], empty: string | null): void {
+  const key = JSON.stringify([cards.map((card) => [card.id, card.name, card.lanes.map((lane) => [lane.id, lane.short, lane.hueKey])]), cards.length ? null : empty]);
+  if (key !== lastCards) {
+    lastCards = key;
+    const focused = document.activeElement instanceof HTMLElement && activeBox.contains(document.activeElement) ? document.activeElement.dataset.room : undefined;
+    activeBox.replaceChildren(...(cards.length ? cards.map(liveCard) : [el("p", { class: "board-empty", text: empty ?? "" })]));
+    if (focused) {
+      const next = activeBox.querySelector<HTMLButtonElement>(`button[data-room="${focused}"]`)
+        ?? roomButtonForFocus(focused) ?? activeBox.querySelector<HTMLButtonElement>(".board-live-open") ?? filterInput;
+      next.focus({ preventScroll: true });
+    }
+  }
+  const nodes = activeBox.querySelectorAll<HTMLElement>(".board-live");
+  cards.forEach((card, i) => {
+    const node = nodes[i];
+    const part = (selector: string) => node.querySelector<HTMLElement>(selector)!;
+    setData(node, "watchdog", String(card.watchdog));
+    setText(part(".board-live-label"), card.label);
+    setOptional(part(".board-live-timer"), card.maxElapsedMs === undefined ? undefined : formatElapsed(card.maxElapsedMs));
+    setVar(part(".board-live-rail"), "--rail-pct", String(card.watchdogPct / 100));
+    node.querySelectorAll<HTMLElement>(".board-lane-chip").forEach((chip, at) => {
+      const lane = card.lanes[at];
+      setData(chip, "watchdog", String(lane.watchdog));
+      setOptional(chip.querySelector<HTMLElement>(".board-lane-activity")!, lane.activity);
+      setOptional(chip.querySelector<HTMLElement>(".board-lane-timer")!, lane.elapsedText);
+    });
+  });
+}
+
+function paintDots(cards: ActiveCard[]): void {
+  for (const [id, button] of navButtons) {
+    const lanes = cards.find((card) => card.id === id)?.lanes ?? [];
+    const box = button.querySelector<HTMLElement>(".board-room-dots")!;
+    const signature = JSON.stringify(lanes.map((lane) => [lane.hueKey, lane.short]));
+    if (box.dataset.signature === signature) continue;
+    box.dataset.signature = signature;
+    box.title = lanes.map((lane) => lane.short).join(" · ");
+    box.replaceChildren(...lanes.map((lane) => hueDot(lane.hueKey)));
+  }
+}
+
+const LANE_STATUS_TEXT: Record<LaneStatus, string> = { running: "Đang chạy", recent: "Gần đây", quiet: "Yên tĩnh", unknown: "Chưa rõ" };
+
+function statsSection(stats: ProjectStats): HTMLElement {
+  // aria-live="off": the detail panel is a live region, and these timers change every second.
+  return el("section", { class: "board-stats", attrs: { "aria-label": "Thống kê tác nhân & nhịp phiên", "aria-live": "off" } },
+    el("h4", { text: "Lane dự án" }),
+    stats.lanes.length
+      ? el("ul", { class: "board-stats-lanes" }, ...stats.lanes.map((lane) => el("li", { class: "board-stat-lane", data: { hue: lane.hueKey }, attrs: { title: lane.name } },
+          hueDot(lane.hueKey), el("b", { text: lane.short }), el("span", { class: "board-stat-pill" }), el("span", { class: "board-stat-meta" }), el("span", { class: "board-stat-timer" }))))
+      : el("p", { class: "board-brain-none", text: "Chưa có dữ liệu lane" }),
+    el("div", { class: "board-spark" },
+      el("div", { class: "board-spark-bars", attrs: { role: "img" } }, ...Array.from({ length: SPARK_MINUTES }, () => el("span", { class: "board-spark-bar" }))),
+      el("p", { class: "board-spark-caption" })));
+}
+
+function writeStats(box: HTMLElement, stats: ProjectStats): void {
+  box.querySelectorAll<HTMLElement>(".board-stat-lane").forEach((node, i) => {
+    const lane = stats.lanes[i];
+    const part = (selector: string) => node.querySelector<HTMLElement>(selector)!;
+    setData(node, "status", lane.status);
+    setData(node, "watchdog", String(lane.watchdog));
+    setText(part(".board-stat-pill"), LANE_STATUS_TEXT[lane.status]);
+    setOptional(part(".board-stat-meta"), [lane.model, lane.activity].filter(Boolean).join(" · "));
+    setOptional(part(".board-stat-timer"), lane.elapsedText);
+  });
+  box.querySelectorAll<HTMLElement>(".board-spark-bar").forEach((bar, i) => {
+    const count = stats.sparkBuckets[i];
+    setVar(bar, "--bar-h", String(count / stats.sparkMax));
+    setData(bar, "active", String(count > 0 && stats.live));
+    setData(bar, "history", String(count > 0 && !stats.live));
+  });
+  const bars = box.querySelector<HTMLElement>(".board-spark-bars")!;
+  const label = `Nhịp 15 phút: ${stats.sparkBuckets.filter((count) => count > 0).length} phút có hoạt động`;
+  if (bars.getAttribute("aria-label") !== label) bars.setAttribute("aria-label", label);
+  setText(box.querySelector<HTMLElement>(".board-spark-caption")!, `Nhịp 15p · ${stats.sessionRuns} lượt phiên`);
+}
+
+/**
+ * Runs after paintDetail(): keeps the stats section between the rows and the Shared Brain block. It is replaced only when the
+ * project or its lane list changes; everything else is written into the existing nodes.
+ */
+function paintStats(): void {
+  const room = projects.find((item) => item.id === selected)!;
+  const stats = projectStats(room, feed.connection, feed.snapshot, Date.now(), session);
+  const brain = detailBox.querySelector<HTMLElement>(".board-brain");
+  if (!stats || !brain) return;
+  const key = JSON.stringify([room.id, stats.lanes.map((lane) => [lane.id, lane.name, lane.short, lane.hueKey])]);
+  let box = detailBox.querySelector<HTMLElement>(".board-stats");
+  if (box?.dataset.key !== key) {
+    const next = statsSection(stats);
+    next.dataset.key = key;
+    if (box) box.replaceWith(next); else brain.before(next);
+    box = next;
+  }
+  writeStats(box, stats);
 }
 
 /**
@@ -489,8 +711,15 @@ function brainSection(brain: BrainDetail | null): HTMLElement {
 
 /** Everything whose wording moves with the clock; it repaints from the last snapshot and reads nothing. */
 function paintTimed(): void {
-  paintView(boardView(feed.connection, feed.snapshot, Date.now(), projects));
+  const now = Date.now();
+  const board = boardView(feed.connection, feed.snapshot, now, projects);
+  const telemetry = boardTelemetry(feed.connection, feed.snapshot, now, projects, session);
+  paintView(board);
+  paintKpis(telemetry.kpis, feed.connection === "connected" && feed.snapshot !== null);
+  paintCards(telemetry.activeCards, board.activeEmpty);
+  paintDots(telemetry.activeCards);
   paintDetail();
+  paintStats();
   paintMap();
   paintEvents();
   paintTitle();
@@ -499,6 +728,7 @@ function paintTimed(): void {
 function render(): void {
   syncProjects();
   events.observe(feed.connection, feed.snapshot);
+  session.observe(events.events());
   paintTimed();
   paintGates();
   paintComposerTelemetry();

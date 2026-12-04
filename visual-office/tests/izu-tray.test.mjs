@@ -13,7 +13,7 @@ const skip = process.platform !== "win32" ? "WinForms requires Windows"
 
 const checks = [
   "snapshot", "lanes", "alerts", "tooltip", "icons", "state", "server-identity", "transport", "stale-20s",
-  "repo-arguments", "launcher-logs", "teardown", "browser-guard", "mini-hud",
+  "repo-arguments", "launcher-logs", "teardown", "browser-guard", "tray-palette", "mini-hud",
 ];
 
 const lockedBuild = `
@@ -63,6 +63,7 @@ for (const [shell, version] of [["pwsh", /^\d+\./], ["powershell.exe", /^5\.1\./
       assert.match(probe.output.trim(), version);
 
       build();
+      t.diagnostic(`IzuTray.exe: ${statSync(binary).size} bytes`);
       const selfTest = run(binary, ["--self-test"], 25_000);
       assert.ifError(selfTest.error);
       assert.equal(selfTest.status, 0, selfTest.output);

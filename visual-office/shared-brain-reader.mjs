@@ -290,7 +290,7 @@ export function readSharedBrain({ root = process.env.IZU_SHARED_BRAIN_ROOT || DE
  */
 export function createSharedBrainCache({ ttlMs = CACHE_MS, read = readSharedBrain, ...options } = {}) {
   let hit = null;
-  return (now = Date.now(), projects) => {
+  const cached = (now = Date.now(), projects) => {
     const key = projects ? JSON.stringify([...projects]) : "";
     if (hit && hit.key === key && now >= hit.at && now - hit.at < ttlMs) return hit.value;
     let value;
@@ -298,6 +298,8 @@ export function createSharedBrainCache({ ttlMs = CACHE_MS, read = readSharedBrai
     hit = { at: now, key, value };
     return value;
   };
+  cached.invalidate = () => { hit = null; };
+  return cached;
 }
 
 // ---------- Project discovery from BRAIN_INDEX.md (watch-only; never a runner target) ----------
@@ -368,11 +370,13 @@ export function discoverBrainProjects({ root = process.env.IZU_SHARED_BRAIN_ROOT
 /** The discovery with the same short TTL as the notes, so the 3-second poll rereads BRAIN_INDEX.md at most every 8 s. */
 export function createBrainDiscovery({ ttlMs = CACHE_MS, discover = discoverBrainProjects, ...options } = {}) {
   let hit = null;
-  return (now = Date.now()) => {
+  const cached = (now = Date.now()) => {
     if (hit && now >= hit.at && now - hit.at < ttlMs) return hit.value;
     let value;
     try { value = discover(options); } catch { value = []; }
     hit = { at: now, value: Array.isArray(value) ? value : [] };
     return hit.value;
   };
+  cached.invalidate = () => { hit = null; };
+  return cached;
 }
