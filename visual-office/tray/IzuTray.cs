@@ -309,23 +309,26 @@ internal sealed class Snapshot
             if ((kind == "model") != id.StartsWith("model-", StringComparison.Ordinal) ||
                 (kind == "parallel" && !id.StartsWith("codex-slot-", StringComparison.Ordinal))) continue;
 
-            string provider, role;
+            string actualProvider = Json.Text(data, "provider");
+            string provider = null, role;
+            bool validProvider;
             switch (kind)
             {
                 case "core":
                     provider = id == "neon" ? "antigravity" : id;
                     role = id == "neon" ? "Điều phối" : id == "claude" ? "Lead Coder" : "Backend & Audit";
+                    validProvider = actualProvider == provider;
                     break;
-                case "parallel": provider = "codex"; role = "Luồng song song"; break;
-                case "model": provider = "codex"; role = "Model động"; break;
-                case "external": provider = "external"; role = "Tác nhân ngoài"; break;
-                case "ide": provider = "cursor"; role = "IDE Agent"; break;
+                case "parallel": provider = "codex"; role = "Luồng song song"; validProvider = actualProvider == provider; break;
+                case "model": role = "Model động"; validProvider = actualProvider == "codex" || actualProvider == "antigravity"; break;
+                case "external": provider = "external"; role = "Tác nhân ngoài"; validProvider = actualProvider == provider; break;
+                case "ide": provider = "cursor"; role = "IDE Agent"; validProvider = actualProvider == provider; break;
                 default: continue;
             }
             bool running = status == "running";
             string label = SafeName(Json.Text(data, "name"), 48), shortName = SafeName(Json.Text(data, "short"), 16);
             if ((!running && status != "recent" && status != "quiet" && status != "unknown") ||
-                !Equals(Json.Get(data, "active"), running) || Json.Text(data, "provider") != provider ||
+                !Equals(Json.Get(data, "active"), running) || !validProvider ||
                 NormalizeDisplay(Json.Text(data, "role")) != role ||
                 label == null || shortName == null) continue;
             if (ide && (label != "Cursor · Agent" || shortName != "Cursor" ||
@@ -2332,6 +2335,17 @@ internal static class SelfTest
         Check(cursorSnapshot.Agents.Count == 1 && cursorSnapshot.Agents[0].Role == "cursor" &&
             cursorSnapshot.Agents[0].Label == "Cursor · Agent" && cursorSnapshot.Agents[0].Started == DateTimeOffset.Parse(start) &&
             cursorSnapshot.PartialLanes == 1, "canonical Cursor running lane and partial health");
+        var agyModel = LaneFixture("model-gemini-4-hydrogen-xhigh", "Hydrogen 4 (XHigh)", "model", "antigravity");
+        agyModel["short"] = "Hydrogen";
+        agyModel["startedAt"] = start;
+        var spoofedModel = LaneFixture("model-gemini-4-spoof", "Spoofed", "model", "claude");
+        var spoofedExternal = LaneFixture("external-agy", "Spoofed External", "external", "antigravity");
+        var agySnapshot = Snapshot.Parse(serializer.Serialize(new { projects = new {
+            ocr = new { lanes = new[] { agyModel, spoofedModel, spoofedExternal } }
+        } }), serializer);
+        Check(agySnapshot.Agents.Count == 1 && agySnapshot.Agents[0].Role == "model-gemini-4-hydrogen-xhigh" &&
+            agySnapshot.Agents[0].Label == "Hydrogen 4 (XHigh)" && agySnapshot.Agents[0].Started == DateTimeOffset.Parse(start),
+            "canonical antigravity model lane accepted and spoofed providers rejected");
         var neon = LaneFixture("neon", "Antigravity · Neon", "core", "antigravity");
         neon["role"] = "Điều phối".Normalize(NormalizationForm.FormD);
         neon["activity"] = "Đang điều phối".Normalize(NormalizationForm.FormD);

@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultActivity, parseNotification } from "./agent-activity.mjs";
-import { createAntigravityActivity, DISPATCH_LABELS, FOCUS_LABELS, segments, simpleCommandDispatch } from "./antigravity-activity.mjs";
+import { antigravityModelLane, createAntigravityActivity, DISPATCH_LABELS, FOCUS_LABELS, segments, simpleCommandDispatch } from "./antigravity-activity.mjs";
 import { ACTIVITY_LABELS, CodexActivity, MAX_SHORT_RUNS, SESSION_RECENT_MS, SHORT_RUN_MS, cleanModel, isCoreCodexModel, modelLane } from "./codex-activity.mjs";
 import { containedCursorPath, createCursorActivity } from "./cursor-activity.mjs";
 import { createProcessSensor } from "./process-sensor.mjs";
@@ -19,6 +19,7 @@ import { BRAIN_PROJECTS, createBrainDiscovery, createSharedBrainCache, safeWorks
 import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 const DEFAULT_READ_BYTES = 256 * 1024;
+const HEAD_READ_BYTES = 16 * 1024;
 const DEFAULT_ACTIVE_MS = 120000;
 const MAX_DELEGATIONS = 20;
 const MAX_SESSIONS = 5;
@@ -93,8 +94,8 @@ function detectLaunches(command, agents) {
   for (const cmd of simpleCommands(command)) {
     const dispatch = simpleCommandDispatch(cmd);
     if (dispatch?.target === "codex" && !dispatch.unidentifiedModel) target ??= "sol";
-    else if (dispatch?.agent?.model) external ??= { agent: dispatch.target, model: dispatch.agent.model };
-    target ??= DELEGATIONS.find(([, pattern]) => pattern.test(cmd))?.[0] ?? null;
+    else if (dispatch?.agent?.model) external ??= { agent: dispatch.target, model: dispatch.agent.model, ...(dispatch.agent.provider ? { provider: dispatch.agent.provider } : {}) };
+    else target ??= DELEGATIONS.find(([, pattern]) => pattern.test(cmd))?.[0] ?? null;
     const word = cmd.match(/^"([^"]*)"|^'([^']*)'|^(\S+)/);
     const head = (word?.[1] ?? word?.[2] ?? word?.[3] ?? "").split(/[\\/]/).pop().toLowerCase().replace(/\.(?:exe|cmd|ps1|bat)$/, "");
     const agent = head && agents.find((entry) => entry.commandMatch.includes(head));
@@ -532,9 +533,10 @@ function processEvidence(snapshot, id, registry, canConfirm) {
   const gone = (target, since, allowAbsence = true) => {
     if (since <= 0 || typeof target !== "string") return false;
     const coreCodex = target === "codex" || target === "sol";
-    const modelTarget = target.startsWith("model-");
+    const antigravityModel = target.startsWith("model-gemini-");
+    const modelTarget = target.startsWith("model-") && !antigravityModel;
     const group = target === "claude" ? "claude" : coreCodex || modelTarget ? "codex" : "extras";
-    if (group === "extras" && !extras.has(target)) return false;
+    if (group === "extras" && !extras.has(target) && !antigravityModel) return false;
     const matches = (item) => {
       if (item.startedAtMs && item.startedAtMs < since - CLI_SPAWN_GRACE_MS) return false;
       if (group !== "codex") return item.target === target;
@@ -695,6 +697,31 @@ export function createWorktreeCache({ ttlMs = WORKTREE_CACHE_MS, timeoutMs = GIT
   };
 }
 
+// Read only the first valid assistant/user timestamp within `HEAD_READ_BYTES` of offset 0.
+function readHeadStartMs(fd, size) {
+  try {
+    const length = Math.min(size, HEAD_READ_BYTES);
+    if (length <= 0) return 0;
+    const buffer = Buffer.alloc(length);
+    const count = readSync(fd, buffer, 0, length, 0);
+    if (count <= 0) return 0;
+    const text = buffer.toString("utf8", 0, count);
+    const lines = text.split("\n");
+    const limit = count < size && !text.endsWith("\n") ? lines.length - 1 : lines.length;
+    for (let i = 0; i < limit; i++) {
+      const line = lines[i];
+      if (!line || !line.trim()) continue;
+      let record;
+      try { record = JSON.parse(line); } catch { continue; }
+      if (!record || typeof record !== "object") continue;
+      if (record.type !== "assistant" && record.type !== "user") continue;
+      const ms = parseIsoTimestamp(record.timestamp);
+      if (Number.isFinite(ms) && ms > 0) return ms;
+    }
+  } catch { /* fall back cleanly */ }
+  return 0;
+}
+
 // Read only the last `readBytes` of a file via the low-level fs API; never the whole file.
 function readTail(file, readBytes) {
   const fd = openSync(file, "r");
@@ -705,7 +732,8 @@ function readTail(file, readBytes) {
     const length = fromStart ? size : readBytes;
     const buffer = Buffer.alloc(length);
     const count = readSync(fd, buffer, 0, length, offset);
-    return { text: buffer.toString("utf8", 0, count), fromStart, size, mtimeMs, ctimeMs, ino,
+    const headStartMs = !fromStart ? readHeadStartMs(fd, size) : 0;
+    return { text: buffer.toString("utf8", 0, count), fromStart, headStartMs, size, mtimeMs, ctimeMs, ino,
       identity: `${ino}:${birthtimeMs}`, complete: count === length };
   } finally {
     closeSync(fd);
@@ -723,8 +751,8 @@ function parsedTail(entry, { tails, readBytes, activeMs, agents, parseKey }) {
     tails.set(entry.key, hit);
     return hit;
   }
-  const { text, fromStart, size, identity, complete, ...stat } = readTail(entry.file, readBytes);
-  const parsed = { tail: parseTranscriptTail(text, { fromStart, gapMs: activeMs, agents }), fromStart, size, identity, stamp, parseKey };
+  const { text, fromStart, headStartMs, size, identity, complete, ...stat } = readTail(entry.file, readBytes);
+  const parsed = { tail: parseTranscriptTail(text, { fromStart, gapMs: activeMs, agents }), fromStart, headStartMs, size, identity, stamp, parseKey };
   // A writer can append or replace a file between stat and open. Cache only the matching complete read.
   if (complete && tailStamp({ size, ...stat }, readBytes) === stamp) {
     tails.set(entry.key, parsed);
@@ -823,12 +851,11 @@ function watchProject(id, paths, claudeHome, { now, activeMs, readBytes, caseIns
     failed.add("agents");
   }
   run.sessions = codexWithProcesses(run.sessions, processes);
-  const claudeCli = processes?.live.claude?.reduce((best, proc) => !best || proc.startedAtMs > best.startedAtMs ? proc : best, null);
+  const liveClaude = processes?.live.claude ?? [];
+  const claudeCli = liveClaude.reduce((best, proc) => !best || proc.startedAtMs > best.startedAtMs ? proc : best, null);
   const claudeExits = processes?.exits.claude ?? [];
   const claudeExit = claudeExits.reduce((last, proc) => Math.max(last, proc.exitedAtMs), 0);
-  let newestTurn;
-  let newestTurnMs = 0;
-  let newestSessionStartedMs = 0;
+  const sessionStates = [];
 
   project.claude.sessions = files.length;
   if (files.length) {
@@ -843,40 +870,42 @@ function watchProject(id, paths, claudeHome, { now, activeMs, readBytes, caseIns
     const { file, key: fileKey, mtimeMs: mtime } = entry;
     const sessionActive = now - mtime <= activeMs;
     let parsed;
+    let sessionFresh = false;
     try {
-      const { tail, fromStart, size, identity } = parsedTail(entry, { tails, readBytes, activeMs, agents, parseKey });
+      const { tail, fromStart, headStartMs, size, identity } = parsedTail(entry, { tails, readBytes, activeMs, agents, parseKey });
       const last = timestampMs(tail.lastTimestamp);
-      const matchesCliStart = !claudeCli || last >= claudeCli.startedAtMs;
-      if (file === files[0].file) {
-        newestTurn = tail.turnOpen;
-        newestTurnMs = tail.turnEvidenceMs;
-        if (newestTurn === false && tail.shortRuns.at(-1)?.endedMs === newestTurnMs) run.claudeShortEnd = newestTurnMs;
-        if (fromStart) newestSessionStartedMs = tail.firstTimestampMs;
-      }
-      // Files are newest first: the first model seen names the current Claude model.
-      if (!run.claudeModel && tail.model && matchesCliStart) run.claudeModel = tail.model;
+      sessionFresh = sessionActive && (last > 0 ? now - last <= activeMs : true);
+      const turnOpen = tail.turnOpen;
+      const turnMs = tail.turnEvidenceMs;
+      const sessionStartedMs = (fromStart ? tail.firstTimestampMs : headStartMs) || tail.firstTimestampMs || 0;
+      const sessionExited = sessionStartedMs > 0 && claudeExits.some((proc) =>
+        proc.startedAtMs > 0 && sessionStartedMs >= proc.startedAtMs &&
+        sessionStartedMs - proc.startedAtMs <= CLI_SPAWN_GRACE_MS && turnMs <= proc.exitedAtMs);
       for (const launch of tail.externals) {
         const startedMs = timestampMs(launch.startedAt);
         const endedMs = timestampMs(launch.endedAt);
         // A launch without an end runs while its session writes; a background launch is never more than "recent" after that.
-        if (startedMs > 0) run.externals.push({ agent: launch.agent, model: launch.model, running: sessionActive && !endedMs,
-          startedMs, endedMs, lastMs: Math.max(startedMs, endedMs, !endedMs && sessionActive ? mtime : 0) });
+        if (startedMs > 0) run.externals.push({ agent: launch.agent, model: launch.model, provider: launch.provider,
+          running: sessionFresh && !endedMs,
+          startedMs, endedMs, lastMs: Math.max(startedMs, endedMs, !endedMs && sessionFresh ? mtime : 0) });
       }
-      if (sessionActive) {
+      let startedAt = null;
+      if (sessionFresh) {
         const key = `${id}\0${fileKey}`;
         const previous = runStarts.get(key);
-        let startedAt = tail.runStartedAt;
+        startedAt = tail.runStartedAt;
         // Join a truncated tail to previously verified evidence only when it still overlaps or follows within the run gap.
         if (!startedAt && !fromStart && previous?.identity === identity && size >= previous.size &&
             tail.firstTimestampMs > 0 && tail.firstTimestampMs - previous.last <= activeMs && last >= previous.last && now - last <= activeMs) {
           startedAt = previous.startedAt;
         }
         if (startedAt) activeStarts.set(key, { startedAt, last, size, identity });
-        // Files are newest first, so the first active session is the one the activity label describes.
-        if (!run.claude && (!useSensor || (file === files[0].file && matchesCliStart))) {
-          run.claude = { tool: tail.lastTool, startedAt, truncated: !fromStart };
-        }
       }
+      sessionStates.push({
+        file, mtime, sessionActive, sessionFresh, last, fromStart, sessionStartedMs, turnOpen, turnMs, sessionExited,
+        model: tail.model, lastTool: tail.lastTool, startedAt,
+        shortEnd: turnOpen === false && tail.shortRuns.at(-1)?.endedMs === turnMs ? turnMs : 0,
+      });
       for (const item of tail.shortRuns) noteShortRun("claude", fileKey, "claude", item);
       // The ledger can settle a launch using observations outside the cached tail.
       parsed = ledger.reconcile(id, file, { ...tail, delegations: tail.delegations.map((item) => ({ ...item })) }, now).delegations;
@@ -887,7 +916,7 @@ function watchProject(id, paths, claudeHome, { now, activeMs, readBytes, caseIns
     for (const delegation of parsed) {
       // A dangling foreground tool_use whose session stopped updating is not "running" anymore; a background launch
       // is judged by its own evidence and kept as "launched, outcome unknown" (see settleLiveness).
-      const liveness = settleLiveness(delegation, now, activeMs, sessionActive);
+      const liveness = settleLiveness(delegation, now, activeMs, sessionFresh);
       const effective = settleProcessDelegation(liveness, processes);
       const { taskId: _taskId, evidenceMs: _evidenceMs, audit: _audit, ...visible } = effective;
       if (effective.target === "sol" && effective.state === "running" && timestampMs(effective.startedAt) >= timestampMs(run.sol?.startedAt)) {
@@ -897,25 +926,59 @@ function watchProject(id, paths, claudeHome, { now, activeMs, readBytes, caseIns
       everySeen.push({ file, delegation: liveness });
     }
   }
+  const sessionMatchesProc = (s, proc) =>
+    s.sessionStartedMs > 0 && proc.startedAtMs > 0 &&
+    s.sessionStartedMs >= proc.startedAtMs &&
+    s.sessionStartedMs - proc.startedAtMs <= CLI_SPAWN_GRACE_MS;
+
+  const activeProcs = processes ? liveClaude.filter((proc) => !sessionStates.some((s) =>
+    s.turnOpen === false && s.turnMs > 0 && s.turnMs >= proc.startedAtMs &&
+    processes.checkedAt <= s.turnMs && sessionMatchesProc(s, proc))) : [];
+  const activeCli = activeProcs.reduce((best, proc) => !best || proc.startedAtMs > best.startedAtMs ? proc : best, null);
+  const claudeCliRunning = Boolean(activeCli);
+
+  const openDesktopSessions = sessionStates.filter((s) => s.sessionFresh && s.turnOpen === true && !s.sessionExited);
+  const anyOpenDesktopTurn = openDesktopSessions.length > 0;
+  const anyActiveUnclosed = sessionStates.some((s) =>
+    s.sessionFresh && !s.sessionExited && s.turnOpen !== false &&
+    (s.turnOpen === true || s.last > 0 || !s.fromStart));
+
+  const cliMatched = activeCli
+    ? sessionStates.filter((s) => s.sessionActive && s.last >= activeCli.startedAtMs &&
+        !(s.sessionStartedMs > 0 && s.sessionStartedMs < activeCli.startedAtMs && s.turnOpen === false))
+    : [];
+  const pickedRun =
+    cliMatched.find((s) => s.turnOpen === true && !s.sessionExited) ??
+    cliMatched[0] ??
+    openDesktopSessions[0] ??
+    (!useSensor ? sessionStates.find((s) => s.sessionFresh && !s.sessionExited) : null);
+
+  if (pickedRun) {
+    run.claude = { tool: pickedRun.lastTool, startedAt: pickedRun.startedAt, truncated: !pickedRun.fromStart };
+  }
+  const modelSource =
+    pickedRun?.model ? pickedRun
+    : activeCli
+      ? cliMatched.find((s) => s.model)
+      : openDesktopSessions.find((s) => s.model) ?? sessionStates.find((s) => s.model);
+  if (modelSource?.model) run.claudeModel = modelSource.model;
+  run.claudeShortEnd = sessionStates.reduce((latest, s) => Math.max(latest, s.shortEnd), 0);
+
   // A project can contain both a Desktop transcript and an independent headless process.
-  const newestTurnExited = newestSessionStartedMs > 0 && claudeExits.some((proc) =>
-    proc.startedAtMs > 0 && newestSessionStartedMs >= proc.startedAtMs &&
-    newestSessionStartedMs - proc.startedAtMs <= CLI_SPAWN_GRACE_MS && newestTurnMs <= proc.exitedAtMs);
-  run.claudeDesktop = project.claude.active && newestTurn === true && !newestTurnExited;
+  run.claudeDesktop = project.claude.active && anyOpenDesktopTurn;
   if (processes) {
-    // A cached process sample predating the turn end cannot keep that turn running.
-    const claudeCliRunning = claudeCli && !(newestTurn === false && newestTurnMs > 0 &&
-      claudeCli.startedAtMs <= newestTurnMs && !(processes.checkedAt > newestTurnMs));
     project.claude.active = Boolean(claudeCliRunning || run.claudeDesktop ||
-      (!claudeExit && newestTurn !== false && !processes.canConfirm("claude") && project.claude.active));
+      (!claudeExit && anyActiveUnclosed && !processes.canConfirm("claude") && project.claude.active));
     const activityMs = Math.max(timestampMs(project.claude.lastActivity), claudeCli?.startedAtMs ?? 0, claudeExit);
     if (activityMs > 0) project.claude.lastActivity = new Date(activityMs).toISOString();
     if (claudeCliRunning) {
       run.claude ??= {};
-      run.claude.startedAt ??= claudeCli.startedAtMs > 0 ? new Date(claudeCli.startedAtMs).toISOString() : null;
-      run.claudeModel ??= claudeCli.model;
+      run.claude.startedAt ??= activeCli.startedAtMs > 0 ? new Date(activeCli.startedAtMs).toISOString() : null;
+      run.claudeModel ??= activeCli.model;
     }
-  } else if (newestTurn === false) project.claude.active = false;
+  } else if (!anyOpenDesktopTurn && sessionStates.some((s) => s.sessionActive) && !anyActiveUnclosed) {
+    project.claude.active = false;
+  }
   run.claudeExitedAt = !project.claude.active ? claudeExit : 0;
   // Keyed by transcript home as well as project, so a different Claude home never inherits another home's summary.
   const latest = ledger.latest(`${pathIdentity(claudeHome, caseInsensitive)}\0${id}`, everySeen, now, activeMs);
@@ -1102,7 +1165,12 @@ function projectLanes(project, registry, { neonReadFailed, cursorPartial, regist
     } else if (id.startsWith("codex-slot-") && !registry.some((agent) => agent.id === id)) {
       lanes.push(lane({ ...PROVIDER_ADAPTERS.codex.parallel, id, name, short }, extra, { partial: agentsFailed || sensorPartial.codex }));
     } else if (id.startsWith("model-")) {
-      lanes.push(lane({ ...PROVIDER_ADAPTERS.codex.model, id, name, short }, extra, { partial: workersPartial || sensorPartial.codex }));
+      const isAntigravity = Boolean(antigravityModelLane(extra.model));
+      const descriptor = isAntigravity ? PROVIDER_ADAPTERS.antigravity.model : PROVIDER_ADAPTERS.codex.model;
+      const partial = isAntigravity
+        ? sensorPartial.extras || neonReadFailed || neon.partial === true
+        : workersPartial || sensorPartial.codex;
+      lanes.push(lane({ ...descriptor, id, name, short }, extra, { partial }));
     } else {
       lanes.push(lane({ ...PROVIDER_ADAPTERS.external.lane, id, name, short }, extra,
         { partial: registryPartial || transcriptsFailed || sensorPartial.extras || neonReadFailed || neon.partial === true }));
@@ -1148,16 +1216,20 @@ function extraRoles({ sessions, coreRunning, dispatch, externals, agents, now, a
     }
   }
   const registry = new Map(agents.map((agent) => [agent.id, agent]));
+  const resolveExtraProc = (proc) => registry.get(proc.target) ??
+    (typeof proc.target === "string" && proc.target.startsWith("model-") ? antigravityModelLane(proc.model) : null);
   for (const proc of processes?.live.extras ?? []) {
-    const identity = registry.get(proc.target);
-    if (identity) touch(lane(identity), { running: true, startedMs: proc.startedAtMs });
+    const identity = resolveExtraProc(proc);
+    if (identity && identity.id === proc.target) touch(lane(identity), { running: true, startedMs: proc.startedAtMs });
   }
   for (const proc of processes?.exits.extras ?? []) {
-    const identity = registry.get(proc.target);
-    if (identity) touch(lane(identity), { running: false, lastMs: proc.exitedAtMs });
+    const identity = resolveExtraProc(proc);
+    if (identity && identity.id === proc.target) touch(lane(identity), { running: false, lastMs: proc.exitedAtMs });
   }
   if (dispatch?.agent && typeof dispatch.agent.id === "string" && dispatch.agent.id === dispatch.target) {
-    const identity = registry.get(dispatch.target) ?? (dispatch.target.startsWith("model-") ? modelLane(dispatch.agent.model) : null);
+    const identity = registry.get(dispatch.target) ?? (dispatch.target.startsWith("model-")
+      ? (dispatch.agent.provider === "antigravity" ? antigravityModelLane(dispatch.agent.model) : modelLane(dispatch.agent.model))
+      : null);
     const at = timestampMs(dispatch.launchedAt);
     if (identity && identity.id === dispatch.target && at > 0) {
       const entry = lane(identity);
@@ -1167,7 +1239,8 @@ function extraRoles({ sessions, coreRunning, dispatch, externals, agents, now, a
     }
   }
   for (const launch of externals) {
-    const identity = registry.get(launch.agent) ?? modelLane(launch.model);
+    const identity = registry.get(launch.agent) ??
+      (launch.provider === "antigravity" ? antigravityModelLane(launch.model) : modelLane(launch.model));
     if (!identity) continue;
     const entry = lane(identity);
     entry.launchMs = Math.max(entry.launchMs, launch.startedMs);

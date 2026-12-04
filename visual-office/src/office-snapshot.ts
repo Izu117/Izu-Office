@@ -189,6 +189,7 @@ const DYNAMIC_LANES = {
   external: { provider: "external", role: "Tác nhân ngoài" },
   ide: { provider: "cursor", role: "IDE Agent" },
 } as const;
+const MODEL_PROVIDERS = new Set<Lane["provider"]>(["codex", "antigravity"]);
 const LANE_STATUSES: readonly Lane["status"][] = ["running", "recent", "quiet", "unknown"];
 
 function laneRecord(value: unknown): Record<string, unknown> | null {
@@ -231,7 +232,10 @@ function canonicalLane(value: unknown): Lane | null {
   const kind = v.kind as Lane["kind"], status = v.status as Lane["status"];
   const expected = kind === "core" && Object.hasOwn(CORE_LANES, id) ? CORE_LANES[id as keyof typeof CORE_LANES]
     : isExtraId(id) && Object.hasOwn(DYNAMIC_LANES, kind) ? DYNAMIC_LANES[kind as keyof typeof DYNAMIC_LANES] : null;
-  if (!expected || v.provider !== expected.provider || nfc(v.role) !== expected.role || !LANE_STATUSES.includes(status) || (status === "running") !== active) return null;
+  const providerValid = expected && (kind === "model"
+    ? typeof v.provider === "string" && MODEL_PROVIDERS.has(v.provider as Lane["provider"])
+    : v.provider === expected.provider);
+  if (!expected || !providerValid || nfc(v.role) !== expected.role || !LANE_STATUSES.includes(status) || (status === "running") !== active) return null;
   if ((kind === "model") !== id.startsWith("model-") || (kind === "parallel" && !id.startsWith("codex-slot-"))) return null;
   const name = laneText(nfc(v.name), 48), short = laneText(nfc(v.short), 16);
   if (!name || !short) return null;
@@ -242,7 +246,8 @@ function canonicalLane(value: unknown): Lane | null {
   const last = roleTime(v.lastActivity);
   const workers = v.workers;
   const dispatch = id === "neon" ? canonicalDispatch(v.dispatch) : undefined;
-  return { id, kind, provider: expected.provider, name, short, role: expected.role, status, active,
+  const provider = (kind === "model" ? v.provider : expected.provider) as Lane["provider"];
+  return { id, kind, provider, name, short, role: expected.role, status, active,
     ...((id === "claude" || id === "codex") && typeof workers === "number" && Number.isInteger(workers) && workers >= 0 && workers <= MAX_ROLE_WORKERS ? { workers } : {}),
     ...(kind !== "ide" ? optionalModel(v.model) : {}),
     ...(activity && (WORKER_ACTIVITIES.includes(activity) || (kind !== "ide" && NEON_FOCUS.includes(activity))) ? { activity } : {}),

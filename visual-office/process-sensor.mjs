@@ -2,6 +2,7 @@
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { win32 } from "node:path";
+import { GEMINI_MODEL, antigravityModelLane, isCoreAntigravityModel } from "./antigravity-activity.mjs";
 import { createWorkspaceMatcher, fileUriPath } from "./cursor-activity.mjs";
 import { cleanModel } from "./src/model-name.mjs";
 
@@ -13,10 +14,12 @@ const EXIT_TTL_MS = 15 * 60 * 1000;
 const LOCATION_FLAGS = new Set(["-C", "--cd", "--add-dir", "--project-config-root"]);
 const VALUE_FLAGS = new Set(["-m", "--model", "--input-format", "--output-format", "-c", "--config",
   "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "-i", "--image", "--enable", "--disable",
-  "--settings", "--permission-mode", "--resume", "--session-id", "--effort"]);
+  "--settings", "--permission-mode", "--resume", "--session-id", "--effort",
+  "--mode", "--print-timeout", "--project", "--agent", "--conversation", "--log-file", "--json-schema"]);
 const UTILITY_FLAGS = new Set(["-h", "--help", "-V", "-v", "--version"]);
 const CODEX_UTILITIES = new Set(["help", "login", "logout", "mcp", "mcp-server", "app-server", "exec-server", "completion", "features", "debug"]);
 const CURSOR_UTILITIES = new Set(["help", "login", "logout", "status", "mcp", "models", "update", "upgrade", "version", "acp"]);
+const AGY_UTILITIES = new Set(["models", "help", "login", "logout", "version", "update"]);
 const IDE_UTILITIES = new Set([...UTILITY_FLAGS, "--status", "--list-extensions", "--install-extension", "--uninstall-extension", "--update-extensions"]);
 const IDE_SWITCHES = new Set(["-n", "--new-window", "-r", "--reuse-window", "-w", "--wait", "--disable-extensions", "--verbose"]);
 const IDE_PATH_OPTIONS = new Map([["--user-data-dir", 1], ["--extensions-dir", 1], ["--profile", 1],
@@ -60,7 +63,7 @@ function argv(command) {
 
 function parseArgs(args, cli) {
   const dirs = [];
-  const modelFamily = cli === "claude" ? CLAUDE_MODEL : cli === "codex" ? CODEX_MODEL : null;
+  const modelFamily = cli === "claude" ? CLAUDE_MODEL : cli === "codex" ? CODEX_MODEL : cli === "agy" ? GEMINI_MODEL : null;
   let cwd, subcommand, model = null, print = false, stream = false, utility = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -75,7 +78,8 @@ function parseArgs(args, cli) {
       if (flag === "-C" || flag === "--cd" || cursorWorkspace) cwd = value;
       else if (cli !== "cursor-agent" && LOCATION_FLAGS.has(flag) && value) dirs.push(value);
       if (flag === "-m" || flag === "--model") {
-        model = typeof value === "string" && modelFamily?.test(value) ? cleanModel(value.toLowerCase()) : null;
+        const cleaned = typeof value === "string" && modelFamily?.test(value) ? cleanModel(value.toLowerCase()) : null;
+        model = cli === "agy" && cleaned && !isCoreAntigravityModel(cleaned) && !antigravityModelLane(cleaned) ? null : cleaned;
       }
       if (flag === "--input-format" && value === "stream-json") stream = true;
     } else if (!arg.startsWith("-")) {
@@ -213,7 +217,9 @@ function classifySample(records, { roots = new Map(), agents = [], isDirectory =
     if (cli !== "claude" && cli !== "codex" && !cursor && !extra) continue;
     const options = parseArgs(shim ? args.slice(script + 1) : args, cli);
     if (options.utility || (cli === "claude" && options.stream) ||
-        (cli === "codex" && CODEX_UTILITIES.has(options.subcommand)) || (cursor && CURSOR_UTILITIES.has(options.subcommand))) continue;
+        (cli === "codex" && CODEX_UTILITIES.has(options.subcommand)) ||
+        (cursor && CURSOR_UTILITIES.has(options.subcommand)) ||
+        (cli === "agy" && !options.print && AGY_UTILITIES.has(options.subcommand?.toLowerCase()))) continue;
 
     const parents = [];
     const seen = new Set([pid]);
@@ -230,9 +236,11 @@ function classifySample(records, { roots = new Map(), agents = [], isDirectory =
     }
     if (cli === "claude" && desktopTab) continue;
     // Explicit cwd is authoritative. Positional arguments may be prompt text.
-    let project = options.cwd ? projectOf([options.cwd], cursor) : projectOf(options.dirs, cursor);
+    let project = options.cwd ? projectOf([options.cwd], cursor)
+      : cli === "agy" ? (options.dirs.length === 1 ? projectOf(options.dirs, cursor) : null)
+      : projectOf(options.dirs, cursor);
     for (const parent of parents) {
-      if (project !== null) break;
+      if (project !== null || (cli === "agy" && options.dirs.length > 0)) break;
       if (!SHELLS.includes(baseName(parent.Name))) continue;
       let paths = shellPaths(parent.CommandLine, cli);
       if (options.cwd) {
@@ -241,10 +249,11 @@ function classifySample(records, { roots = new Map(), agents = [], isDirectory =
       }
       project = projectOf(paths, cursor);
     }
-    const mode = ((cli === "claude" || cursor) && options.print) || (cursor && options.subcommand === "exec") ? "headless"
+    const agyLane = cli === "agy" && options.model && !isCoreAntigravityModel(options.model) ? antigravityModelLane(options.model) : null;
+    const mode = ((cli === "claude" || cursor || cli === "agy") && options.print) || (cursor && options.subcommand === "exec") ? "headless"
       : cli === "codex" && ["exec", "e"].includes(options.subcommand) ? "exec" : "cli";
     candidates.set(pid, { project, shim, parentPid: parents[0]?.ProcessId, group: cursor ? "cursor" : extra ? "extras" : cli,
-      process: { target: cursor ? "cursor" : extra ?? cli, mode, model: options.model, startedAtMs, pid } });
+      process: { target: cursor ? "cursor" : agyLane ? agyLane.id : extra ?? cli, mode, model: options.model, startedAtMs, pid } });
   }
   for (const candidate of [...candidates.values()]) {
     if (candidate.shim || candidate.group !== "codex") continue;

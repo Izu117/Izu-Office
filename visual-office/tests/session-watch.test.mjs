@@ -1008,3 +1008,117 @@ test("R3: a running worker from a healthy source stays visible while another sou
   assert.equal(mixed.cotk.delegations, null, "the failed source count is unknown");
   assert.equal(mixed.hoc.state, "quiet");
 });
+
+test("two sessions in one project: an older open session stays active and drives pickedRun when the newest session is closed", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "izu-watch-two-sessions-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const now = Date.parse("2026-12-04T09:00:00Z");
+  const openRecords = [
+    { type: "user", timestamp: iso(now - 8000), message: { content: "open prompt" } },
+    { type: "assistant", timestamp: iso(now - 2000), message: { model: "claude-opus-4-6", stop_reason: "tool_use", content: [{ type: "tool_use", id: "open-1", name: "Edit", input: { file_path: "a.ts" } }] } },
+  ];
+  const closedRecords = [
+    { type: "user", timestamp: iso(now - 5000), message: { content: "closed prompt" } },
+    { type: "assistant", timestamp: iso(now - 4000), message: { model: "claude-sonnet-4-6", content: [{ type: "tool_use", id: "closed-1", name: "Read", input: { file_path: "b.ts" } }] } },
+    { type: "assistant", timestamp: iso(now - 500), message: { model: "claude-sonnet-4-6", stop_reason: "end_turn", content: [{ type: "text", text: "done" }] } },
+  ];
+  sidecar(home, "cotk-project", "newest-closed.jsonl", closedRecords, now - 500);
+  sidecar(home, "wt/cotk-feature", "active-open.jsonl", openRecords, now - 2000);
+
+  const listWorktrees = registered({ "cotk-project": ["wt/cotk-feature"] });
+  const processSensor = {
+    read: ({ now: checkedAt }) => ({ available: true, stale: false, checkedAt, byProject: new Map(), seenExit: new Map() }),
+    canConfirm: () => true,
+  };
+  for (const sensor of [null, processSensor]) {
+    const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now, listWorktrees, processSensor: sensor });
+    const cotk = out.projects.cotk;
+    assert.equal(cotk.claude.active, true);
+    assert.equal(cotk.roles.claude.active, true);
+    assert.equal(cotk.roles.claude.activity, "Đang sửa mã");
+    assert.equal(cotk.roles.claude.model, "claude-opus-4-6");
+    assert.equal(cotk.roles.claude.startedAt, iso(now - 8000));
+  }
+});
+
+test("an idle Desktop transcript with a stale open turn stays inactive when cost-state metadata bumps mtime", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "izu-watch-stale-mtime-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const now = Date.parse("2026-12-04T09:00:00Z");
+  const staleAt = now - 2 * 24 * 60 * 60 * 1000;
+  writeTranscript(home, "cotk-project", [
+    { type: "user", timestamp: iso(staleAt - 2000), message: { content: "old prompt" } },
+    { type: "assistant", timestamp: iso(staleAt), message: { model: "claude-opus-4-6", stop_reason: "tool_use", content: [{ type: "tool_use", id: "stale-edit", name: "Edit", input: { file_path: "a.ts" } }] } },
+    { type: "assistant", timestamp: iso(staleAt), message: { content: [{ type: "tool_use", id: "stale-fg", name: "Bash", input: { command: "codex exec go" } }] } },
+    { type: "cost-state", timestamp: iso(now) },
+    { type: "bridge-session", timestamp: iso(now) },
+    { type: "last-prompt", timestamp: iso(now) },
+  ], now);
+
+  const sensors = [
+    null,
+    { read: ({ now: checkedAt }) => ({ available: true, stale: false, checkedAt, byProject: new Map(), seenExit: new Map() }), canConfirm: () => true },
+    { read: ({ now: checkedAt }) => ({ available: true, stale: false, checkedAt, byProject: new Map(), seenExit: new Map() }), canConfirm: () => false },
+  ];
+  for (const processSensor of sensors) {
+    const out = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now, listWorktrees: () => [], processSensor });
+    const cotk = out.projects.cotk;
+    const expectedStatus = processSensor?.canConfirm?.() === false ? "unknown" : "recent";
+    assert.equal(cotk.claude.active, false);
+    assert.equal(cotk.roles.claude.active, false);
+    assert.equal(cotk.roles.claude.startedAt, undefined);
+    assert.equal(cotk.lanes.find((l) => l.id === "claude").status, expectedStatus);
+    assert.notEqual(officeSnapshot(out, now).desks.cotk.state, "running");
+  }
+});
+
+test("headless >256 KiB transcript settles on exit via head start time and older >256 KiB closed session cannot steal cliMatched", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "izu-watch-large-headless-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const start = Date.parse("2026-12-04T09:00:00Z");
+  const proc = { target: "claude", mode: "headless", model: "claude-opus-4-6", pid: 42, startedAtMs: start, exitedAtMs: start + 30_000 };
+  let live = [proc];
+  let exits = [];
+  const processSensor = {
+    read: ({ now }) => ({ available: true, stale: false, checkedAt: now, byProject: new Map([["izu", { claude: live }]]), seenExit: new Map([["izu", { claude: exits }]]) }),
+    canConfirm: () => true,
+  };
+  // Head record at start + 100ms, followed by >256 KiB of records pushing tail.firstTimestampMs far past CLI_SPAWN_GRACE_MS.
+  const padChunk = "p".repeat(4096);
+  const bigRecords = [{ type: "user", timestamp: iso(start + 100), message: { content: "start prompt" } }];
+  for (let i = 0; i < 70; i++) {
+    bigRecords.push({ type: "assistant", timestamp: iso(start + 3000 + i * 200), message: { model: "claude-opus-4-6", content: [{ type: "text", text: padChunk }] } });
+  }
+  bigRecords.push({ type: "assistant", timestamp: iso(start + 25_000), message: { model: "claude-opus-4-6", stop_reason: "tool_use", content: [{ type: "tool_use", id: "open-big", name: "Edit", input: { file_path: "x.ts" } }] } });
+  const bigFile = sidecar(home, "test", "headless-big.jsonl", bigRecords, start + 25_000);
+
+  const poll = (now) => watchProjects({ roots: new Map([["izu", "test"]]), claudeHome: home, activity: new AgentActivity(), listWorktrees: () => [], now, processSensor }).projects.izu;
+  const whileLive = poll(start + 26_000);
+  assert.equal(whileLive.claude.active, true);
+  assert.equal(whileLive.lanes.find((l) => l.id === "claude").status, "running");
+
+  live = [];
+  exits = [proc];
+  const afterExit = poll(start + 30_000);
+  assert.equal(afterExit.claude.active, false);
+  assert.equal(afterExit.roles.claude.active, false);
+  assert.equal(afterExit.lanes.find((l) => l.id === "claude").status, "recent");
+
+  // An older >256 KiB finished session must not steal pickedRun from a newly spawned activeCli.
+  rmSync(bigFile);
+  const oldStart = start - 600_000;
+  const oldClosed = [{ type: "user", timestamp: iso(oldStart), message: { content: "older session" } }];
+  for (let i = 0; i < 70; i++) {
+    oldClosed.push({ type: "assistant", timestamp: iso(oldStart + 5000 + i * 100), message: { model: "claude-sonnet-4-6", content: [{ type: "text", text: padChunk }] } });
+  }
+  oldClosed.push({ type: "assistant", timestamp: iso(start + 31_000), message: { model: "claude-sonnet-4-6", stop_reason: "end_turn", content: [{ type: "tool_use", id: "old-read", name: "Read", input: { file_path: "y.ts" } }] } });
+  sidecar(home, "test", "old-closed-big.jsonl", oldClosed, start + 31_000);
+
+  const nextCli = { target: "claude", mode: "headless", model: "claude-opus-4-6", pid: 43, startedAtMs: start + 30_500 };
+  live = [nextCli];
+  exits = [];
+  const nextActive = poll(start + 31_500);
+  assert.equal(nextActive.roles.claude.active, true);
+  assert.equal(nextActive.roles.claude.model, "claude-opus-4-6");
+  assert.equal(nextActive.roles.claude.startedAt, iso(start + 30_500));
+});

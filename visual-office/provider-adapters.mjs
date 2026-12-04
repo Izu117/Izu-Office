@@ -2,9 +2,12 @@
 const descriptor = (provider, kind, role, identity = {}) => Object.freeze({ provider, kind, role, ...identity });
 
 export const PROVIDER_ADAPTERS = Object.freeze({
-  antigravity: Object.freeze({ core: descriptor("antigravity", "core", "Điều phối", {
-    id: "neon", name: "Antigravity · Neon", short: "Neon",
-  }) }),
+  antigravity: Object.freeze({
+    core: descriptor("antigravity", "core", "Điều phối", {
+      id: "neon", name: "Antigravity · Neon", short: "Neon",
+    }),
+    model: descriptor("antigravity", "model", "Model động"),
+  }),
   claude: Object.freeze({ core: descriptor("claude", "core", "Lead Coder", { id: "claude" }) }),
   codex: Object.freeze({
     core: descriptor("codex", "core", "Backend & Audit", { id: "codex", name: "Codex · gpt-6.2-sol", short: "Codex" }),

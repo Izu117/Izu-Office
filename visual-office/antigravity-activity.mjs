@@ -8,10 +8,11 @@ import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from 
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 import { isCoreCodexModel, modelLane } from "./codex-activity.mjs";
+import { cleanModel } from "./src/model-name.mjs";
 import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 export const DEFAULT_ANTIGRAVITY_ROOT = join(homedir(), ".gemini", "antigravity");
-const MAX_FILES = 8;
+const MAX_FILES = 20;
 const TAIL_BYTES = 64 * 1024;
 // A raw line longer than this is dropped before JSON.parse (write_file bodies and the like), so parsing stays linear.
 export const MAX_LINE = 16384;
@@ -34,8 +35,54 @@ const PATH_STOP = /["'`|;,()[\]<>&\r\n]/;
 const LOCATION = new Set(["cd", "chdir", "sl", "set-location", "pushd", "push-location"]);
 const WRAPPERS = new Set(["timeout", "nohup", "time", "command", "exec", "start"]);
 const HELP_FLAGS = new Set(["--version", "-v", "-V", "--help", "-h"]);
+export const GEMINI_MODEL = /^gemini-\d+(?:\.\d+)*-[a-z0-9._-]+$/i;
+const AGY_UTILITIES = new Set(["models", "help", "login", "logout", "version", "update"]);
+const AGY_VALUE_FLAGS = new Set([
+  "-m", "--model", "--mode", "--print-timeout", "--project", "--agent", "--conversation",
+  "--log-file", "--json-schema", "--output-format", "--input-format", "--add-dir", "--effort",
+]);
+const LANE_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} ._·+()-]*$/u;
+const EXTRA_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
+const SECRET_PART = /^(?:(?:AKIA|ASIA|AIDA|AROA)[A-Z0-9]{12,}|(?:sk|pk|rk|gh[pousr]|xox[abprs]|akia)[_-].*)$/i;
+const OVERSIZED_TYPE = /(?<!\\)"type"\s*:\s*"([A-Za-z0-9_]{1,40})"/;
+const OVERSIZED_CREATED_AT = /(?<!\\)"created_at"\s*:\s*"([^"\\]{1,64})"/;
+const HEADER_SLICE = 2048;
+const TAIL_SLICE = 512;
 // Codex options that take a value, so the value is never mistaken for the subcommand.
 const CODEX_VALUE_FLAGS = new Set(["-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "-i", "--image"]);
+
+/** Core Antigravity (Neon) models: absent or an explicit neon model name. */
+export const isCoreAntigravityModel = (model) =>
+  !model || /^(?:antigravity-)?neon$/i.test(model) || /^gemini-\d+(?:\.\d+)*-neon(?:$|-)/i.test(model);
+
+function formatEffort(tier) {
+  const lower = tier.toLowerCase();
+  if (lower === "xhigh") return "XHigh";
+  if (lower === "xlow") return "XLow";
+  return lower[0].toUpperCase() + lower.slice(1);
+}
+
+/**
+ * A dynamic flow-map lane for an allowlisted non-Neon Gemini/Antigravity model (`gemini-4-hydrogen-xhigh`, ...).
+ * Returns null for invalid or secret-shaped inputs.
+ */
+export function antigravityModelLane(value) {
+  const model = cleanModel(value);
+  if (!model || !GEMINI_MODEL.test(model)) return null;
+  if (model.split(/[-_.]+/).some((part) => SECRET_PART.test(part))) return null;
+  if (/(?:^|[-_.])(?:sk|pk|rk|gh[pousr]|xox[abprs]|akia)[-_][a-z0-9]/i.test(model)) return null;
+  const slug = model.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 33).replace(/-+$/, "");
+  const id = "model-" + slug;
+  if (!EXTRA_ID.test(id)) return null;
+  const named = /^gemini-(\d+(?:\.\d+)*)-([a-z]+)(?:-([a-z]+))?$/i.exec(model);
+  const word = named ? named[2][0].toUpperCase() + named[2].slice(1).toLowerCase() : null;
+  const tier = named?.[3] ? ` (${formatEffort(named[3])})` : "";
+  const short = (word ?? model.replace(/^gemini-/i, "")).slice(0, 16);
+  const name = (word ? `${word} ${named[1]}${tier}` : `Gemini · ${short}`).slice(0, 48);
+  const label = `Giao việc ${short}`;
+  if (!LANE_TEXT.test(short) || !LANE_TEXT.test(name) || !LANE_TEXT.test(label.slice(10))) return null;
+  return { id, name, short, role: "Model động", provider: "antigravity", model, label };
+}
 
 /** Canonical Windows form: one separator per run (JSON-escaped "\\\\" too), `..` resolved, no trailing slash, lower case. */
 const canon = (path) => {
@@ -165,16 +212,41 @@ function commandWords(list) {
  * gpt-6.2-sol targets that model's dynamic lane (modelLane): its fixed id and label, never the raw argument text.
  */
 function dispatchOf(list, agents = []) {
-  const base = list[0].split(/[\\/]/).pop().toLowerCase().replace(/\.(?:exe|cmd|ps1)$/, "");
+  const base = list[0].split(/[\\/]/).pop().toLowerCase().replace(/\.(?:exe|cmd|ps1|bat)$/, "");
   const stop = list.indexOf("--", 1);
   const args = list.slice(1, stop === -1 ? list.length : stop);
-  if (base !== "claude" && base !== "codex") {
+  if (base !== "claude" && base !== "codex" && base !== "agy") {
     const agent = agents.find((entry) => entry.commandMatch.includes(base));
     if (!agent || args.some((arg) => HELP_FLAGS.has(arg))) return null;
     return { target: agent.id, label: "Giao việc " + agent.short, dir: null, agent: { id: agent.id, name: agent.name, short: agent.short, role: agent.role } };
   }
   if (args.some((arg) => HELP_FLAGS.has(arg))) return null;
   if (base === "claude") return args.includes("-p") || args.includes("--print") ? { target: "claude", dir: null } : null;
+  if (base === "agy") {
+    let print = false;
+    let subcommand = null;
+    let model;
+    const addDirs = [];
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      const equals = arg.startsWith("-") ? arg.indexOf("=") : -1;
+      const flag = equals >= 0 ? arg.slice(0, equals) : arg;
+      const value = equals >= 0 ? arg.slice(equals + 1) : undefined;
+      if (flag === "-p" || flag === "--print") { print = true; continue; }
+      if (flag === "-m" || flag === "--model") { model = (equals >= 0 ? value : args[++i]) ?? null; continue; }
+      if (flag === "--add-dir") { const next = equals >= 0 ? value : args[++i]; if (next !== undefined) addDirs.push(next); continue; }
+      if (AGY_VALUE_FLAGS.has(flag)) { if (equals < 0) i += 1; continue; }
+      if (arg.startsWith("-")) continue;
+      subcommand ??= arg;
+      if (AGY_UTILITIES.has(arg.toLowerCase()) && !print) return null;
+    }
+    if ((subcommand && !print && AGY_UTILITIES.has(subcommand.toLowerCase())) || !print) return null;
+    const candidate = addDirs.length === 1 ? addDirs[0].trim() : "";
+    const dir = /^[A-Za-z]:[\\/]/.test(candidate) ? candidate : null;
+    const lane = model && !isCoreAntigravityModel(model) ? antigravityModelLane(model) : null;
+    if (!lane) return { target: "gemini", label: "Giao việc Gemini", dir, unidentifiedModel: model !== undefined && (!model || !isCoreAntigravityModel(model)) };
+    return { target: lane.id, label: lane.label, dir, agent: { id: lane.id, name: lane.name, short: lane.short, role: lane.role, provider: lane.provider, model: lane.model } };
+  }
   let dir = null;
   let subcommand = null;
   let model;
@@ -261,6 +333,30 @@ function focusLabel(name) {
   return FOCUS_LABELS.other;
 }
 
+function oversizedWorkAt(line) {
+  const trimmed = line.trimStart();
+  if (!trimmed.startsWith("{")) return 0;
+  const head = trimmed.slice(0, HEADER_SLICE);
+  const tail = trimmed.length > HEADER_SLICE ? trimmed.slice(-TAIL_SLICE) : "";
+  const type = (OVERSIZED_TYPE.exec(head) ?? (tail ? OVERSIZED_TYPE.exec(tail) : null))?.[1] ?? null;
+  if (!type || type === "USER_INPUT" || type === "SYSTEM_MESSAGE") return 0;
+  const rawAt = (OVERSIZED_CREATED_AT.exec(head) ?? (tail ? OVERSIZED_CREATED_AT.exec(tail) : null))?.[1] ?? null;
+  if (!rawAt) return 0;
+  const parsed = parseIsoTimestamp(rawAt);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function summarizeTimes(times, fromStart, gapMs) {
+  let first = 0, start = 0, prev = 0;
+  for (const ts of times) {
+    if (ts <= 0) continue;
+    if (!first) first = ts;
+    if ((fromStart && !prev) || (prev && ts - prev > gapMs)) start = ts;
+    prev = ts;
+  }
+  return { first, start, last: prev };
+}
+
 /**
  * Pure parser over one transcript tail. Per project with direct path evidence: its newest evidence time (`last`, ms) and
  * the fixed label of its latest touching call. Per project a dispatch ran in: the latest one, its own time and whether a
@@ -270,23 +366,36 @@ function focusLabel(name) {
 export function parseAntigravityTail(text, roots, { fromStart = false, gapMs = DEFAULT_ACTIVE_MS, agents = [] } = {}) {
   const lines = String(text).split("\n");
   const projects = {};
+  const touches = new Map();
   const dispatches = {};
+  const workTimes = [];
+  let lastWorkAt = 0;
   let newest = 0;
   let seq = 0;
   let lastSystem = -1;
   let lastPlanner = -1;
+  const noteWork = (at) => {
+    if (at <= 0) return;
+    workTimes.push(at);
+    if (at > lastWorkAt) lastWorkAt = at;
+  };
   for (let i = fromStart ? 0 : 1; i < lines.length; i++) {
     const line = lines[i];
+    if (!line || !line.trim()) continue;
     const bytes = Buffer.byteLength(line, "utf8");
     const oversized = bytes > MAX_LINE;
-    if (!line || bytes > MAX_DISPATCH_LINE || (oversized && !line.includes(DISPATCH_TOKEN)) || !line.trim()) continue;
+    if (bytes > MAX_DISPATCH_LINE || (oversized && !line.includes(DISPATCH_TOKEN))) {
+      noteWork(oversizedWorkAt(line));
+      continue;
+    }
     let record;
     try { record = JSON.parse(line); } catch { continue; }
     if (!record || typeof record !== "object" || record.type === "USER_INPUT") continue;
-    if (oversized && (!Array.isArray(record.tool_calls) || !record.tool_calls.some((call) => call?.name === "run_command"))) continue;
-    seq += 1;
     const parsed = parseIsoTimestamp(record.created_at);
     const at = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    if (record.type !== "SYSTEM_MESSAGE") noteWork(at);
+    if (oversized && (!Array.isArray(record.tool_calls) || !record.tool_calls.some((call) => call?.name === "run_command"))) continue;
+    seq += 1;
     if (at > newest) newest = at;
     if (record.type === "SYSTEM_MESSAGE") lastSystem = seq;
     else if (record.type === "PLANNER_RESPONSE") lastPlanner = seq;
@@ -315,15 +424,26 @@ export function parseAntigravityTail(text, roots, { fromStart = false, gapMs = D
       } else if (typeof args.CommandLine === "string") touch(matchRoots(args.CommandLine, roots));
       for (const [key, label] of labels) {
         const entry = (projects[key] ??= { first: 0, last: 0, focus: null, start: 0 });
-        // A partial first run has no verified start. A later gap does establish the start of that new run.
         if (at > 0) {
-          if (!entry.first) entry.first = at;
-          if ((!entry.last && fromStart) || (entry.last && at - entry.last > gapMs)) entry.start = at;
-          if (at > entry.last) entry.last = at;
+          let list = touches.get(key);
+          if (!list) touches.set(key, (list = []));
+          list.push(at);
         }
         entry.focus = label;
       }
     }
+  }
+  // A single-project conversation stays active across non-path replies, thinking or large writes.
+  const keys = Object.keys(projects);
+  for (const key of keys) {
+    const list = touches.get(key) ?? [];
+    let firstTouchAt = 0;
+    for (const ts of list) if (!firstTouchAt || ts < firstTouchAt) firstTouchAt = ts;
+    const times = keys.length === 1 && lastWorkAt > 0
+      ? [...list, ...workTimes.filter((wt) => wt >= firstTouchAt)]
+      : list;
+    times.sort((a, b) => a - b);
+    Object.assign(projects[key], summarizeTimes(times, fromStart, gapMs));
   }
   const out = {};
   for (const [key, { target, at, seq: index, blocking, label, agent }] of Object.entries(dispatches)) {

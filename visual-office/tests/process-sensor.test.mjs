@@ -260,3 +260,70 @@ test("process sensor does no work on non-Windows and only schedules refresh whil
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(calls, stoppedCalls);
 });
+
+test("agy processes classify non-neon Gemini models into extras, respect mode/flags and ignore agy utilities", async (t) => {
+  const result = classifyProcesses([
+    row(1, "pwsh", `pwsh -NoExit -Command "Set-Location -LiteralPath '${WORKTREE}'; agy --print --mode headless --project ocr --log-file out.log --model=gemini-4-hydrogen-high 'go'"`),
+    row(2, "agy", `agy -p --add-dir "${ROOT}" --model gemini-4-hydrogen-xhigh "PRIVATE_PROMPT"`),
+    row(3, "agy", `agy --print --mode headless --project ocr --log-file out.log --model=gemini-4-hydrogen-high "go"`, 1),
+    row(4, "agy", `agy --add-dir "${ROOT}" --model gemini-4-neon`),
+    row(5, "agy", `agy --add-dir "${ROOT}"`),
+    row(6, "agy", `agy --add-dir "${ROOT}" --model gemini-4-sk-secret123`),
+    row(7, "agy", `agy models --add-dir "${ROOT}"`),
+    row(8, "agy", `agy help --add-dir "${ROOT}"`),
+    row(9, "agy", `agy login`),
+    row(10, "agy", `agy --version`),
+  ], inputs);
+  const entry = (target, mode, model, pid) => ({ target, mode, model, startedAtMs: START, pid });
+  assert.deepEqual(result.get("izu").extras, [
+    entry("model-gemini-4-hydrogen-xhigh", "headless", "gemini-4-hydrogen-xhigh", 2),
+    entry("model-gemini-4-hydrogen-high", "headless", "gemini-4-hydrogen-high", 3),
+    entry("gemini", "cli", "gemini-4-neon", 4),
+    entry("gemini", "cli", null, 5),
+    entry("gemini", "cli", null, 6),
+  ]);
+  assert.doesNotMatch(JSON.stringify([...result]), /PRIVATE_PROMPT|sk-secret123|CommandLine/);
+
+  const sensor = createProcessSensor({
+    platform: "win32",
+    clock: () => START,
+    exec: (_file, _args, _opts, done) => done(null, JSON.stringify([
+      row(11, "agy", `agy -p --model gemini-4-hydrogen-xhigh "PRIVATE_PROMPT"`),
+    ])),
+  });
+  t.after(() => sensor.close());
+  sensor.read(inputs);
+  await setImmediate();
+  assert.equal(sensor.read(inputs).byProject.size, 0);
+  assert.equal(sensor.canConfirm("extras"), false, "unattributed headless agy blocks extras confirmation");
+});
+
+test("agy -p with utility text stays headless and multiple --add-dir flags stay unattributed", async (t) => {
+  const direct = classifyProcesses([
+    row(1, "agy", `agy -p "help" --add-dir "${ROOT}"`),
+    row(2, "agy", `agy -p=help --add-dir "${ROOT}" --model=gemini-4-hydrogen-high`),
+    row(3, "agy", `agy help --add-dir "${ROOT}"`),
+    row(4, "pwsh", `pwsh -NoExit -Command "Set-Location -LiteralPath '${ROOT}'; agy -p --add-dir '${ROOT}' --add-dir '${OTHER}' 'go'"`),
+    row(5, "agy", `agy -p --add-dir "${ROOT}" --add-dir "${OTHER}" "PRIVATE_PROMPT"`, 4),
+    row(6, "agy", `agy -p --add-dir "${ROOT}" --add-dir "${OTHER}" --model=gemini-4-hydrogen-xhigh "go"`),
+  ], inputs);
+  assert.deepEqual(direct.get("izu").extras, [
+    { target: "gemini", mode: "headless", model: null, startedAtMs: START, pid: 1 },
+    { target: "model-gemini-4-hydrogen-high", mode: "headless", model: "gemini-4-hydrogen-high", startedAtMs: START, pid: 2 },
+  ]);
+  assert.equal(direct.has("other"), false);
+
+  const sensor = createProcessSensor({
+    platform: "win32",
+    clock: () => START,
+    exec: (_file, _args, _opts, done) => done(null, JSON.stringify([
+      row(10, "pwsh", `pwsh -NoExit -Command "Set-Location -LiteralPath '${ROOT}'"`),
+      row(11, "agy", `agy -p --add-dir "${ROOT}" --add-dir "${OTHER}" --model=gemini-4-hydrogen-xhigh "go"`, 10),
+    ])),
+  });
+  t.after(() => sensor.close());
+  sensor.read(inputs);
+  await setImmediate();
+  assert.equal(sensor.read(inputs).byProject.size, 0, "multi-dir agy is not attributed to first --add-dir or shell cwd");
+  assert.equal(sensor.canConfirm("extras"), false, "ambiguous multi-dir headless agy stays unattributed");
+});

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AgentActivity } from "../agent-activity.mjs";
-import { DISCOVERY_TTL_MS, DISPATCH_LABELS, FOCUS_LABELS, MAX_LINE, analyzeCommand, createAntigravityActivity, dispatchTarget, matchRoots, parseAntigravityTail, readAntigravityActivity } from "../antigravity-activity.mjs";
+import { DISCOVERY_TTL_MS, DISPATCH_LABELS, FOCUS_LABELS, GEMINI_MODEL, MAX_LINE, analyzeCommand, antigravityModelLane, createAntigravityActivity, dispatchTarget, isCoreAntigravityModel, matchRoots, parseAntigravityTail, readAntigravityActivity } from "../antigravity-activity.mjs";
 import { watchProjects } from "../session-watch.mjs";
 
 // Synthetic Antigravity homes only, under os.tmpdir(); the host ~/.gemini is never read.
@@ -334,15 +334,22 @@ test("an unreadable Antigravity home or transcript (EACCES) is partial, not quie
   assert.equal(out.projects.ocr, undefined);
 });
 
-test("only the 8 newest conversations are read, and the newest one that touched a project wins", () => {
+test("only the 20 newest conversations are read, and the newest one that touched a project wins", () => {
   const root = home();
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 22; i++) {
     const path = i < 2 ? OCR + "\\a" : HOC + "\\a";
-    conversation(root, "c" + i, [planner(NOW, [{ name: i === 9 ? "view_file" : "update_focus", args: { focus: "focus " + i, Path: path } }])], NOW - (100 - i) * 60000);
+    conversation(root, "c" + i, [planner(NOW, [{ name: i === 21 ? "view_file" : "update_focus", args: { focus: "focus " + i, Path: path } }])], NOW - (100 - i) * 60000);
   }
   const out = read(root).projects;
-  assert.equal(out.ocr, undefined, "the two oldest conversations are outside the newest 8");
-  assert.equal(out.hoc.focus, "Đang khảo sát", "conversation 9 (view_file) is the newest");
+  assert.equal(out.ocr, undefined, "the two oldest conversations are outside the newest 20");
+  assert.equal(out.hoc.focus, "Đang khảo sát", "conversation 21 (view_file) is the newest");
+
+  const twelve = home();
+  for (let i = 0; i < 12; i++) {
+    const path = i === 0 ? OCR + "\\a" : HOC + "\\a";
+    conversation(twelve, "d" + i, [planner(NOW, [{ name: "view_file", args: { Path: path } }])], NOW - (12 - i) * 1000);
+  }
+  assert.equal(read(twelve).projects.ocr.active, true, "conversation 12 back stays inside MAX_FILES = 20");
 });
 
 test("cached reader: an unchanged poll re-lists nothing within the TTL and parses nothing; a changed file is parsed once", () => {
@@ -399,4 +406,156 @@ test("watcher roles: Neon from the injected source, Claude and Codex workers spl
   watchProjects({ ...base, listWorktrees: (root) => (root.endsWith("Hoc-List") ? ["G:\\AI-Workstation\\Projects\\Hoc-List-wt\\a"] : []), antigravity: ({ roots }) => { seenRoots = roots; return { projects: {} }; } });
   assert.deepEqual(seenRoots.get("hoc"), [HOC, "G:\\AI-Workstation\\Projects\\Hoc-List-wt\\a"], "Neon sees each root plus its registered worktrees");
   assert.deepEqual(seenRoots.get("ocr"), [OCR]);
+});
+
+test("single-project conversations extend activity via non-path work and oversized records, while multi-project chats never do", () => {
+  const root = home();
+  const touchOcr = planner(NOW - 240_000, [{ name: "view_file", args: { Path: OCR + "\\main.py" } }]);
+  const thinkingReply = { step_index: 2, type: "PLANNER_RESPONSE", created_at: at(NOW - 130_000), content: "reply " + PROMPT_SENTINEL, thinking: THINKING_SENTINEL };
+  const toolResult = { step_index: 3, type: "GENERIC", created_at: at(NOW - 50_000), content: "ok" };
+  const hugeWrite = JSON.stringify({
+    step_index: 4,
+    type: "PLANNER_RESPONSE",
+    created_at: at(NOW - 10_000),
+    tool_calls: [{ name: "write_to_file", args: { TargetFile: "ignored", CodeContent: "w".repeat(MAX_LINE + 4096) } }],
+  });
+  const huge260k = JSON.stringify({
+    step_index: 5,
+    type: "PLANNER_RESPONSE",
+    tool_calls: [{ name: "write_to_file", args: { CodeContent: "z".repeat(260 * 1024) } }],
+    created_at: at(NOW - 5_000),
+  });
+  const spoofedUser = JSON.stringify({
+    type: "USER_INPUT",
+    created_at: at(NOW - 1_000),
+    content: '{"type":"PLANNER_RESPONSE","created_at":"' + at(NOW - 1_000) + '"} ' + "u".repeat(MAX_LINE),
+  });
+  const sysMsg = JSON.stringify({ type: "SYSTEM_MESSAGE", created_at: at(NOW - 500), content: "s".repeat(MAX_LINE + 100) });
+
+  // Direct parser check covers >256 KiB write lines too.
+  const parsedHuge = parseAntigravityTail(jsonl([touchOcr, thinkingReply, toolResult, hugeWrite, huge260k, spoofedUser, sysMsg]), ROOTS, { fromStart: true });
+  assert.equal(parsedHuge.projects.ocr.last, NOW - 5_000);
+  assert.equal(parsedHuge.projects.ocr.start, NOW - 240_000, "contiguous non-path work keeps original run start");
+
+  // Gap > 120 s before non-path work resets run start cleanly.
+  const gapParsed = parseAntigravityTail(jsonl([
+    planner(NOW - 400_000, [{ name: "view_file", args: { Path: OCR + "\\a.py" } }]),
+    { type: "PLANNER_RESPONSE", created_at: at(NOW - 30_000), content: "ok" },
+  ]), ROOTS, { fromStart: true });
+  assert.equal(gapParsed.projects.ocr.start, NOW - 30_000);
+  assert.equal(gapParsed.projects.ocr.last, NOW - 30_000);
+
+  // Live file read (under 64 KiB tail) with oversized write_to_file + USER_INPUT/SYSTEM_MESSAGE ignored.
+  conversation(root, "single", [touchOcr, thinkingReply, toolResult, hugeWrite, spoofedUser, sysMsg], NOW - 500);
+  const single = read(root).projects.ocr;
+  assert.equal(single.active, true);
+  assert.equal(single.startedAt, at(NOW - 240_000));
+  assert.equal(single.lastActivity, at(NOW - 10_000));
+
+  // Multi-project coordinator chat: non-path work MUST NOT extend either idle project.
+  const multi = home();
+  conversation(multi, "coord", [
+    planner(NOW - 3_600_000, [{ name: "read_file", args: { Path: OCR + "\\a.py" } }]),
+    planner(NOW - 300_000, [{ name: "read_file", args: { Path: HOC + "\\b.ts" } }]),
+    { type: "PLANNER_RESPONSE", created_at: at(NOW - 1_000), content: "thinking " + "m".repeat(MAX_LINE) },
+  ], NOW - 1_000);
+  const multiOut = read(multi).projects;
+  assert.equal(multiOut.ocr.active, false);
+  assert.equal(multiOut.ocr.lastActivity, at(NOW - 3_600_000));
+  assert.equal(multiOut.hoc.active, false);
+  assert.equal(multiOut.hoc.lastActivity, at(NOW - 300_000));
+});
+
+test("antigravityModelLane and agy -p dispatch handle dynamic Hydrogen models safely", () => {
+  assert.equal(GEMINI_MODEL.test("gemini-4-hydrogen-xhigh"), true);
+  assert.equal(isCoreAntigravityModel(null), true);
+  assert.equal(isCoreAntigravityModel("neon"), true);
+  assert.equal(isCoreAntigravityModel("gemini-4-neon"), true);
+  assert.equal(isCoreAntigravityModel("gemini-4-hydrogen-xhigh"), false);
+
+  assert.deepEqual(antigravityModelLane("gemini-4-hydrogen-xhigh"), {
+    id: "model-gemini-4-hydrogen-xhigh",
+    name: "Hydrogen 4 (XHigh)",
+    short: "Hydrogen",
+    role: "Model động",
+    provider: "antigravity",
+    model: "gemini-4-hydrogen-xhigh",
+    label: "Giao việc Hydrogen",
+  });
+  assert.deepEqual(antigravityModelLane("gemini-4-hydrogen-high")?.name, "Hydrogen 4 (High)");
+  for (const bad of ["", null, "gpt-6.2-astra", "gemini-4-sk-secret123", "gemini-4-AKIAIOSFODNN7EXAMPLE", "gemini-4-aaaaaaa1-abcd-1234-abcd-100000000000"]) {
+    assert.equal(antigravityModelLane(bad), null, String(bad));
+  }
+
+  assert.equal(dispatchTarget(`agy -p --model gemini-4-hydrogen-xhigh "TASK: ${PROMPT_SENTINEL}"`), "model-gemini-4-hydrogen-xhigh");
+  assert.equal(dispatchTarget(`agy --print --mode headless --project ocr --model=gemini-4-hydrogen-high "go"`), "model-gemini-4-hydrogen-high");
+  assert.equal(dispatchTarget(`agy -p "draw"`), "gemini");
+  assert.equal(dispatchTarget(`agy -p --model gemini-4-neon "draw"`), "gemini");
+  for (const ignored of ["agy models", "agy help", "agy login", "agy logout", "agy version", "agy update", "agy --help", "agy -v", "agy interactive"]) {
+    assert.equal(dispatchTarget(ignored), null, ignored);
+  }
+
+  const singleAddDir = analyzeCommand(`agy -p --add-dir "${OCR}" --model gemini-4-hydrogen-xhigh "go"`);
+  assert.equal(singleAddDir.dispatches.length, 1);
+  assert.equal(singleAddDir.dispatches[0].target, "model-gemini-4-hydrogen-xhigh");
+  assert.equal(singleAddDir.dispatches[0].dir, OCR);
+
+  const multiAddDir = analyzeCommand(`agy -p --add-dir "${OCR}" --add-dir "${HOC}" --model gemini-4-hydrogen-xhigh "go"`);
+  assert.equal(multiAddDir.dispatches[0].dir, null, "ambiguous --add-dir is not attributed");
+  const relAddDir = analyzeCommand(`agy -p --add-dir relative/dir --model gemini-4-hydrogen-xhigh "go"`);
+  assert.equal(relAddDir.dispatches[0].dir, null, "relative --add-dir without cwd is ignored");
+
+  const root = home();
+  conversation(root, "agy-dispatch", [
+    planner(NOW - 3000, [run(`agy -p --add-dir "${OCR}" --model gemini-4-hydrogen-xhigh "TASK: ${PROMPT_SENTINEL}"`)]),
+  ], NOW - 3000);
+  const out = read(root);
+  assert.deepEqual(out.projects.ocr.dispatch, {
+    target: "model-gemini-4-hydrogen-xhigh",
+    label: "Giao việc Hydrogen",
+    live: true,
+    launchedAt: at(NOW - 3000),
+    agent: {
+      id: "model-gemini-4-hydrogen-xhigh",
+      name: "Hydrogen 4 (XHigh)",
+      short: "Hydrogen",
+      role: "Model động",
+      provider: "antigravity",
+      model: "gemini-4-hydrogen-xhigh",
+    },
+  });
+  assert.equal(JSON.stringify(out).includes(PROMPT_SENTINEL), false);
+});
+
+test("single-project start survives non-path work bridging two distant path touches without shifting before first touch", () => {
+  const preReply = { step_index: 1, type: "PLANNER_RESPONSE", created_at: at(NOW - 300_000), content: "pre-touch" };
+  const firstTouch = planner(NOW - 180_000, [{ name: "view_file", args: { Path: OCR + "\\a.py" } }]);
+  const midReply = { step_index: 3, type: "PLANNER_RESPONSE", created_at: at(NOW - 90_000), content: "thinking" };
+  const secondTouch = planner(NOW, [{ name: "view_file", args: { Path: OCR + "\\b.py" } }]);
+  const parsed = parseAntigravityTail(jsonl([preReply, firstTouch, midReply, secondTouch]), ROOTS, { fromStart: true });
+  assert.equal(parsed.projects.ocr.first, NOW - 180_000);
+  assert.equal(parsed.projects.ocr.start, NOW - 180_000, "90s + 90s across non-path reply keeps the continuous start");
+  assert.equal(parsed.projects.ocr.last, NOW);
+
+  const hugeBridge = JSON.stringify({
+    step_index: 4,
+    type: "PLANNER_RESPONSE",
+    created_at: at(NOW - 90_000),
+    tool_calls: [{ name: "write_to_file", args: { CodeContent: "w".repeat(MAX_LINE + 4096) } }],
+  });
+  const parsedHugeBridge = parseAntigravityTail(jsonl([firstTouch, hugeBridge, secondTouch]), ROOTS, { fromStart: true });
+  assert.equal(parsedHugeBridge.projects.ocr.start, NOW - 180_000);
+  assert.equal(parsedHugeBridge.projects.ocr.last, NOW);
+});
+
+test("agy dispatchOf handles .bat, =value flags, and -p with utility words as prompt", () => {
+  assert.equal(dispatchTarget(`agy -p "help"`), "gemini");
+  assert.equal(dispatchTarget(`agy -p=help`), "gemini");
+  assert.equal(dispatchTarget(`agy --print=go`), "gemini");
+  assert.equal(dispatchTarget(`agy --model=gemini-4-hydrogen-xhigh --print=go`), "model-gemini-4-hydrogen-xhigh");
+  assert.equal(dispatchTarget(`agy -m=gemini-4-hydrogen-high -p=help`), "model-gemini-4-hydrogen-high");
+  assert.equal(dispatchTarget(`C:\\tools\\agy.bat -p "go"`), "gemini");
+  assert.equal(dispatchTarget(`agy.bat --model=gemini-4-hydrogen-xhigh -p "go"`), "model-gemini-4-hydrogen-xhigh");
+  assert.equal(dispatchTarget(`agy help`), null);
+  assert.equal(dispatchTarget(`agy models -p`), null);
 });

@@ -379,3 +379,70 @@ test("lanes: reject malformed lane items, preserve good siblings and drop only b
   assert.equal(w.snapshot(wire).desks.izu.lanes, undefined);
   noLeak(desk);
 });
+
+test("lanes: antigravity dynamic model lanes pass snapshot, flow map and strict provider checks", async (t) => {
+  const w = fixture(t, coreHealthy);
+  const now = w.now;
+  const proc = { target: "model-gemini-4-hydrogen-xhigh", mode: "headless", model: "gemini-4-hydrogen-xhigh", pid: 77, startedAtMs: now - 4000 };
+  const processSensor = {
+    read: () => ({ available: true, stale: false, checkedAt: now, byProject: new Map([["izu", { claude: [], codex: [], extras: [proc] }]]), seenExit: new Map() }),
+    canConfirm: () => true,
+  };
+  const antigravity = () => ({
+    projects: {
+      izu: {
+        active: true,
+        lastActivity: iso(now - 4000),
+        startedAt: iso(now - 4000),
+        focus: "Đang điều phối",
+        dispatch: {
+          target: "model-gemini-4-hydrogen-xhigh",
+          label: "Giao việc Hydrogen",
+          live: true,
+          launchedAt: iso(now - 4000),
+          agent: {
+            id: "model-gemini-4-hydrogen-xhigh",
+            name: "Hydrogen 4 (XHigh)",
+            short: "Hydrogen",
+            role: "Model động",
+            provider: "antigravity",
+            model: "gemini-4-hydrogen-xhigh",
+          },
+        },
+      },
+    },
+  });
+  const wire = w.poll(now, { processSensor, antigravity });
+  const modelLane = wire.projects.izu.lanes.find(({ id }) => id === "model-gemini-4-hydrogen-xhigh");
+  assert.deepEqual(modelLane, {
+    id: "model-gemini-4-hydrogen-xhigh",
+    kind: "model",
+    provider: "antigravity",
+    name: "Hydrogen 4 (XHigh)",
+    short: "Hydrogen",
+    role: "Model động",
+    status: "running",
+    active: true,
+    model: "gemini-4-hydrogen-xhigh",
+    activity: "Đang xử lý",
+    startedAt: iso(now - 4000),
+    lastActivity: iso(now - 4000),
+  });
+  assert.deepEqual(Object.keys(wire.projects.izu.roles.extras[0]).sort(), ["active", "activity", "id", "lastActivity", "model", "name", "role", "short", "startedAt"]);
+
+  const snapshot = w.snapshot(wire);
+  assert.equal(snapshot.desks.izu.lanes.find(({ id }) => id === "model-gemini-4-hydrogen-xhigh")?.provider, "antigravity");
+  const map = flowMapModel("connected", snapshot, now);
+  assert.equal(map.agents.find(({ id }) => id === "model-gemini-4-hydrogen-xhigh")?.name, "Hydrogen 4 (XHigh)");
+  assert.equal(map.links.find(({ id }) => id === "neon-model-gemini-4-hydrogen-xhigh")?.state, "running");
+
+  // Spoofed providers remain rejected.
+  const [neon, claude, codex] = wire.projects.izu.lanes;
+  wire.projects.izu.lanes = [
+    neon, claude, codex, modelLane,
+    { ...modelLane, id: "model-spoof-claude", provider: "claude" },
+    { ...modelLane, id: "model-spoof-external", provider: "external" },
+    { ...codex, provider: "antigravity" },
+  ];
+  assert.deepEqual(ids(w.snapshot(wire).desks.izu.lanes), ["neon", "claude", "codex", "model-gemini-4-hydrogen-xhigh"]);
+});
