@@ -26,7 +26,7 @@
 // (turn_context.model), its open turn (task_started without a later task_complete / turn_aborted) and the name of its
 // latest tool call. An open turn stays running for up to EXEC_LIVE_MS after the last write (deep-reasoning turns can be
 // silent for minutes); a turn end makes it recent at once. Without a visible task_started (a truncated tail) only plain
-// mtime recency within the caller's activeMs counts, and no start time is claimed. Sessions never emit events.
+// mtime recency within the caller's activeMs counts, and no start time is claimed. The watcher can record short completions.
 
 import { closeSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -37,6 +37,7 @@ import { parseIsoTimestamp } from "./src/telemetry-time.mjs";
 
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const FILE_ID = /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i;
+const TURN_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const DESKTOP = new Set(["Codex Desktop", "codex_work_desktop"]);
 const EXEC_ORIGINS = new Set(["codex_exec"]);
 const HUMAN_TRIGGERS = new Set(["composer", "remote_ios", "user"]);
@@ -61,6 +62,8 @@ export const EXEC_LIVE_MS = 600000;
 export const SESSION_RECENT_MS = 15 * 60 * 1000;
 const DEFAULT_ACTIVE_MS = 120000;
 const MAX_SESSIONS = 6; // newest rollouts read per project
+export const SHORT_RUN_MS = 3000;
+export const MAX_SHORT_RUNS = 200;
 
 export { cleanModel, MODEL_PATTERN } from "./src/model-name.mjs";
 /** The core Codex lane's model: absent (default) or gpt-6.2-sol. */
@@ -118,7 +121,7 @@ const dirname = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const pad = (n) => String(n).padStart(2, "0");
 // Windows-safe folder key: one separator, no trailing slash, case-insensitive. The caller still checks the directory
 // boundary, so "Izu Office2" is not inside "Izu Office".
-const folder = (path) => String(path).replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "").toLowerCase();
+const folder = (path) => String(path).normalize("NFC").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "").toLowerCase();
 
 // An absent path is a normal, empty state; any other filesystem error means a rollout could not be looked at.
 const unread = (error) => typeof error?.code === "string" && error.code !== "ENOENT" && error.code !== "ENOTDIR";
@@ -230,6 +233,8 @@ export class CodexActivity {
     for (const [path, owner] of [...this.bad]) if (owner === dir) this.bad.delete(path);
   }
 
+  invalidate() { this.scanAt = -Infinity; }
+
   // Day folders: today and yesterday are listed every poll (new rollouts land there); older folders are only
   // re-listed when their mtime changes or on the periodic full pass. Tracked threads are always re-statted.
   scan(now) {
@@ -289,7 +294,7 @@ export class CodexActivity {
   }
 
   // Observe Codex sessions whose working folder is inside `roots`.
-  observe(project, roots, now, activeMs = DEFAULT_ACTIVE_MS, liveCli = []) {
+  observe(project, roots, now, activeMs = DEFAULT_ACTIVE_MS, liveCli = [], shortRunsAfterMs = Infinity) {
     this.scan(now);
     const within = (cwd) => {
       const normal = folder(cwd);
@@ -336,6 +341,7 @@ export class CodexActivity {
     // Keep an idle CLI rollout available for process matching while its prompt is still open.
     const possiblyLive = (entry) => entry.meta.kind === "cli" && liveCli.some((proc) => proc.mode === "cli" && proc.startedAtMs <= entry.mtime);
     const sessions = [];
+    const shortRuns = [];
     const recentSessions = entries.filter((entry) => entry.meta.kind !== "child" && within(entry.meta.cwd) &&
       (now - entry.mtime <= SESSION_RECENT_MS || possiblyLive(entry))).sort((a, b) => b.mtime - a.mtime);
     const candidates = recentSessions.filter((entry, index) => {
@@ -359,6 +365,9 @@ export class CodexActivity {
       this.readSession(state, entry);
       const view = this.sessionView(state, now, activeMs, entry.meta.at, runningChildren.get(entry.id), possiblyLive(entry));
       if (view) sessions.push(view);
+      for (const run of state.shortRuns) {
+        if (run.endedMs > shortRunsAfterMs && run.endedMs <= now) shortRuns.push({ ...run, session: entry.id });
+      }
     }
     for (const [id, state] of this.sessions) if (now - state.lastSeen > FILE_TTL_MS) this.sessions.delete(id);
     for (const [id, state] of this.parents) if (now - state.lastSeen > FILE_TTL_MS) this.parents.delete(id);
@@ -372,6 +381,7 @@ export class CodexActivity {
       ...(busy ? { activity: { label: codexActivity(busy.tool), ...(busy.turn > 0 ? { startedAt: iso(busy.turn) } : {}) } } : {}),
       // Internal only (session-watch turns it into roles), including completion evidence for dispatch reconciliation.
       sessions,
+      shortRuns,
       ...(this.bad.size ? { partial: true } : {}),
     };
   }
@@ -379,7 +389,8 @@ export class CodexActivity {
   sessionState(entry, now) {
     let state = this.sessions.get(entry.id);
     if (!state) {
-      state = { ...newState(entry), kind: entry.meta.kind, model: null, modelMs: 0, turnMs: 0, completeMs: 0, abortMs: 0, toolName: null, toolMs: 0, activityMs: 0 };
+      state = { ...newState(entry), kind: entry.meta.kind, model: null, modelMs: 0, turnMs: 0, completeMs: 0, abortMs: 0,
+        toolName: null, toolMs: 0, activityMs: 0, shortStart: null, shortRuns: [] };
       this.sessions.set(entry.id, state);
     }
     state.lastSeen = now;
@@ -388,12 +399,14 @@ export class CodexActivity {
 
   readSession(state, entry) {
     if (state.baselined && entry.size < state.offset) {
-      Object.assign(state, { model: null, modelMs: 0, turnMs: 0, completeMs: 0, abortMs: 0, activityMs: 0, toolMs: 0, toolName: null, offset: 0, baselined: false });
+      Object.assign(state, { model: null, modelMs: 0, turnMs: 0, completeMs: 0, abortMs: 0, activityMs: 0, toolMs: 0,
+        toolName: null, offset: 0, baselined: false, shortStart: null, shortRuns: [] });
     }
     const { records, dropFirst } = readLines(entry.path, state, entry.size, SESSION_TOKENS, this.initialBytes);
     // A skipped region can hide a turn boundary. Keep verified closure until a newer start is observed.
     if (state.baselined && dropFirst) state.turnMs = 0;
     if (!state.baselined || dropFirst) state.tailTruncated = dropFirst;
+    if (dropFirst) state.shortStart = null;
     state.baselined = true;
     state.activityMs = Math.max(state.activityMs, entry.mtime);
     for (const record of records) {
@@ -408,16 +421,30 @@ export class CodexActivity {
       const tool = toolName(record);
       if (tool !== null) { if (at >= state.toolMs) { state.toolMs = at; state.toolName = tool; } continue; }
       if (record.type !== "event_msg") continue;
-      if (p.type === "task_started") state.turnMs = Math.max(state.turnMs, at);
-      else if (p.type === "task_complete") state.completeMs = Math.max(state.completeMs, at);
-      else if (p.type === "turn_aborted") state.abortMs = Math.max(state.abortMs, at);
+      if (p.type === "task_started") {
+        state.turnMs = Math.max(state.turnMs, at);
+        state.shortStart = { at, id: typeof p.turn_id === "string" && TURN_ID.test(p.turn_id) ? p.turn_id : null };
+      } else if (p.type === "task_complete" || p.type === "turn_aborted") {
+        const start = state.shortStart;
+        if (start && (!start.id || !p.turn_id || start.id === p.turn_id) && at >= start.at) {
+          if (p.type === "task_complete" && at - start.at < SHORT_RUN_MS) {
+            state.shortRuns.push({ startedMs: start.at, endedMs: at, model: state.model });
+            if (state.shortRuns.length > MAX_SHORT_RUNS) state.shortRuns.shift();
+          }
+          state.shortStart = null;
+        }
+        if (p.type === "task_complete") state.completeMs = Math.max(state.completeMs, at);
+        else state.abortMs = Math.max(state.abortMs, at);
+      }
     }
   }
 
   // running: an open turn written to within EXEC_LIVE_MS, or (no turn start in view) a write within activeMs with no turn
   // end seen. Recent activity uses SESSION_RECENT_MS; an idle interactive CLI can stay open longer.
   sessionView(state, now, activeMs, createdMs, spawnedMs = 0, keepForProcess = false) {
-    const last = Math.max(state.activityMs, state.turnMs, state.toolMs, state.completeMs, state.abortMs);
+    const short = state.shortRuns.at(-1);
+    const last = short && short.endedMs === state.completeMs && short.startedMs === state.turnMs && state.abortMs < state.completeMs &&
+      state.toolMs <= short.endedMs ? short.endedMs : Math.max(state.activityMs, state.turnMs, state.toolMs, state.completeMs, state.abortMs);
     if (last <= 0 || (!keepForProcess && now - last > SESSION_RECENT_MS)) return null;
     const open = openTurn(state);
     const covered = spawnedMs > 0 && (state.turnMs === 0 || spawnedMs >= state.turnMs);

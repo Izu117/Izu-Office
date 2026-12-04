@@ -1,12 +1,13 @@
 # Izu Office repository rules
 
-## Effective routing — OWNER 2026-11-29 (supersedes 2026-11-12)
+## Effective routing — OWNER 2026-12-03 (supersedes 2026-11-29)
 
 Canonical global rules live in `G:\AI-Workstation\SHARED_BRAIN\GLOBAL_RULES.md`. Project-specific gates below remain binding.
 
 - **Coordinator (Antigravity / Neon):** Explores, critiques, briefs with `graphify` CLI (package `graphifyy`), splits non-overlapping tasks, and independently verifies results (reproducing findings deterministically before returning bugs to a writer). Coordinator does not write implementation code, scripts, or tests on a writer's behalf.
-- **Lead Coder:** Claude Opus 5.5 `medium`.
-- **Backend / Worker / Independent Review & Audit:** Codex `gpt-6.2-sol` `high`. Implementer and independent reviewer must remain separate sessions/roles.
+- **Lead Coder (UI/UX & Frontend):** Claude Sonnet `medium` (`--model sonnet --effort medium`). Escalate to Claude Opus `medium`/`high` only with explicit Owner approval or for 1 rescue/hard art-direction pass when Sonnet is stuck.
+- **Backend / Core / Worker / Tool:** Codex `gpt-6.2-sol` `high` (`service_tier="priority"`). Up to 2 non-overlapping Sol workers allowed.
+- **Independent Review & Audit:** 1× Codex `gpt-6.2-sol` `medium` (`-s read-only`) at the end of each major milestone/Phase, or `gpt-6-luna` `high` for lightweight checks. Implementer and independent reviewer must remain separate sessions/roles.
 - **Antigravity:** Unchanged. **Fable:** OWNER-only.
 - **RETIRED (2026-11-29, expired 2026-12-01):** DeepSeek, OpenCode-Go, `opencode-cli.exe`, Flash-01/02, `Flash#max`, `/delegate-code`, and `/delegate-go`. Do not invoke them or recreate wrappers for them. Historical receipts, logs, and `runs/` evidence remain archived for provenance only.
 - **Dispatch discipline:** One active writer per task/worktree. Flat dispatch only — no nested delegation, no blind retries, and no silent model fallback. Apply a 5–10 minute watchdog (`300–600s`) to Claude and Codex CLI runs, with explicit process-tree cancellation and capture of stdout, stderr, exit code, requested/effective model & effort, session ID, timeout, and tool evidence. No paid probe, commit, push, merge, or deploy is authorized without explicit task approval.

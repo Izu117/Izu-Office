@@ -1,6 +1,6 @@
 import { rooms, type RoomConfig } from "./office-rooms.ts";
 import { activityTime } from "./claude-activity.ts";
-import type { BrainHygiene, Connection, Desk, OfficeSnapshot } from "./office-snapshot.ts";
+import { deskRoles, type BrainHygiene, type Connection, type Desk, type OfficeSnapshot } from "./office-snapshot.ts";
 import { activeRoles, connectionText, deskFacts, handoffStatus, roomState, stateLine, syncText, type RoomState } from "./studio-live.ts";
 
 /**
@@ -34,7 +34,7 @@ export const boardRooms = (list: readonly RoomConfig[] = rooms): RoomConfig[] =>
 
 function projectHandoff(room: RoomConfig, desk: Desk | undefined, connection: Connection, now: number): BoardHandoff | null {
   const last = desk?.lastDelegation;
-  const roles = desk?.roles;
+  const roles = deskRoles(desk);
   const dispatch = roles?.neon.dispatch;
   if (dispatch && (!last || (dispatch.live && !last.live) || (dispatch.launchedAt !== undefined && dispatch.launchedAt > last.launchedAt))) {
     const target = roles?.extras?.find((extra) => extra.id === dispatch.target)?.name ?? dispatch.label.replace(/^Giao việc /, "");
@@ -113,7 +113,7 @@ export function projectDetail(room: RoomConfig, connection: Connection, snapshot
     ["Dữ liệu", facts.sync],
   ];
   if (connection === "connected") {
-    const summary = activeRoles(desk?.roles).map(({ short, activity }) => activity ? `${short} (${activity})` : short).join(" · ");
+    const summary = activeRoles(deskRoles(desk)).map(({ short, activity }) => activity ? `${short} (${activity})` : short).join(" · ");
     if (summary) rows.unshift(["Agent đang chạy", summary]);
   }
   const note = desk?.sharedBrain;

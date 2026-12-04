@@ -2,7 +2,7 @@ import "./office-board.css";
 import "./flow-map.css";
 import "./neon-composer.css";
 import "./motion-craft.css";
-import { createWatchFeed } from "./watch-feed.ts";
+import { RECONNECT_GRACE_MS, createLocalClock, createWatchFeed } from "./watch-feed.ts";
 import { boardRooms, boardView, projectDetail, type BoardView, type BrainDetail } from "./board-model.ts";
 import { roomsFor, type RoomConfig } from "./office-rooms.ts";
 import { createFlowMap } from "./flow-map.ts";
@@ -416,20 +416,40 @@ function paintView(view: BoardView): void {
   paintSelection();
 }
 
+/**
+ * Rebuilds the panel only when its layout changes (project, row terms, Shared Brain content). Values that move with the
+ * clock or each read are written into the existing nodes, so a text selection and the scroll position survive.
+ */
 function paintDetail(): void {
   const room = projects.find((item) => item.id === selected)!;
   const detail = projectDetail(room, feed.connection, feed.snapshot, Date.now());
-  const key = JSON.stringify([detail, feed.connection]);
-  if (key === lastDetail) return;
-  lastDetail = key;
-  if (!detail) { detailBox.replaceChildren(); return; }
-  detailBox.dataset.stale = String(feed.connection === "stale" || feed.connection === "unavailable");
-  detailBox.replaceChildren(
-    el("h3", { text: detail.name }),
-    el("p", { class: "board-status", text: detail.label, data: { state: detail.tone } }),
-    el("dl", {}, ...detail.rows.map(([term, value]) => el("div", {}, el("dt", { text: term }), el("dd", { text: value })))),
-    brainSection(detail.brain),
-  );
+  if (!detail) {
+    if (lastDetail !== "") detailBox.replaceChildren();
+    lastDetail = "";
+    return;
+  }
+  const brain = detail.brain;
+  const layoutKey = JSON.stringify([detail.id, detail.name, detail.rows.map(([term]) => term),
+    brain && [brain.status, Boolean(brain.updated), brain.gates, brain.nextSteps, brain.hygiene ?? null]]);
+  const stale = String(feed.connection === "stale" || feed.connection === "unavailable");
+  if (detailBox.dataset.stale !== stale) detailBox.dataset.stale = stale;
+  if (layoutKey !== lastDetail) {
+    lastDetail = layoutKey;
+    detailBox.replaceChildren(
+      el("h3", { text: detail.name }),
+      el("p", { class: "board-status", text: detail.label, data: { state: detail.tone } }),
+      el("dl", {}, ...detail.rows.map(([term, value]) => el("div", {}, el("dt", { text: term }), el("dd", { text: value })))),
+      brainSection(brain),
+    );
+    return;
+  }
+  const status = detailBox.querySelector<HTMLElement>(".board-status")!;
+  setText(status, detail.label);
+  if (status.dataset.state !== detail.tone) status.dataset.state = detail.tone;
+  detailBox.querySelectorAll<HTMLElement>("dd").forEach((node, i) => setText(node, detail.rows[i][1]));
+  if (brain?.updated) setText(detailBox.querySelector<HTMLElement>(".board-brain-head time")!, "Cập nhật " + brain.updated);
+  const badge = brain?.hygiene ? detailBox.querySelector<HTMLElement>(".board-hygiene-badge") : null;
+  if (badge && badge.dataset.stale !== String(brain!.hygieneStale)) badge.dataset.stale = String(brain!.hygieneStale);
 }
 
 // Shared Brain notes for the selected project only (read-only, already sanitized by the watcher). Text only, no links.
@@ -461,20 +481,26 @@ function brainSection(brain: BrainDetail | null): HTMLElement {
   return section;
 }
 
-function render(): void {
-  syncProjects();
-  events.observe(feed.connection, feed.snapshot);
+/** Everything whose wording moves with the clock; it repaints from the last snapshot and reads nothing. */
+function paintTimed(): void {
   paintView(boardView(feed.connection, feed.snapshot, Date.now(), projects));
   paintDetail();
   paintMap();
-  paintGates();
   paintEvents();
   paintTitle();
+}
+
+function render(): void {
+  syncProjects();
+  events.observe(feed.connection, feed.snapshot);
+  paintTimed();
+  paintGates();
   paintComposerTelemetry();
 }
 
-const feed = createWatchFeed(render);
+const feed = createWatchFeed(render, { reconnectGraceMs: RECONNECT_GRACE_MS });
 setView(view, false);
 render();
 select(selected);
 feed.start();
+createLocalClock(paintTimed, () => feed.connection === "connected" || (view === "map" && flowMap.demo)).start();

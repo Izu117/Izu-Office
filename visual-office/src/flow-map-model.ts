@@ -1,6 +1,6 @@
 import { rooms, roomsFor, watchKeys, type RoomConfig } from "./office-rooms.ts";
 import { boardRooms } from "./board-model.ts";
-import type { Connection, Desk, OfficeSnapshot } from "./office-snapshot.ts";
+import { deskRoles, unverifiedLanes, type Connection, type Desk, type OfficeSnapshot } from "./office-snapshot.ts";
 
 /**
  * Pure projection of the watcher snapshot for the signal flow map (/?view=map): the three core agent hubs plus any running or
@@ -36,7 +36,13 @@ export type FlowMap = {
   projects: FlowProject[];
   /** The links of linkIds(projects, agents), in that order, so a renderer can build them once per topology. */
   links: FlowLink[];
+  /** Running or recent dynamic lanes beyond MAX_EXTRA_LANES; absent when every one is drawn. */
+  overflowLanes?: FlowOverflow;
 };
+/** `running` is 0 whenever the data cannot support a live claim. `summary` is the one-line tooltip. */
+export type FlowOverflow = { count: number; running: number; names: string[]; summary: string };
+/** Lane id → drawn slot, owned by one renderer so a lane keeps its place and hue while it stays drawn. */
+export type SlotMap = Map<string, number>;
 
 export const AGENTS: readonly (AgentSpec & { id: CoreAgentId })[] = [
   { id: "neon", name: "Antigravity · Neon", short: "Neon", role: "Điều phối" },
@@ -101,14 +107,34 @@ const claudeModelShort = (model: string) => {
 };
 
 /**
- * The agent column: the three core agents (Claude and Codex named after the newest model the watcher observed, when any),
- * then up to MAX_EXTRA_LANES dynamic lanes that are running or were active within RECENT_MS on any listed project.
+ * Places lanes in slots. Without `slotMap` the slots follow the given order. With it, a drawn lane keeps its slot, a lane
+ * no longer drawn frees it, a newcomer takes the lowest free one, and the result is in slot order.
  */
-export function flowAgents(snapshot: OfficeSnapshot | null, now: number, list: readonly RoomConfig[] = roomsFor(snapshot)): AgentSpec[] {
+function placeLanes(shown: AgentSpec[], slotMap?: SlotMap): AgentSpec[] {
+  if (!slotMap) return shown.map((spec, slot) => ({ ...spec, slot }));
+  const ids = new Set(shown.map((spec) => spec.id));
+  for (const id of [...slotMap.keys()]) if (!ids.has(id)) slotMap.delete(id);
+  const used = new Set(slotMap.values());
+  let free = 0;
+  for (const { id } of shown) {
+    if (slotMap.has(id)) continue;
+    while (used.has(free)) free++;
+    slotMap.set(id, free);
+    used.add(free);
+  }
+  return shown.map((spec) => ({ ...spec, slot: slotMap.get(spec.id)! })).sort((a, b) => a.slot - b.slot);
+}
+
+/**
+ * The agent column (the three core agents, Claude and Codex named after the newest model the watcher observed, then up to
+ * MAX_EXTRA_LANES dynamic lanes running or active within RECENT_MS on any listed project) and the lanes left over.
+ * Running lanes are drawn first; among equals a lane that already holds a slot stays.
+ */
+function roster(snapshot: OfficeSnapshot | null, now: number, list: readonly RoomConfig[], slotMap?: SlotMap): { specs: AgentSpec[]; overflow: AgentSpec[]; running: Set<string> } {
   const desks = boardRooms(list).map((room) => snapshot?.desks[room.watchKey!]).filter((desk): desk is Desk => Boolean(desk));
   /** Running roles win, then recently active ones; an old idle room never names the agent, and an undated model is the last resort. */
   const newestModel = (role: "claude" | "codex") => {
-    const items = desks.flatMap((desk) => desk.roles?.[role] ?? []);
+    const items = desks.flatMap((desk) => deskRoles(desk)?.[role] ?? []);
     const isActive = (item: (typeof items)[number]) => item.active || (role === "claude" && item.workers > 0);
     const newest = (list: typeof items) => list.filter((item) => item.model).sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0]?.model;
     const active = items.filter(isActive);
@@ -122,20 +148,32 @@ export function flowAgents(snapshot: OfficeSnapshot | null, now: number, list: r
   const extras = new Map<string, AgentSpec>();
   const running = new Set<string>();
   for (const desk of desks) {
-    for (const extra of desk.roles?.extras ?? []) {
+    for (const extra of deskRoles(desk)?.extras ?? []) {
       if (extra.active) running.add(extra.id);
       if (extras.has(extra.id) || !(extra.active || fresh(extra.lastActivityAt, now))) continue;
       extras.set(extra.id, { id: extra.id, name: extra.name, short: extra.short, role: extra.role, ...(extra.model ? { model: extra.model } : {}) });
     }
   }
-  const lanes = [...extras.values()].sort((a, b) => Number(running.has(b.id)) - Number(running.has(a.id)) ||
-    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, MAX_EXTRA_LANES).map((spec, slot) => ({ ...spec, slot }));
-  return [...core, ...lanes];
+  const ranked = [...extras.values()].sort((a, b) => Number(running.has(b.id)) - Number(running.has(a.id)) ||
+    Number(slotMap?.has(b.id) ?? false) - Number(slotMap?.has(a.id) ?? false) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { specs: [...core, ...placeLanes(ranked.slice(0, MAX_EXTRA_LANES), slotMap)], overflow: ranked.slice(MAX_EXTRA_LANES), running };
+}
+
+/** The agent column only; see roster(). */
+export function flowAgents(snapshot: OfficeSnapshot | null, now: number, list: readonly RoomConfig[] = roomsFor(snapshot), slotMap?: SlotMap): AgentSpec[] {
+  return roster(snapshot, now, list, slotMap).specs;
+}
+
+function overflowOf(lanes: readonly AgentSpec[], running: ReadonlySet<string>, live: boolean): FlowOverflow | undefined {
+  if (!lanes.length) return undefined;
+  const names = lanes.map((lane) => lane.name);
+  const active = live ? lanes.filter((lane) => running.has(lane.id)).length : 0;
+  return { count: lanes.length, running: active, names, summary: `+${lanes.length} lane khác ngoài sơ đồ${active ? ` (${active} đang chạy)` : ""}: ${names.join(", ")}` };
 }
 
 /** Each agent's state on one project. Without a role summary (older watcher) only Claude is known, from the desk itself. */
 function deskStates(desk: Desk, agents: readonly AgentSpec[], now: number): Record<AgentId, LinkState> {
-  const roles = desk.roles;
+  const roles = deskRoles(desk);
   const out: Record<AgentId, LinkState> = {};
   for (const { id } of agents) {
     if (!roles) out[id] = id === "claude" ? byRecency(desk.recent, desk.lastActivityAt, now) : "quiet";
@@ -152,7 +190,7 @@ function deskStates(desk: Desk, agents: readonly AgentSpec[], now: number): Reco
 
 /** Each agent's activity label and run start on one project (validated watcher fields only). */
 function deskRuns(desk: Desk): Record<AgentId, Run> {
-  const roles = desk.roles;
+  const roles = deskRoles(desk);
   if (!roles) return {};
   const dispatch = roles.neon.dispatch;
   const out: Record<AgentId, Run> = {
@@ -181,14 +219,14 @@ function agentFocus(id: AgentId, links: FlowLink[]): { focus?: string } & Timer 
   return { focus: best.label, ...(best.elapsedMs !== undefined ? { elapsedMs: best.elapsedMs, watchdog: Boolean(best.watchdog) } : {}) };
 }
 
-function assemble(isDemo: boolean, connection: Connection, summary: string, specs: readonly AgentSpec[], projects: FlowProject[], links: FlowLink[], neonPartial = false): FlowMap {
+function assemble(isDemo: boolean, connection: Connection, summary: string, specs: readonly AgentSpec[], projects: FlowProject[], links: FlowLink[], unverified: ReadonlySet<AgentId> = new Set()): FlowMap {
   const agents = specs.map((spec): FlowAgent => {
     const { id } = spec;
     const own = links.filter((link) => link.from === id || (!isProjectLink(link) && link.to === id));
     const count = projects.filter((project) => project.activeAgents.includes(id)).length;
     const best = strongest(own.map((link) => link.state));
-    // An unreadable Antigravity source cannot confirm a quiet Neon.
-    const tone: FlowTone = connection !== "connected" && !isDemo ? "unknown" : id === "neon" && neonPartial && best === "quiet" ? "unknown" : best;
+    // An unreadable source (a partial Neon, or any unverified lane of this agent) cannot confirm it is quiet.
+    const tone: FlowTone = connection !== "connected" && !isDemo ? "unknown" : unverified.has(id) && best === "quiet" ? "unknown" : best;
     return { ...spec, tone, count, statusText: agentStatus(tone, count), ...(tone === "running" ? agentFocus(id, links) : {}) };
   });
   return { isDemo, connection, summary, agents, projects, links };
@@ -232,15 +270,17 @@ function demoMap(connection: Connection, list: readonly RoomConfig[]): FlowMap {
 }
 
 /** `list` defaults to the six rooms plus the snapshot's discovered projects; the preview always uses the fixed rooms. */
-export function flowMapModel(connection: Connection, snapshot: OfficeSnapshot | null, now: number, { demo = false }: { demo?: boolean } = {}, list?: readonly RoomConfig[]): FlowMap {
+export function flowMapModel(connection: Connection, snapshot: OfficeSnapshot | null, now: number, { demo = false, slotMap }: { demo?: boolean; slotMap?: SlotMap } = {}, list?: readonly RoomConfig[]): FlowMap {
   if (demo) return demoMap(connection, list ?? rooms);
   const roomList = list ?? roomsFor(snapshot);
   const live = connection === "connected" && snapshot !== null;
-  const specs = flowAgents(snapshot, now, roomList);
+  const { specs, overflow, running: runningLanes } = roster(snapshot, now, roomList, slotMap);
+  const overflowIds = new Set(overflow.map((lane) => lane.id));
   const ids = new Set(specs.map((agent) => agent.id));
   const dispatches = new Map<AgentId, LinkState[]>();
   const labels = new Map<AgentId, { live: boolean; label: string; startedAt?: number }>();
   const links: FlowLink[] = [];
+  const unverified = new Set<AgentId>();
   const projects = boardRooms(roomList).map((room): FlowProject => {
     const desk = snapshot?.desks[room.watchKey!];
     const gateCount = desk?.sharedBrain?.gates?.length ?? 0;
@@ -251,27 +291,35 @@ export function flowMapModel(connection: Connection, snapshot: OfficeSnapshot | 
     // Only a running link carries a label and timer, so stale data never shows a live claim.
     specs.forEach((agent, i) => links.push({ id: projectLinkId(agent.id, room.id), from: agent.id, to: room.id, state: states[i],
       ...(states[i] === "running" ? annotate(runs[agent.id], now) : {}) }));
-    const dispatch = desk?.roles?.neon.dispatch;
+    const roles = deskRoles(desk);
+    const dispatch = roles?.neon.dispatch;
     if (dispatch && dispatch.target !== "neon" && ids.has(dispatch.target)) {
       dispatches.set(dispatch.target, [...(dispatches.get(dispatch.target) ?? []), dispatch.live && live ? "running" : "recent"]);
       const known = labels.get(dispatch.target);
       if (!known || (dispatch.live && !known.live)) labels.set(dispatch.target, { live: dispatch.live, label: dispatch.label, startedAt: dispatch.launchedAt });
     }
     const active = live ? specs.filter((_, i) => states[i] === "running").map((agent) => agent.id) : [];
-    const partial = Boolean(desk?.partial);
+    const lost = unverifiedLanes(desk);
+    if (live) for (const id of lost) unverified.add(id);
+    const partial = Boolean(desk?.partial) || lost.length > 0;
     const best = strongest(states);
-    const tone: FlowTone = !live || !desk ? "unknown" : best === "quiet" && partial ? "unknown" : best;
-    return { id: room.id, name: room.name, tone, activeAgents: active, gateCount, shortStatus: projectStatus(tone, active, partial, specs) };
+    // A running lane that did not fit the column still keeps its project from reading as quiet.
+    const undrawn = live ? (roles?.extras ?? []).filter((extra) => extra.active && overflowIds.has(extra.id)).length : 0;
+    const tone: FlowTone = !live || !desk ? "unknown" : undrawn ? "running" : best === "quiet" && partial ? "unknown" : best;
+    const status = projectStatus(tone, active, partial, specs);
+    const shortStatus = !undrawn ? status : active.length ? `${status} · +${undrawn} lane khác` : `+${undrawn} lane khác đang chạy`;
+    return { id: room.id, name: room.name, tone, activeAgents: active, gateCount, shortStatus };
   });
   const hubs: FlowLink[] = specs.filter((agent) => agent.id !== "neon").map(({ id: target }) => {
     const state = strongest(dispatches.get(target) ?? []);
     return { id: linkId("neon", target), from: "neon", to: target, state, ...(state === "running" ? annotate(labels.get(target), now) : {}) };
   });
-  const neonPartial = live && boardRooms(roomList).some((room) => snapshot?.desks[room.watchKey!]?.roles?.neon.partial);
+  if (live && boardRooms(roomList).some((room) => deskRoles(snapshot?.desks[room.watchKey!])?.neon.partial)) unverified.add("neon");
   const running = projects.filter((project) => project.tone === "running").length;
   const summary = connection === "stale" ? "Dữ liệu đã cũ · không khẳng định luồng đang chạy"
     : connection === "unavailable" ? "Không đọc được dữ liệu"
     : !live ? "Đang đợi dữ liệu"
     : running ? `${running} dự án có luồng đang chạy` : "Không có luồng đang chạy";
-  return assemble(false, connection, summary, specs, projects, [...hubs, ...links], neonPartial);
+  const hidden = overflowOf(overflow, runningLanes, live);
+  return { ...assemble(false, connection, summary, specs, projects, [...hubs, ...links], unverified), ...(hidden ? { overflowLanes: hidden } : {}) };
 }

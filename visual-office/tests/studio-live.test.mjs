@@ -193,10 +193,10 @@ test("SSE error falls back to /__izu/watch at once, then the next tick reopens t
   assert.equal(h.feed.connection, "connected");
   h.tick(POLL_MS); h.timers[0].run(); await flush();
   assert.equal(h.sources.length, 2, "the tick retries the stream");
-  assert.equal(h.calls.length, 1, "no poll while the new stream is within its grace window");
+  assert.equal(h.calls.length, 2, "the fallback poll continues while the new stream is silent");
   h.tick(STALE_AFTER_MS + 1); h.timers[0].run(); await flush();
   assert.equal(h.sources[1].closed, true, "a stream that never delivers is dropped");
-  assert.equal(h.calls.length, 2, "and the watch endpoint is polled at once");
+  assert.equal(h.calls.length, 3, "and the watch endpoint is polled at once");
   assert.equal(h.sources.length, 3, "while the stream is retried");
 });
 

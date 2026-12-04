@@ -39,7 +39,7 @@ const CODEX_VALUE_FLAGS = new Set(["-c", "--config", "-m", "--model", "-p", "--p
 
 /** Canonical Windows form: one separator per run (JSON-escaped "\\\\" too), `..` resolved, no trailing slash, lower case. */
 const canon = (path) => {
-  const text = String(path).trim().replace(/[\\/]+/g, "\\");
+  const text = String(path).normalize("NFC").trim().replace(/[\\/]+/g, "\\");
   return text ? win32.normalize(text).replace(/\\+$/, "").toLowerCase() : "";
 };
 const rootList = (value) => (Array.isArray(value) ? value : [value]).map(canon).filter(Boolean);
@@ -405,6 +405,7 @@ function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS,
   current.sort((a, b) => b.mtime - a.mtime);
   const keep = new Map();
   const activeStarts = new Map();
+  const dispatches = new Map();
   for (const { file, mtime, size, identity } of current) {
     // A transcript is parsed again only when its (mtime, size) or the watched roots change.
     let hit = state.parsed.get(file);
@@ -431,23 +432,26 @@ function collect(state, { roots, now = Date.now(), activeMs = DEFAULT_ACTIVE_MS,
         start = previous.start;
       }
       if (active && start) activeStarts.set(runKey, { start, last: seen, size, identity, rootsKey });
-      if (result.projects[key]) continue; // newest conversation first
       const dispatch = Object.hasOwn(parsed.dispatches, key) ? parsed.dispatches[key] : null;
+      if (dispatch && (!dispatches.has(key) || dispatch.at > dispatches.get(key).at)) dispatches.set(key, dispatch);
+      if (result.projects[key]) continue; // newest conversation first
       result.projects[key] = {
         active,
         ...(last > 0 ? { lastActivity: new Date(last).toISOString() } : {}),
         // Only while active: when the current run of touches on this project began (for the flow map's timer).
         ...(active && start > 0 && start <= last ? { startedAt: new Date(start).toISOString() } : {}),
         ...(focus ? { focus } : {}),
-        // Live only by the dispatch's own time, and never once a later record shows it finished. `launchedAt` (the
-        // record's created_at) tells two consecutive dispatches to the same target apart.
-        ...(dispatch ? { dispatch: { target: dispatch.target, label: DISPATCH_LABELS[dispatch.target] ?? dispatch.label,
-          live: !dispatch.done && dispatch.at > 0 && now - dispatch.at <= activeMs,
-          ...(dispatch.at > 0 ? { launchedAt: new Date(dispatch.at).toISOString() } : {}),
-          // A dynamic target's fixed lane identity (registry or allowlisted model): the watcher moves it into roles.extras.
-          ...(dispatch.agent ? { agent: dispatch.agent, ...(dispatch.done ? { done: true } : {}) } : {}) } } : {}),
       };
     }
+  }
+  // Another conversation can update focus while this launch is still live. Only a newer dispatch replaces it.
+  for (const [key, dispatch] of dispatches) {
+    result.projects[key].dispatch = {
+      target: dispatch.target, label: DISPATCH_LABELS[dispatch.target] ?? dispatch.label,
+      live: !dispatch.done && dispatch.at > 0 && now - dispatch.at <= activeMs,
+      ...(dispatch.at > 0 ? { launchedAt: new Date(dispatch.at).toISOString() } : {}),
+      ...(dispatch.agent ? { agent: dispatch.agent, ...(dispatch.done ? { done: true } : {}) } : {}),
+    };
   }
   state.parsed = keep;
   // The map contains only active projects in the bounded set of readable conversations from this poll.
@@ -476,6 +480,8 @@ export function readAntigravityActivity({ root = null, roots, now, activeMs, io,
 export function createAntigravityActivity({ root = DEFAULT_ANTIGRAVITY_ROOT, discoveryTtlMs = DISCOVERY_TTL_MS, io } = {}) {
   const state = newState(root, discoveryTtlMs, io);
   const read = ({ roots, now, activeMs, agents } = {}) => collect(state, { roots, now, activeMs, agents });
+  read.root = root;
+  read.invalidate = () => { state.discovery = null; };
   read.stats = () => ({ parses: state.parses, cached: state.parsed.size });
   return read;
 }

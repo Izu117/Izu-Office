@@ -334,18 +334,24 @@ test("A5: huge files are tail-read only, and malformed/missing/unreadable inputs
   // Empty dir, missing dir and a file where a directory is expected all stay sane.
   mkdirSync(projectDir(home, "auto-project"), { recursive: true });
   const empty = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: home, now });
-  assert.deepEqual(empty.projects.auto, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, roles: QUIET_ROLES });
+  const { lanes: emptyLanes, ...emptyProject } = empty.projects.auto;
+  assert.equal(emptyLanes.length, 3);
+  assert.deepEqual(emptyProject, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, roles: QUIET_ROLES });
 
   const homeMissing = mkdtempSync(join(tmpdir(), "izu-watch-a5-missing-"));
   const missing = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: homeMissing, now });
-  assert.deepEqual(missing.projects.cotk, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, roles: QUIET_ROLES });
+  const { lanes: missingLanes, ...missingProject } = missing.projects.cotk;
+  assert.equal(missingLanes.length, 3);
+  assert.deepEqual(missingProject, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, roles: QUIET_ROLES });
 
   const homeFile = mkdtempSync(join(tmpdir(), "izu-watch-a5-file-"));
   mkdirSync(join(homeFile, "projects"));
   writeFileSync(projectDir(homeFile, "hoc-project"), "not a directory"); // a file where the hoc directory should be
   const unreadable = watchProjects({ roots: FIXTURE_ROOTS, claudeHome: homeFile, now });
   // A directory we could not look at is not an empty project: the zero is marked unverified.
-  assert.deepEqual(unreadable.projects.hoc, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, partial: ["agents", "transcripts"], roles: QUIET_ROLES });
+  const { lanes: unreadableLanes, ...unreadableProject } = unreadable.projects.hoc;
+  assert.deepEqual(unreadableLanes.map((lane) => lane.status), ["quiet", "unknown", "unknown"]);
+  assert.deepEqual(unreadableProject, { claude: { active: false, lastActivity: null, sessions: 0 }, delegations: [], agents: [], lastPrompt: null, partial: ["agents", "transcripts"], roles: QUIET_ROLES });
 });
 
 function middleware(options) {
@@ -944,7 +950,13 @@ test("R1: a project with no prior sessions is genuinely empty and carries no par
   for (const id of KEYS) assert.equal("partial" in out.projects[id], false, id + " is healthy");
   const desks = officeSnapshot(out, 0).desks;
   for (const id of KEYS) {
-    assert.deepEqual(desks[id], { state: "quiet", recent: false, workers: 0, delegations: 0, roles: QUIET_ROLES }, id + " is a verified quiet zero");
+    const { lanes, ...desk } = desks[id];
+    assert.deepEqual(lanes.map(({ id, kind, status }) => ({ id, kind, status })), [
+      { id: "neon", kind: "core", status: "quiet" },
+      { id: "claude", kind: "core", status: "quiet" },
+      { id: "codex", kind: "core", status: "quiet" },
+    ], id + " has three quiet core lanes");
+    assert.deepEqual(desk, { state: "quiet", recent: false, workers: 0, delegations: 0, roles: QUIET_ROLES }, id + " is a verified quiet zero");
   }
 });
 

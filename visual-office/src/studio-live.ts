@@ -1,4 +1,4 @@
-import type { Connection, Desk, DeskState, Handoff, OfficeSnapshot, Roles } from "./office-snapshot.ts";
+import { deskRoles, type Connection, type Desk, type DeskState, type Handoff, type OfficeSnapshot, type Roles } from "./office-snapshot.ts";
 import type { RoomConfig } from "./office-rooms.ts";
 import { claudeActivityText } from "./claude-activity.ts";
 
@@ -40,7 +40,7 @@ export function roomState(room: RoomConfig, connection: Connection, snapshot: Of
   if (!room.watchKey) return "unassigned";
   const desk = snapshot?.desks[room.watchKey];
   if (connection !== "connected" || !desk) return "unknown";
-  return desk.state === "running" || activeRoles(desk.roles).length ? "running" : desk.state;
+  return desk.state === "running" || activeRoles(deskRoles(desk)).length ? "running" : desk.state;
 }
 
 const count = (value: number, atLeast: boolean | undefined) => (atLeast ? "Ít nhất " : "") + value;
@@ -60,7 +60,7 @@ export function stateLine(room: RoomConfig, connection: Connection, snapshot: Of
   if (state !== "running") return stateText[state];
   const desk = snapshot!.desks[room.watchKey!];
   if (desk.state === "running") return runningLine(desk);
-  const roles = activeRoles(desk.roles);
+  const roles = activeRoles(deskRoles(desk));
   return (roles.length >= 3 ? `${roles.length} agent` : roles.map(({ short }) => short).join(" · ")) + " đang chạy";
 }
 
@@ -86,7 +86,7 @@ export function deskFacts(room: RoomConfig, snapshot: OfficeSnapshot | null, now
 }
 
 function delegationCount(desk: Desk, connection: Connection): string {
-  const neon = desk.roles?.neon.dispatch?.live ? 1 : 0;
+  const neon = deskRoles(desk)?.neon.dispatch?.live ? 1 : 0;
   const value = desk.delegations === null
     ? (neon ? "Ít nhất 1" : "Không đọc được")
     : count(desk.delegations + neon, desk.atLeast?.delegations);

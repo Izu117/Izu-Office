@@ -19,7 +19,7 @@ const groups = () => ({ claude: [], codex: [], extras: [] });
 const baseName = (value) => win32.basename(String(value ?? "")).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, "");
 const desktopClaude = /[\\/]windowsapps[\\/]claude_/i;
 const desktopCodex = /[\\/]windowsapps[\\/]openai\.codex_/i;
-const normalize = (path) => win32.normalize(path).replace(/\\+$/, "").toLowerCase();
+const normalize = (path) => win32.normalize(path.normalize("NFC")).replace(/\\+$/, "").toLowerCase();
 
 // Windows argv quoting: an even run of backslashes before a double quote toggles quoting,
 // while an odd run escapes the quote. Single quotes are handled separately for shell scripts.
@@ -274,6 +274,7 @@ export function createProcessSensor({ platform = process.platform, refreshMs = 1
     timer = undefined;
   };
   return {
+    supported: platform === "win32",
     read({ roots, agents }) {
       const key = JSON.stringify([[...roots], agents.map(({ id, commandMatch }) => [id, commandMatch])]);
       if (key !== scope) { scope = key; inputs = { roots, agents }; }

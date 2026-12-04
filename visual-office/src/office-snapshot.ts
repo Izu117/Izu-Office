@@ -28,6 +28,8 @@ export type Desk = {
   brainHygiene?: BrainHygiene;
   /** Per-agent role summary for the flow map; absent when the watcher sent none or it was malformed. */
   roles?: Roles;
+  /** Canonical per-project lanes. Absent on older watcher payloads. */
+  lanes?: Lane[];
 };
 /**
  * Times are epoch ms. `dispatch` is Neon's latest Claude/Codex launch seen in its own transcript. `partial`: the
@@ -40,7 +42,26 @@ export type WorkerRole = { active: boolean; workers: number; lastActivityAt?: nu
 /** A dynamic agent lane (a non-sol Codex model or an office-agents.json CLI) on one project. */
 export type ExtraRole = { id: string; name: string; short: string; role: string; active: boolean; model?: string; activity?: string; startedAt?: number; lastActivityAt?: number };
 export type Roles = { neon: NeonRole; claude: WorkerRole; codex: WorkerRole; extras?: ExtraRole[] };
+export type Lane = {
+  id: string;
+  kind: "core" | "parallel" | "model" | "external";
+  provider: "antigravity" | "claude" | "codex" | "external";
+  name: string;
+  short: string;
+  role: string;
+  status: "running" | "recent" | "quiet" | "unknown";
+  active: boolean;
+  workers?: number;
+  model?: string;
+  activity?: string;
+  startedAt?: number;
+  lastActivityAt?: number;
+  partial?: true;
+  dispatch?: NeonRole["dispatch"];
+};
 const MAX_ROLE_WORKERS = 999;
+/** Every display string is compared and rendered in NFC, so a decomposed (NFD) source reads and deduplicates the same. */
+const nfc = (value: unknown) => typeof value === "string" ? value.normalize("NFC") : undefined;
 /** The only activity texts accepted for Claude and Codex (the watcher's fixed enum); anything else is dropped. */
 export const WORKER_ACTIVITIES: readonly string[] = ["Đang đọc mã", "Đang sửa mã", "Đang chạy lệnh", "Đang gọi tác nhân", "Đang audit", "Đang xử lý"];
 const NEON_FOCUS: readonly unknown[] = ["Đang điều phối", "Đang kiểm chứng", "Đang khảo sát", "Đang soạn thảo", "Đang xử lý"];
@@ -52,13 +73,26 @@ const PROTOTYPE_KEYS = new Set(["constructor", "__proto__", "prototype", "toStri
 // Lane names and roles: letters, digits, spaces and a few marks; never a path, markup or command syntax.
 const LANE_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} ._·+()-]*$/u;
 const MAX_EXTRAS = 8;
-const laneText = (value: unknown, max: number): string | null =>
-  typeof value === "string" && value.length <= max && LANE_TEXT.test(value) ? value : null;
+/** Credential-shaped text never becomes a label: key ids, secret prefixes, UUIDs and long hex tokens. */
+const SECRET_SHAPES: readonly RegExp[] = [
+  /^(?:AKIA|ASIA|AIDA|AROA)[A-Z0-9]{12,}$/i,
+  /^(?:sk|pk|rk|gh[pousr]|xox[abprs]|akia)[-_]/i,
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  /^[0-9a-f]{32,}$/i,
+];
+/** Checked on the whole string and on each token (split at spaces and the marks that can wrap one, edge dots trimmed). */
+const secretShaped = (text: string) => [text, ...text.split(/[\s()·+]+/u).map((token) => token.replace(/^\.+|\.+$/g, ""))]
+  .some((token) => SECRET_SHAPES.some((shape) => shape.test(token)));
+const laneText = (value: unknown, max: number): string | null => {
+  const text = nfc(value);
+  return text !== undefined && text.length <= max && LANE_TEXT.test(text) && !secretShaped(text) ? text : null;
+};
 const isExtraId = (value: unknown): value is string => typeof value === "string" && EXTRA_ID.test(value) &&
   !CORE_AGENT_IDS.includes(value) && !PROTOTYPE_KEYS.has(value);
-const dispatchLabel = (target: string, label: unknown): string | null => {
+const dispatchLabel = (target: string, raw: unknown, maxName = 30): string | null => {
+  const label = nfc(raw);
   if (Object.hasOwn(DISPATCH_LABELS, target)) return label === DISPATCH_LABELS[target] ? label : null;
-  return isExtraId(target) && typeof label === "string" && label.startsWith("Giao việc ") && laneText(label.slice(10), 30) ? label : null;
+  return isExtraId(target) && label !== undefined && label.startsWith("Giao việc ") && laneText(label.slice(10), maxName) ? label : null;
 };
 const optionalModel = (value: unknown): { model?: string } => {
   const model = cleanModel(value);
@@ -70,8 +104,10 @@ const optionalTime = (value: unknown): { startedAt?: number } => {
   const ms = roleTime(value);
   return typeof ms === "number" ? { startedAt: ms } : {};
 };
-const optionalActivity = (value: unknown): { activity?: string } =>
-  typeof value === "string" && WORKER_ACTIVITIES.includes(value) ? { activity: value } : {};
+const optionalActivity = (value: unknown): { activity?: string } => {
+  const text = nfc(value);
+  return text !== undefined && WORKER_ACTIVITIES.includes(text) ? { activity: text } : {};
+};
 
 /** null = absent; undefined = malformed. */
 const roleTime = (value: unknown): number | null | undefined => {
@@ -112,7 +148,8 @@ function neonRole(value: unknown): NeonRole | null {
   if (!v || typeof v !== "object" || typeof v.active !== "boolean") return null;
   const last = roleTime(v.lastActivity);
   if (last === undefined) return null;
-  const focus = typeof v.focus === "string" && NEON_FOCUS.includes(v.focus) ? v.focus : undefined;
+  const text = nfc(v.focus);
+  const focus = text !== undefined && NEON_FOCUS.includes(text) ? text : undefined;
   let dispatch: NeonRole["dispatch"];
   const d = v.dispatch as Record<string, unknown> | null | undefined;
   const label = d && typeof d === "object" && typeof d.target === "string" ? dispatchLabel(d.target, d.label) : null;
@@ -132,6 +169,131 @@ function roles(value: unknown): Roles | null {
   const extras = extraRoles(v.extras);
   return { neon, claude, codex, ...(extras.length ? { extras } : {}) };
 }
+
+const CORE_LANES = {
+  neon: { provider: "antigravity", role: "Điều phối" },
+  claude: { provider: "claude", role: "Lead Coder" },
+  codex: { provider: "codex", role: "Backend & Audit" },
+} as const;
+const DYNAMIC_LANES = {
+  parallel: { provider: "codex", role: "Luồng song song" },
+  model: { provider: "codex", role: "Model động" },
+  external: { provider: "external", role: "Tác nhân ngoài" },
+} as const;
+const LANE_STATUSES: readonly Lane["status"][] = ["running", "recent", "quiet", "unknown"];
+
+function laneRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const proto = Object.getPrototypeOf(value);
+  return (proto === Object.prototype || proto === null) && !Object.keys(value).some((key) => PROTOTYPE_KEYS.has(key))
+    ? value as Record<string, unknown> : null;
+}
+
+function canonicalDispatch(value: unknown): Lane["dispatch"] {
+  const d = laneRecord(value);
+  if (!d || typeof d.target !== "string" || typeof d.live !== "boolean") return undefined;
+  const label = dispatchLabel(d.target, d.label, 48);
+  if (!label) return undefined;
+  const launchedAt = roleTime(d.launchedAt);
+  return { target: d.target, label, live: d.live, ...(typeof launchedAt === "number" ? { launchedAt } : {}) };
+}
+
+function canonicalLane(value: unknown): Lane | null {
+  const v = laneRecord(value);
+  if (!v || typeof v.id !== "string" || typeof v.kind !== "string" || typeof v.active !== "boolean") return null;
+  const { id, active } = v;
+  const kind = v.kind as Lane["kind"], status = v.status as Lane["status"];
+  const expected = kind === "core" && Object.hasOwn(CORE_LANES, id) ? CORE_LANES[id as keyof typeof CORE_LANES]
+    : isExtraId(id) && Object.hasOwn(DYNAMIC_LANES, kind) ? DYNAMIC_LANES[kind as keyof typeof DYNAMIC_LANES] : null;
+  if (!expected || v.provider !== expected.provider || nfc(v.role) !== expected.role || !LANE_STATUSES.includes(status) || (status === "running") !== active) return null;
+  if ((kind === "model") !== id.startsWith("model-") || (kind === "parallel" && !id.startsWith("codex-slot-"))) return null;
+  const name = laneText(nfc(v.name), 48), short = laneText(nfc(v.short), 16);
+  if (!name || !short) return null;
+  const activity = nfc(v.activity);
+  const last = roleTime(v.lastActivity);
+  const workers = v.workers;
+  const dispatch = id === "neon" ? canonicalDispatch(v.dispatch) : undefined;
+  return { id, kind, provider: expected.provider, name, short, role: expected.role, status, active,
+    ...((id === "claude" || id === "codex") && typeof workers === "number" && Number.isInteger(workers) && workers >= 0 && workers <= MAX_ROLE_WORKERS ? { workers } : {}),
+    ...optionalModel(v.model), ...(activity && (WORKER_ACTIVITIES.includes(activity) || NEON_FOCUS.includes(activity)) ? { activity } : {}),
+    ...(active ? optionalTime(v.startedAt) : {}), ...(typeof last === "number" ? { lastActivityAt: last } : {}),
+    ...(v.partial === true ? { partial: true as const } : {}), ...(dispatch ? { dispatch } : {}) };
+}
+
+function canonicalLanes(value: unknown): Lane[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: Lane[] = [];
+  const ids = new Set<string>();
+  let extras = 0;
+  for (const item of value) {
+    const lane = canonicalLane(item);
+    if (!lane || ids.has(lane.id) || (lane.kind !== "core" && extras >= MAX_EXTRAS)) continue;
+    if (lane.kind !== "core") extras++;
+    ids.add(lane.id);
+    out.push(lane);
+  }
+  return out;
+}
+
+/** Ids of the desk's canonical lanes that could not be fully read: their not-running state is not verified. */
+export const unverifiedLanes = (desk: Desk | undefined): string[] =>
+  (desk?.lanes ?? []).filter((lane) => lane.status === "unknown" || lane.partial).map((lane) => lane.id);
+
+/**
+ * The role summary every view reads: the canonical lanes when the watcher sent any, else the legacy `roles`. A core or
+ * dynamic lane that was dropped as malformed falls back to its legacy role; a registry CLI keeps its own legacy role label.
+ */
+export function deskRoles(desk: Desk | undefined): Roles | undefined {
+  const lanes = desk?.lanes;
+  if (!lanes?.length) return desk?.roles;
+  const legacy = desk!.roles;
+  const timing = ({ startedAt, lastActivityAt }: Lane) => ({
+    ...(startedAt !== undefined ? { startedAt } : {}), ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
+  });
+  const labelled = ({ activity, model }: Lane) => ({ ...(activity && WORKER_ACTIVITIES.includes(activity) ? { activity } : {}), ...(model ? { model } : {}) });
+  const worker = (id: "claude" | "codex"): WorkerRole => {
+    const lane = lanes.find((item) => item.id === id);
+    return lane ? { active: lane.active, workers: lane.workers ?? 0, ...timing(lane), ...labelled(lane) } : legacy?.[id] ?? { active: false, workers: 0 };
+  };
+  const lane = lanes.find((item) => item.id === "neon");
+  const neon: NeonRole = lane ? { active: lane.active, ...timing(lane), ...(lane.activity && NEON_FOCUS.includes(lane.activity) ? { focus: lane.activity } : {}),
+    ...(lane.dispatch ? { dispatch: lane.dispatch } : {}), ...(lane.partial ? { partial: true as const } : {}) }
+    : legacy?.neon ?? { active: false, partial: true };
+  const canonical = lanes.filter((item) => item.kind !== "core").map((item): ExtraRole => ({
+    id: item.id, name: item.name, short: item.short, role: legacy?.extras?.find((extra) => extra.id === item.id)?.role ?? item.role,
+    active: item.active, ...timing(item), ...labelled(item),
+  }));
+  const fallback = (legacy?.extras ?? []).filter((extra) => !canonical.some((item) => item.id === extra.id));
+  const extras = [...canonical, ...fallback].slice(0, MAX_EXTRAS);
+  return { neon, claude: worker("claude"), codex: worker("codex"), ...(extras.length ? { extras } : {}) };
+}
+
+/** A run the watcher saw start and finish between two of its reads (the only buffered event the viewer surfaces). */
+export type CompletedRun = { seq: number; project: string; lane: string; startedAt: number; endedAt: number };
+/** `cursor` and `epoch` resume the watcher's event buffer after a reconnect. */
+export type SnapshotActivity = { epoch: string; cursor: number; events: CompletedRun[] };
+const ACTIVITY_EPOCH = /^[0-9a-f]{12}$/;
+const MAX_CURSOR = 999_999_999;
+const MAX_EVENTS = 200;
+const isSeq = (value: unknown, max: number): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+
+/** Absent or malformed: no cursor. A malformed or unrelated event is dropped on its own. */
+function snapshotActivity(value: unknown, desks: Record<string, Desk>): SnapshotActivity | null {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v !== "object" || typeof v.epoch !== "string" || !ACTIVITY_EPOCH.test(v.epoch) || !isSeq(v.cursor, MAX_CURSOR) || !Array.isArray(v.events)) return null;
+  const events: CompletedRun[] = [];
+  for (const item of v.events.slice(-MAX_EVENTS)) {
+    const e = item as Record<string, unknown> | null;
+    if (!e || typeof e !== "object" || e.type !== "run_completed" || !isSeq(e.seq, v.cursor)) continue;
+    if (typeof e.project !== "string" || !Object.hasOwn(desks, e.project)) continue;
+    if (typeof e.lane !== "string" || !(e.lane === "claude" || e.lane === "codex" || isExtraId(e.lane))) continue;
+    const startedAt = roleTime(e.startedAt), endedAt = roleTime(e.endedAt);
+    if (typeof startedAt !== "number" || typeof endedAt !== "number" || endedAt < startedAt) continue;
+    events.push({ seq: e.seq, project: e.project, lane: e.lane, startedAt, endedAt });
+  }
+  return { epoch: v.epoch, cursor: v.cursor, events };
+}
+
 /**
  * `updatedAt` is a date (YYYY-MM-DD, from the handoff header) or a full ISO time (file mtime). `gates` and `nextSteps` are
  * null when no handoff was recognized (unknown), and [] only when a recognized handoff lists none.
@@ -141,8 +303,11 @@ const MAX_BRAIN_TEXT = 240;
 const MAX_BRAIN_ITEMS = 3;
 const BRAIN_DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
-const brainText = (value: unknown): string | null | undefined =>
-  value === null || value === undefined ? null : typeof value === "string" && value.trim() && value.length <= MAX_BRAIN_TEXT ? value.trim() : undefined;
+const brainText = (value: unknown): string | null | undefined => {
+  if (value === null || value === undefined) return null;
+  const text = nfc(value);
+  return text !== undefined && text.trim() && text.length <= MAX_BRAIN_TEXT ? text.trim() : undefined;
+};
 /** undefined = malformed; null = unknown (absent or null), kept apart from a verified empty list. */
 const brainList = (value: unknown): string[] | null | undefined => {
   if (value === undefined || value === null) return null;
@@ -196,7 +361,7 @@ function brainHygiene(value: unknown): BrainHygiene | null {
   const status = v.status as HygieneStatus;
   const label = HYGIENE_LABELS[status];
   const { issues, handoffLines, headSha, dirtyCount, aheadCount } = v;
-  if (v.label !== label || !Array.isArray(issues) || issues.length > HYGIENE_ISSUES.length ||
+  if (nfc(v.label) !== label ||!Array.isArray(issues) || issues.length > HYGIENE_ISSUES.length ||
       ![...issues].every(hygieneIssue) || new Set(issues).size !== issues.length) return null;
   if (!hygieneCount(handoffLines) || !hygieneCount(dirtyCount) || !hygieneCount(aheadCount) ||
       (headSha !== null && (typeof headSha !== "string" || !/^[0-9a-f]{7,12}$/.test(headSha)))) return null;
@@ -241,7 +406,7 @@ function handoff(value: unknown): Handoff | null {
  */
 export type CatalogEntry = { id: string; name: string; brain: string; root?: string };
 /** `catalog` lists discovered projects that also have a valid desk; absent from older watchers. */
-export type OfficeSnapshot = { at: number; desks: Record<string, Desk>; catalog?: CatalogEntry[] };
+export type OfficeSnapshot = { at: number; desks: Record<string, Desk>; catalog?: CatalogEntry[]; activity?: SnapshotActivity };
 export type Connection = "connecting" | "connected" | "stale" | "unavailable";
 const CATALOG_ID = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const CATALOG_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,47}$/u;
@@ -258,8 +423,9 @@ function catalogEntries(value: unknown, reserved: readonly string[]): CatalogEnt
     const v = item as Record<string, unknown> | null;
     if (!v || typeof v !== "object" || typeof v.id !== "string" || !CATALOG_ID.test(v.id) ||
       PROTOTYPE_KEYS.has(v.id) || reserved.includes(v.id) || out.some((known) => known.id === v.id)) continue;
-    if (typeof v.name !== "string" || !CATALOG_NAME.test(v.name) || typeof v.brain !== "string" || !CATALOG_BRAIN.test(v.brain)) continue;
-    out.push({ id: v.id, name: v.name, brain: v.brain, ...(safeWorkspace(v.root) ? { root: v.root } : {}) });
+    const name = nfc(v.name);
+    if (name === undefined || !CATALOG_NAME.test(name) || typeof v.brain !== "string" || !CATALOG_BRAIN.test(v.brain)) continue;
+    out.push({ id: v.id, name,brain: v.brain, ...(safeWorkspace(v.root) ? { root: v.root } : {}) });
   }
   return out;
 }
@@ -283,7 +449,8 @@ export function officeSnapshot(value: unknown, receivedAt: number, keys: readonl
     return Boolean(desk);
   });
   const at = parseIsoTimestamp((value as { observedAt?: unknown }).observedAt);
-  return { at: Number.isFinite(at) ? at : receivedAt, desks, ...(catalog.length ? { catalog } : {}) };
+  const activity = snapshotActivity((value as { activity?: unknown }).activity, desks);
+  return { at: Number.isFinite(at) ? at : receivedAt, desks, ...(catalog.length ? { catalog } : {}), ...(activity ? { activity } : {}) };
 }
 
 function deskOf(project: unknown): Desk | null {
@@ -310,11 +477,13 @@ function deskOf(project: unknown): Desk | null {
   const brain = brainNote((project as { sharedBrain?: unknown }).sharedBrain);
   const hygiene = brainHygiene((project as { brainHygiene?: unknown }).brainHygiene);
   const role = roles((project as { roles?: unknown }).roles);
+  const lanes = canonicalLanes((project as { lanes?: unknown }).lanes);
   return { state, recent: claude.active, ...(Number.isFinite(lastActivity) ? { lastActivityAt: lastActivity } : {}), workers, delegations: runningDelegations,
     ...(last ? { lastDelegation: last } : {}),
     ...(brain ? { sharedBrain: brain } : {}),
     ...(hygiene ? { brainHygiene: hygiene } : {}),
     ...(role ? { roles: role } : {}),
+    ...(lanes ? { lanes } : {}),
     ...(partialDesk ? { partial: { agents: agentsFailed, transcripts: transcriptsFailed } } : {}),
     ...(atLeast.workers || atLeast.delegations ? { atLeast } : {}) };
 }

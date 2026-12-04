@@ -138,7 +138,13 @@ test("P5: a Codex home that was never used, or whose day folder is missing, is n
   const payload = watchProjects({ roots: ROOTS, claudeHome: w.claudeHome, now: NOW, activity: w.activity, codex: never, listWorktrees: () => [] });
   for (const id of KEYS) assert.equal("partial" in payload.projects[id], false, id);
   const quietRoles = { neon: { active: false }, claude: { active: false, workers: 0 }, codex: { active: false, workers: 0 } };
-  assert.deepEqual(officeSnapshot(payload, 0, KEYS).desks.hoc, { state: "quiet", recent: false, workers: 0, delegations: 0, roles: quietRoles });
+  const { lanes, ...desk } = officeSnapshot(payload, 0, KEYS).desks.hoc;
+  assert.deepEqual(lanes.map(({ id, kind, status }) => ({ id, kind, status })), [
+    { id: "neon", kind: "core", status: "quiet" },
+    { id: "claude", kind: "core", status: "quiet" },
+    { id: "codex", kind: "core", status: "quiet" },
+  ]);
+  assert.deepEqual(desk, { state: "quiet", recent: false, workers: 0, delegations: 0, roles: quietRoles });
 });
 
 test("P6: a failure heals: once the unreadable path is gone the marker goes away", () => {

@@ -1,4 +1,4 @@
-import { AGENTS, DEMO_BANNER, flowMapModel, isProjectLink, linkIds, timedText, formatElapsed, type AgentId, type AgentSpec, type FlowMap } from "./flow-map-model.ts";
+import { AGENTS, DEMO_BANNER, flowMapModel, isProjectLink, linkIds, timedText, formatElapsed, type AgentId, type AgentSpec, type FlowMap, type SlotMap } from "./flow-map-model.ts";
 import { boardRooms } from "./board-model.ts";
 import { focusIndex } from "./event-feed.ts";
 import type { Connection, OfficeSnapshot } from "./office-snapshot.ts";
@@ -36,6 +36,8 @@ const LANE_RISER = (slot: number) => 140 - 24 * slot;
 const LANE_TRUNK = (slot: number) => 558 + 8 * slot;
 const LANE_ENTRY = (slot: number) => 48 + 24 * slot;
 const LANE_GAP = 24;
+/** The "+N lane khác" badge under the last drawn lane. */
+const OVERFLOW = { gap: 12, h: 28 };
 // Pill sizing for Segoe UI Semibold: a generous per-character width plus padding, so the text always fits its box.
 const MAX_PILL = 28;
 const PILL_CHAR = 8.2;
@@ -45,6 +47,9 @@ const PILL_RAIL_GAP = 4;
 /** Project pills end this far before the project card. */
 const PILL_GAP = 14;
 const MAX_FOCUS = 26;
+// Per-character width estimates for card text that cannot be measured (16 px name, 13 px status).
+const NAME_CHAR = 16;
+const STATUS_CHAR = 7;
 export const MOTION_NOTE = "Windows đang tắt hiệu ứng chuyển động · Đang hiển thị chế độ tĩnh";
 /** The three stacked beam layers, outermost first. */
 export const BEAM_LAYERS = ["flow-beam-glow", "flow-beam-mid", "flow-beam-core"] as const;
@@ -168,6 +173,9 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   const motionQuery = win?.matchMedia?.("(prefers-reduced-motion: reduce)");
   let reducedMotion = Boolean(motionQuery?.matches);
   let motionOverride = initialMotionOverride;
+  // Each drawn lane keeps its slot (place and hue) for as long as this renderer keeps drawing it.
+  const slotMap: SlotMap = new Map();
+  let baseHeight = H;
   // Switching views parks the map until its next render.
   let parked = false;
 
@@ -176,6 +184,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   const motionNote = html("p", { class: "flow-motion-note", role: "note" }, MOTION_NOTE);
   const motionButton = html("button", { type: "button", class: "flow-motion-toggle", "aria-pressed": "false" }, "Bật tia sáng");
   const motionControls = html("div", { class: "flow-motion-controls", hidden: "" }, undefined, motionNote, motionButton);
+  const overflowChip = html("p", { class: "flow-overflow", role: "note", tabindex: "0", hidden: "" });
   const demoButton = html("button", { type: "button", class: "flow-demo", "aria-pressed": "false" }, "Xem thử luồng");
   const banner = html("p", { class: "flow-banner", role: "note", hidden: "" }, DEMO_BANNER);
 
@@ -192,6 +201,11 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   const nodeLayer = svg("g", { class: "flow-nodes" });
   // Neither a later conduit bed nor a pill can cover a running beam, including its widest glow.
   canvas.append(conduitLayer, beamLayer, nodeLayer, labelLayer);
+  const overflowBox = svg("rect", { x: LANE.x, y: 0, width: LANE.w, height: OVERFLOW.h, rx: OVERFLOW.h / 2 });
+  const overflowText = svg("text", { x: LANE.x + LANE.w / 2, y: 0, "text-anchor": "middle" });
+  const overflowTitle = svg("title");
+  // Lives in the node layer (re-attached by build), so pills still paint above it.
+  const overflowBadge = svg("g", { class: "flow-overflow-badge", hidden: "", "aria-hidden": "true" }, overflowTitle, overflowBox, overflowText);
 
   type LinkView = { fromKey: string; toKey: string; groups: readonly SVGGElement[]; label: SVGGElement; labelText: SVGTextElement; labelBox: SVGRectElement; anchor: Point; align: "start" | "end" | "none" };
   const setLinkFlag = ({ groups }: LinkView, name: string, on: boolean) => {
@@ -233,9 +247,11 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   }
 
   let topology = "";
+  const topologyKey = (agents: readonly AgentSpec[], projects: readonly ProjectSpec[]) =>
+    agents.map((agent) => (agent.slot === undefined ? agent.id : `${agent.id}@${agent.slot}`)).join(",") + "|" + projects.map((project) => project.id).join(",");
   /** (Re)builds every lane, project, link, chip and card; only called when the set of agent or project ids changes. */
   function build(agents: readonly AgentSpec[], projects: readonly ProjectSpec[]): void {
-    topology = agents.map((agent) => agent.id).join(",") + "|" + projects.map((project) => project.id).join(",");
+    topology = topologyKey(agents, projects);
     const active = doc.activeElement;
     const oldNodes = [...nodes.keys()];
     const oldCards = [...cardViews.keys()];
@@ -248,7 +264,9 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
     if (focusAgent && !agentIds.includes(focusAgent)) focusAgent = null;
     hoverId = null;
     const slots = new Map(agents.flatMap((agent) => (agent.slot === undefined ? [] : [[agent.id, agent.slot] as [string, number]])));
-    const layout = flowLayout(slots.size, projects.length);
+    // Sticky slots can leave gaps, so the canvas is sized for the highest slot in use.
+    const layout = flowLayout(Math.max(0, ...[...slots.values()].map((slot) => slot + 1)), projects.length);
+    baseHeight = layout.height;
     const slotAttr = (id: string): Record<string, string> => (slots.has(id) ? { "data-slot": String(slots.get(id)) } : {});
     setAttr(canvas, "viewBox", `0 0 ${W} ${layout.height}`);
     setAttr(grid, "height", String(layout.height));
@@ -308,6 +326,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       nodeLayer.append(group);
       nodes.set("project:" + room.id, { group, status, name, title, extra: { badge, text: badgeText } });
     });
+    nodeLayer.append(overflowBadge);
     for (const [key, view] of nodes) {
       const kind = view.group.getAttribute("data-kind");
       const id = view.group.getAttribute("data-id")!;
@@ -364,7 +383,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
   build(AGENTS, boardRooms());
 
   const root = html("div", { class: "flow-map-body" }, undefined,
-    html("div", { class: "flow-toolbar" }, undefined, pill, motionControls, demoButton), banner,
+    html("div", { class: "flow-toolbar" }, undefined, pill, overflowChip, motionControls, demoButton), banner,
     html("div", { class: "flow-stage" }, undefined, canvas), strip, cards);
 
   // Beams run only while shown, current and allowed; the attribute alone starts or stops them (CSS).
@@ -396,12 +415,12 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
     demoButton.setAttribute("aria-pressed", String(demo));
     setHidden(banner, !demo);
     onDemoChange?.(demo);
-    if (last && !parked) paint(flowMapModel(last.connection, last.snapshot, last.now, { demo }), last.selected);
+    if (last && !parked) paint(flowMapModel(last.connection, last.snapshot, last.now, { demo, slotMap }), last.selected);
   });
 
   function paint(map: FlowMap, selected: string): void {
-    const next = map.agents.map((agent) => agent.id).join(",") + "|" + map.projects.map((project) => project.id).join(",");
-    if (next !== topology) build(map.agents, map.projects);
+    if (topologyKey(map.agents, map.projects) !== topology) build(map.agents, map.projects);
+    paintOverflow(map);
     setAttr(canvas, "data-connection", map.isDemo ? "demo" : map.connection);
     setAttr(pill, "data-state", map.isDemo ? "demo" : map.connection);
     setText(summary, map.summary);
@@ -432,7 +451,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       setAttr(view.group, "aria-label", described);
       setText(view.title, described);
       // A core agent's name follows the observed model; the box size never depends on it.
-      paintName(view.name, cap(agent.name, 22), agentBox(agent.id).w - 36);
+      fitText(view.name, cap(agent.name, 22), agentBox(agent.id).w - 36);
       setText(view.status, agent.statusText);
       setText(view.focus!, focus);
       const chip = chips.get(agent.id)!;
@@ -453,8 +472,9 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
       const described = [project.name, project.shortStatus, gates].filter(Boolean).join(", ");
       setAttr(view.group, "aria-label", described);
       setText(view.title, described);
-      paintName(view.name, cap(project.name, 20), PROJECT.w - 42);
-      setText(view.status, project.shortStatus);
+      fitText(view.name, cap(project.name, 20), PROJECT.w - 42);
+      // The full status stays in the title and aria-label; the drawn line is squeezed to the card.
+      fitText(view.status, project.shortStatus, PROJECT.w - 42, STATUS_CHAR);
       setText(view.extra!.text, project.gateCount ? `${project.gateCount} cổng` : "");
       setHidden(view.extra!.badge, !gates);
       const card = cardViews.get(project.id)!;
@@ -469,11 +489,37 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
     }
   }
 
-  function paintName(node: SVGTextElement, text: string, width: number): void {
+  /** Lanes beyond the drawn ones: a badge under the agent column and a toolbar chip (also the narrow layout's). */
+  function paintOverflow(map: FlowMap): void {
+    const more = map.overflowLanes;
+    const text = more ? `+${more.count} lane khác` : "";
+    const lowest = Math.max(0, ...map.agents.map((agent) => agent.slot ?? 0));
+    const y = LANE.top + lowest * LANE.step + LANE.h + OVERFLOW.gap;
+    const height = more ? Math.max(baseHeight, y + OVERFLOW.h + OVERFLOW.gap) : baseHeight;
+    setAttr(canvas, "viewBox", `0 0 ${W} ${height}`);
+    setAttr(grid, "height", String(height));
+    setHidden(overflowBadge, !more);
+    setHidden(overflowChip, !more);
+    setText(overflowChip, text);
+    setText(overflowText, text);
+    setText(overflowTitle, more?.summary ?? "");
+    if (!more) {
+      for (const [node, name] of [[overflowChip, "title"], [overflowChip, "aria-label"], [pill, "title"]] as const) node.removeAttribute(name);
+      return;
+    }
+    setAttr(overflowBox, "y", String(y));
+    setAttr(overflowText, "y", String(y + OVERFLOW.h / 2 + 4));
+    setAttr(overflowChip, "title", more.summary);
+    setAttr(overflowChip, "aria-label", more.summary);
+    setAttr(pill, "title", more.summary);
+  }
+
+  /** Writes SVG text, compressed only when wider than `width`; `perChar` estimates it where it cannot be measured. */
+  function fitText(node: SVGTextElement, text: string, width: number, perChar = NAME_CHAR): void {
     if (node.textContent === text) return;
     setText(node, text);
     node.removeAttribute("textLength");
-    const natural = node.getComputedTextLength?.() || text.length * 16;
+    const natural = node.getComputedTextLength?.() || text.length * perChar;
     if (natural > width) {
       setAttr(node, "textLength", String(width));
       setAttr(node, "lengthAdjust", "spacingAndGlyphs");
@@ -486,7 +532,7 @@ export function createFlowMap(onSelectProject: (id: string) => void, doc: Docume
     render(connection, snapshot, now, selected) {
       last = { connection, snapshot, now, selected };
       parked = false;
-      paint(flowMapModel(connection, snapshot, now, { demo }), selected);
+      paint(flowMapModel(connection, snapshot, now, { demo, slotMap }), selected);
     },
     stopMotion() {
       parked = true;

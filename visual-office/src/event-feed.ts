@@ -1,16 +1,19 @@
 import { roomsFor, type RoomConfig } from "./office-rooms.ts";
 import { boardRooms } from "./board-model.ts";
 import { AGENTS, flowMapModel, isProjectLink, projectLinkId, type FlowMap } from "./flow-map-model.ts";
-import type { Connection, OfficeSnapshot } from "./office-snapshot.ts";
+import { deskRoles, unverifiedLanes, type CompletedRun, type Connection, type OfficeSnapshot } from "./office-snapshot.ts";
 
 /**
  * Recent state changes seen by this page, in memory only (newest first, at most FEED_MAX). It diffs consecutive connected
  * snapshots: a stale or unavailable read never adds an event. The first connected snapshot is the baseline; it only seeds
  * up to SEED_MAX of its newest fully read running or recent activities, flagged `seed`, so the panel is not empty on load.
- * The preview scenario has its own fixed list, flagged `demo`, that never touches the real one. No DOM, no storage, no writes.
+ * The preview scenario has its own fixed list, flagged `demo`, that never touches the real one. The watcher's buffered
+ * `run_completed` events add the short runs no diff could see, once each. No DOM, no storage, no writes.
  */
 export const FEED_MAX = 8;
 export const SEED_MAX = 4;
+/** Buffered run ids remembered, comfortably above the watcher's own buffer. */
+const RUNS_MAX = 400;
 /** `seed`: already true when the page connected (not a transition this page saw happen). */
 export type FeedEvent = { key: string; at: number; projectId: string; text: string; demo: boolean; seed?: true };
 
@@ -35,8 +38,9 @@ function seen(snapshot: OfficeSnapshot, list: readonly RoomConfig[]): { next: Se
     const desk = snapshot.desks[room.watchKey!];
     const last = desk?.lastDelegation;
     if (last) delegations.set(room.id, `${last.cli}|${last.launchedAt}|${last.live ? "live" : last.outcome}`);
-    const dispatch = desk?.roles?.neon.dispatch;
-    const extras = desk?.roles?.extras ?? [];
+    const roles = deskRoles(desk);
+    const dispatch = roles?.neon.dispatch;
+    const extras = roles?.extras ?? [];
     for (const extra of extras) if (extra.active) {
       running.set(projectLinkId(extra.id, room.id), { from: extra.id, to: room.id, short: extra.short, name: room.name });
     }
@@ -46,9 +50,14 @@ function seen(snapshot: OfficeSnapshot, list: readonly RoomConfig[]): { next: Se
       held.workers.add(room.id);
     }
     if (desk?.partial?.transcripts) held.delegations.add(room.id);
-    if (!desk?.roles || desk.roles.neon.partial) {
+    if (!roles || roles.neon.partial) {
       held.links.add(projectLinkId("neon", room.id));
       held.dispatches.add(room.id);
+    }
+    // A lane that lost its evidence keeps its last observed state: losing sight of a run is not its finish.
+    for (const id of unverifiedLanes(desk)) {
+      held.links.add(projectLinkId(id, room.id));
+      if (id === "neon") held.dispatches.add(room.id);
     }
   }
   return { next: { running, delegations, dispatches }, held, map };
@@ -66,9 +75,10 @@ function seedEvents(snapshot: OfficeSnapshot, map: FlowMap, held: Held, list: re
     const room = rooms.get(link.to);
     if (!room || !isProjectLink(link) || link.state === "quiet" || held.links.has(link.id)) continue;
     const desk = snapshot.desks[room.watchKey!];
-    if (!desk || desk.partial || desk.roles?.neon.partial) continue;
+    const roles = deskRoles(desk);
+    if (!desk || desk.partial || roles?.neon.partial) continue;
     const from = link.from;
-    const role = from === "neon" || from === "claude" || from === "codex" ? desk.roles?.[from] : desk.roles?.extras?.find((extra) => extra.id === from);
+    const role = from === "neon" || from === "claude" || from === "codex" ? roles?.[from] : roles?.extras?.find((extra) => extra.id === from);
     const at = role?.lastActivityAt ?? (link.from === "claude" ? desk.lastActivityAt : undefined) ?? (link.state === "running" ? snapshot.at : undefined);
     if (at === undefined) continue;
     const text = `${short(link.from)} · ${room.name} · ${link.state === "running" ? "đang chạy" : "hoạt động gần đây"}`;
@@ -102,6 +112,46 @@ export function createEventFeed(list?: readonly RoomConfig[]): EventFeed {
   let prev: Seen | null = null;
   let unverified: Held | null = null;
   let events: FeedEvent[] = [];
+  const seenRuns = new Set<string>();
+
+  /** Marks a buffered run as handled; true the first time. */
+  const firstSight = (id: string) => {
+    if (seenRuns.has(id)) return false;
+    seenRuns.add(id);
+    if (seenRuns.size > RUNS_MAX) seenRuns.delete(seenRuns.values().next().value!);
+    return true;
+  };
+
+  /** Diffed finishes already matched to a buffered run. */
+  const consumed = new WeakSet<FeedEvent>();
+
+  /**
+   * A finish the diff already listed (stamped after the run began) is the same transition, so that run is not repeated.
+   * One listed finish stands for one run only; the latest-ended runs claim the newest finishes first.
+   */
+  function alreadyListed(runs: readonly CompletedRun[]): Set<CompletedRun> {
+    const listed = new Set<CompletedRun>();
+    for (const run of [...runs].sort((a, b) => b.endedAt - a.endedAt)) {
+      const key = projectLinkId(run.lane, run.project) + "|stop";
+      const stop = events.find((event) => event.key === key && event.at >= run.startedAt && !consumed.has(event));
+      if (!stop) continue;
+      consumed.add(stop);
+      listed.add(run);
+    }
+    return listed;
+  }
+
+  function completed(epoch: string, snapshot: OfficeSnapshot, map: FlowMap, run: CompletedRun): void {
+    const link = projectLinkId(run.lane, run.project);
+    const name = names.get(run.project);
+    if (!name) return;
+    const short = map.agents.find((agent) => agent.id === run.lane)?.short
+      ?? deskRoles(snapshot.desks[run.project])?.extras?.find((extra) => extra.id === run.lane)?.short ?? "Lane khác";
+    const event: FeedEvent = { key: `${link}|run|${epoch}|${run.seq}`, at: run.endedAt, projectId: run.project, text: `${short} · ${name} · vừa xong`, demo: false };
+    const older = events.findIndex((known) => known.at <= event.at);
+    const index = older < 0 ? events.length : older;
+    events = [...events.slice(0, index), event, ...events.slice(index)].slice(0, FEED_MAX);
+  }
 
   const push = (at: number, projectId: string, key: string, text: string) => {
     // A flapping source never repeats the newest line for the same project and change.
@@ -149,6 +199,14 @@ export function createEventFeed(list?: readonly RoomConfig[]): EventFeed {
           if (launchedAt && events.some((event) => event.key === key)) continue;
           push(at, projectId, key, `Neon → ${short} · ${names.get(projectId)} · giao việc mới`);
         }
+      }
+      // The first reading is a baseline: whatever it carries is only remembered.
+      const baseline = !prev;
+      const activity = snapshot.activity;
+      const unseen = (activity?.events ?? []).filter((run) => firstSight(`${activity!.epoch}|${run.seq}`));
+      if (!baseline) {
+        const listed = alreadyListed(unseen);
+        for (const run of unseen) if (!listed.has(run)) completed(activity!.epoch, snapshot, map, run);
       }
       prev = next;
     },
