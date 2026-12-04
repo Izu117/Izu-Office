@@ -410,10 +410,12 @@ internal sealed class AlertLedger
     private bool occupied;
     private int stops;
     internal bool HasWatchdog { get { return watchdog.Count > 0; } }
+    internal bool FreshWatchdog { get; private set; }
 
     internal List<string> Update(Snapshot snapshot, ServerMode mode, int unexpectedStops, DateTimeOffset now, bool muted,
         bool stale = false)
     {
+        FreshWatchdog = false;
         var alerts = new List<string>();
         if (mode != ServerMode.Unknown)
         {
@@ -430,6 +432,7 @@ internal sealed class AlertLedger
                 .Select(row => row.Key), StringComparer.Ordinal);
             watchdog.RemoveWhere(key => !overdue.Contains(key) && !snapshot.IsUnverifiedLaneKey(key));
             int fresh = overdue.Count(key => watchdog.Add(key));
+            FreshWatchdog = fresh > 0;
             if (fresh == 1) alerts.Add("Có tác nhân chạy quá 5 phút. Bấm để mở Izu Office.");
             if (fresh > 1) alerts.Add(fresh + " tác nhân chạy quá 5 phút. Bấm để mở Izu Office.");
         }
@@ -441,6 +444,7 @@ internal sealed class AlertLedger
 internal sealed class TrayPreferences
 {
     internal bool Muted, HudPinned, HudExpanded;
+    internal bool HudAutoDim = true;
     internal int? HudX, HudY;
 
     internal TrayPreferences Copy() { return (TrayPreferences)MemberwiseClone(); }
@@ -462,6 +466,7 @@ internal static class TrayState
                 Muted = Equals(Json.Get(map, "muted"), true),
                 HudPinned = Equals(Json.Get(map, "hudPinned"), true),
                 HudExpanded = Equals(Json.Get(map, "hudExpanded"), true),
+                HudAutoDim = !Equals(Json.Get(map, "hudAutoDim"), false),
                 HudX = placed ? (int?)(int)x : null,
                 HudY = placed ? (int?)(int)y : null
             };
@@ -484,7 +489,8 @@ internal static class TrayState
         string json = Json.Serializer().Serialize(new Dictionary<string, object>
         {
             { "muted", preferences.Muted }, { "hudPinned", preferences.HudPinned },
-            { "hudExpanded", preferences.HudExpanded }, { "hudX", preferences.HudX }, { "hudY", preferences.HudY }
+            { "hudExpanded", preferences.HudExpanded }, { "hudAutoDim", preferences.HudAutoDim },
+            { "hudX", preferences.HudX }, { "hudY", preferences.HudY }
         });
         string temp = path + ".tmp";
         try
@@ -1509,13 +1515,17 @@ internal sealed class MiniHud : Form
     private const int ConduitWidth = 44, AgentWidth = 86, RowHeight = 30;
     private const int WmMouseActivate = 0x0021, MaNoActivate = 3;
     private const int ExTopMost = 0x00000008, ExToolWindow = 0x00000080, ExNoActivate = 0x08000000;
-    private const double RestOpacity = 0.88;
+    private const double RestOpacity = 0.88, DimmedOpacity = 0.15;
+    private const int AutoDimDelayMs = 30000, FadeDurationMs = 280;
+    private static readonly Stopwatch IdleClock = Stopwatch.StartNew();
     private const TextFormatFlags LineFlags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine |
         TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding;
 
     private readonly Font bodyFont = new Font("Segoe UI", 8.5f);
     private readonly Font boldFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-    private readonly System.Windows.Forms.Timer flowTimer;
+    private readonly System.Windows.Forms.Timer flowTimer, dimTimer, fadeTimer;
+    private readonly Func<long> monotonicMs;
+    private readonly Func<bool> pointerOverHud;
     private readonly float zoom;
     private readonly Action toggle, openMap, showMenu, moved;
     private List<AgentRow> visibleRows = new List<AgentRow>();
@@ -1524,6 +1534,9 @@ internal sealed class MiniHud : Form
     private Color dot = Theme.Slate, summaryTone = Theme.Muted;
     private int overflow, disposed;
     private bool expanded, stale, watchdog, toggleHot, togglePressed, clickStartedOnToggle, pressed, dragging;
+    private bool autoDimEnabled = true, dimmed, menuOpen;
+    private long idleSince, fadeStarted;
+    private double fadeFrom;
     private float flowPhase;
     private Point pressCursor, pressLocation;
 
@@ -1534,16 +1547,48 @@ internal sealed class MiniHud : Form
     }
 
     internal bool FlowAnimationActive { get { return disposed == 0 && flowTimer.Enabled; } }
+    internal bool IsDimmed { get { return dimmed; } }
+    internal bool AutoDimTimersActive { get { return dimTimer.Enabled || fadeTimer.Enabled; } }
+
+    internal bool AutoDimEnabled
+    {
+        get { return autoDimEnabled; }
+        set
+        {
+            if (autoDimEnabled == value) return;
+            autoDimEnabled = value;
+            Wake();
+        }
+    }
+
+    internal bool MenuOpen
+    {
+        get { return menuOpen; }
+        set
+        {
+            if (menuOpen == value) return;
+            menuOpen = value;
+            Wake();
+        }
+    }
+
     // Where the user left the collapsed pill. Expanding re-clamps from here, so collapsing returns to it.
     internal Point? PillAnchor { get; set; }
 
-    internal MiniHud(Action toggle, Action openMap, Action showMenu, Action moved)
+    internal MiniHud(Action toggle, Action openMap, Action showMenu, Action moved,
+        Func<long> monotonicMs = null, Func<bool> pointerOverHud = null)
     {
         this.toggle = toggle;
         this.openMap = openMap;
         this.showMenu = showMenu;
         this.moved = moved;
+        this.monotonicMs = monotonicMs ?? delegate { return IdleClock.ElapsedMilliseconds; };
+        this.pointerOverHud = pointerOverHud ?? delegate { return ClientRectangle.Contains(PointToClient(Cursor.Position)); };
         using (var graphics = Graphics.FromHwnd(IntPtr.Zero)) zoom = graphics.DpiX / 96f;
+        dimTimer = new System.Windows.Forms.Timer { Interval = 250 };
+        dimTimer.Tick += delegate { SyncOpacity(); };
+        fadeTimer = new System.Windows.Forms.Timer { Interval = 33 };
+        fadeTimer.Tick += delegate { AdvanceFade(); };
         flowTimer = new System.Windows.Forms.Timer { Interval = 66 };
         flowTimer.Tick += delegate
         {
@@ -1672,14 +1717,22 @@ internal sealed class MiniHud : Form
     private void UpdateFlowTimerState()
     {
         if (flowTimer == null || disposed != 0) return;
-        flowTimer.Enabled = Visible && Expanded && !stale && visibleRows.Count > 0;
+        flowTimer.Enabled = Visible && Expanded && !stale && !dimmed && visibleRows.Count > 0;
         if (!flowTimer.Enabled) flowPhase = 0;
     }
 
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
-        UpdateFlowTimerState();
+        if (dimTimer == null || disposed != 0) return;
+        if (Visible) Wake();
+        else
+        {
+            dimTimer.Stop();
+            fadeTimer.Stop();
+            dimmed = false;
+            UpdateFlowTimerState();
+        }
     }
 
     private int ContentHeight()
@@ -1705,19 +1758,65 @@ internal sealed class MiniHud : Form
         if (dragging)
         {
             Size = size;
+            SyncOpacity();
             return;
         }
         int padding = Scale(14);
         Point origin = PillAnchor ?? new Point(work.Right - Math.Min(CollapsedWidth, work.Width) - padding, work.Top + padding);
         Rectangle next = SnapAndClamp(new Rectangle(origin, size), work, Scale(16), padding);
         if (Bounds != next) Bounds = next;
-        if (Visible) SyncOpacity();
+        SyncOpacity();
+    }
+
+    private bool HoldingPointer { get { return dragging || pressed || (togglePressed && Capture); } }
+    private bool IsInteracting() { return HoldingPointer || pointerOverHud(); }
+
+    internal void Wake() { if (disposed == 0 && Visible) Wake(IsInteracting()); }
+
+    private void Wake(bool interacting)
+    {
+        if (disposed != 0 || !Visible) return;
+        dimmed = false;
+        fadeTimer.Stop();
+        idleSince = monotonicMs();
+        double opacity = interacting ? 1.0 : RestOpacity;
+        if (Opacity != opacity) Opacity = opacity;
+        dimTimer.Enabled = autoDimEnabled && !menuOpen;
+        UpdateFlowTimerState();
     }
 
     private void SyncOpacity()
     {
-        double next = dragging || ClientRectangle.Contains(PointToClient(Cursor.Position)) ? 1.0 : RestOpacity;
-        if (Math.Abs(Opacity - next) > 0.001) Opacity = next;
+        if (disposed != 0 || !Visible) return;
+        if (IsInteracting())
+        {
+            if (dimmed || Opacity != 1.0) Wake(true);
+            else idleSince = monotonicMs();
+            return;
+        }
+        if (Opacity == 1.0) Wake(false);
+        if (!autoDimEnabled || menuOpen || dimmed) return;
+        long current = monotonicMs();
+        if (current - idleSince < AutoDimDelayMs) return;
+        dimmed = true;
+        UpdateFlowTimerState();
+        dimTimer.Stop();
+        fadeFrom = Opacity;
+        fadeStarted = current;
+        fadeTimer.Start();
+    }
+
+    internal void AdvanceFade()
+    {
+        if (disposed != 0 || !fadeTimer.Enabled) return;
+        if (IsInteracting()) { Wake(true); return; }
+        double progress = (monotonicMs() - fadeStarted) / (double)FadeDurationMs;
+        if (progress >= 1.0)
+        {
+            Opacity = DimmedOpacity;
+            fadeTimer.Stop();
+        }
+        else Opacity = fadeFrom + (DimmedOpacity - fadeFrom) * progress;
     }
 
     private void SetToggleHot(bool hot)
@@ -1731,19 +1830,20 @@ internal sealed class MiniHud : Form
     protected override void OnMouseEnter(EventArgs e)
     {
         base.OnMouseEnter(e);
-        Opacity = 1.0;
+        Wake(true);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
         SetToggleHot(false);
-        SyncOpacity();
+        Wake(HoldingPointer);
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        Wake(true);
         if (e.Button != MouseButtons.Left) return;
         togglePressed = ToggleBounds.Contains(e.Location);
         // Expanding can slide other content under the pointer between the two clicks of a double-click.
@@ -1774,32 +1874,32 @@ internal sealed class MiniHud : Form
         base.OnMouseUp(e);
         if (e.Button == MouseButtons.Right)
         {
+            Wake();
             showMenu();
             return;
         }
-        if (e.Button != MouseButtons.Left) return;
+        if (e.Button != MouseButtons.Left) { Wake(); return; }
         bool clickedToggle = togglePressed && ToggleBounds.Contains(e.Location);
         togglePressed = false;
         FinishDrag();
         if (clickedToggle) toggle();
-        UpdateFlowTimerState();
     }
 
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
         base.OnMouseCaptureChanged(e);
-        if (!Capture) FinishDrag();
+        if (!Capture && (pressed || dragging)) FinishDrag();
     }
 
     private void FinishDrag()
     {
         pressed = false;
-        if (!dragging) return;
+        if (!dragging) { Wake(); return; }
         dragging = false;
         Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
         Bounds = SnapAndClamp(Bounds, work, Scale(16), Scale(14));
         PillAnchor = AnchorFor(Bounds, work, new Size(CollapsedWidth, Scale(32)), Scale(14));
-        SyncOpacity();
+        Wake();
         moved();
     }
 
@@ -1960,7 +2060,12 @@ internal sealed class MiniHud : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing && Interlocked.Exchange(ref disposed, 1) != 0) return;
-        if (disposing) flowTimer.Dispose();
+        if (disposing)
+        {
+            dimTimer.Dispose();
+            fadeTimer.Dispose();
+            flowTimer.Dispose();
+        }
         base.Dispose(disposing);
         if (disposing)
         {
@@ -1993,7 +2098,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly NotifyIcon tray;
     private readonly ContextMenuStrip menu;
     private readonly Popup popup;
-    private readonly ToolStripMenuItem pin, power, restart, mute, stopExit;
+    private readonly ToolStripMenuItem pin, autoDim, power, restart, mute, stopExit;
     private readonly MiniHud hud;
     private readonly bool interactive;
     private static readonly Keys[] HudMenuMouseButtons = { Keys.LButton, Keys.RButton, Keys.MButton };
@@ -2022,14 +2127,16 @@ internal sealed class TrayApp : ApplicationContext
         // Catch up on changes that arrived before the HUD had a handle to post to.
         hud.HandleCreated += delegate { OnTelemetryChanged(); };
         hud.Expanded = preferences.HudExpanded;
+        hud.AutoDimEnabled = preferences.HudAutoDim;
         if (preferences.HudX.HasValue && preferences.HudY.HasValue)
             hud.PillAnchor = new Point(preferences.HudX.Value, preferences.HudY.Value);
         menu = new ContextMenuStrip { Renderer = new ToolStripProfessionalRenderer(new TrayMenuColors()) };
         menuWatch = new System.Windows.Forms.Timer { Interval = 30 };
         menuWatch.Tick += delegate { DismissHudMenu(); };
-        menu.Closed += delegate { menuWatch.Stop(); };
+        menu.Closed += delegate { menuWatch.Stop(); hud.MenuOpen = false; };
         AddItem("Mở bảng nhanh", TogglePopup);
         pin = AddItem("Ghim Mini-HUD", ToggleHudPinned);
+        autoDim = AddItem("Tự làm mờ sau 30 giây", ToggleHudAutoDim);
         AddItem("Mở Sơ đồ luồng (Dark)", delegate { Open(Map); });
         AddItem("Mở Bảng công việc", delegate { Open(Board); });
         menu.Items.Add(new ToolStripSeparator());
@@ -2104,6 +2211,7 @@ internal sealed class TrayApp : ApplicationContext
         stopExit.Enabled = restart.Enabled = !monitor.Busy && running;
         mute.Checked = preferences.Muted;
         pin.Checked = preferences.HudPinned;
+        autoDim.Checked = preferences.HudAutoDim;
     }
 
     internal bool PopupVisible { get { return popup.Visible; } }
@@ -2149,6 +2257,14 @@ internal sealed class TrayApp : ApplicationContext
         var next = preferences.Copy();
         next.HudExpanded = !next.HudExpanded;
         hud.Expanded = next.HudExpanded;
+        hud.Wake();
+        SaveHud(next);
+    }
+
+    private void ToggleHudAutoDim()
+    {
+        var next = preferences.Copy();
+        next.HudAutoDim = !next.HudAutoDim;
         SaveHud(next);
     }
 
@@ -2164,6 +2280,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         // The HUD follows the user's action even when it cannot be persisted.
         preferences = next;
+        hud.AutoDimEnabled = next.HudAutoDim;
         try
         {
             TrayState.Write(statePath, next);
@@ -2178,9 +2295,11 @@ internal sealed class TrayApp : ApplicationContext
 
     private void ShowHudMenu()
     {
+        hud.Wake();
         menuForeground = Native.GetForegroundWindow();
         menu.Show(Cursor.Position);
         if (!menu.Visible) return;
+        hud.MenuOpen = true;
         FlushHudMenuInput(Native.GetAsyncKeyState);
         menuWatch.Start();
     }
@@ -2223,6 +2342,7 @@ internal sealed class TrayApp : ApplicationContext
         int count = snapshot == null ? 0 : snapshot.Agents.Count;
         var messages = alerts.Update(snapshot, reading.Mode, reading.UnexpectedStops, DateTimeOffset.UtcNow,
             preferences.Muted, observed.IsStale);
+        if (alerts.FreshWatchdog) hud.Wake();
         bool watchdog = alerts.HasWatchdog && snapshot != null;
         Color tone = Theme.Tone(reading.Mode, count > 0, watchdog);
         if (icon == null || iconTone != tone)
@@ -2393,6 +2513,22 @@ internal static class SelfTest
                 new AlertLedger().Update(privateProject, ServerMode.Running, 0, now, false).Single() ==
                     "Có tác nhân chạy quá 5 phút. Bấm để mở Izu Office.", "fixed OS notification text");
             Check(new AlertLedger().Update(snapshot, ServerMode.Occupied, 1, now, true).Count == 0, "mute");
+            var mutedLedger = new AlertLedger();
+            var mutedSnapshot = Snapshot.Parse("{\"projects\":{}}", serializer);
+            mutedSnapshot.Agents.Add(new AgentRow("first", "Fixture", "Sol", "Đang xử lý", "codex", now.AddSeconds(-300)));
+            Check(mutedLedger.Update(mutedSnapshot, ServerMode.Running, 0, now.AddSeconds(-1), true).Count == 0 &&
+                !mutedLedger.FreshWatchdog, "muted watchdog before threshold");
+            Check(mutedLedger.Update(mutedSnapshot, ServerMode.Running, 0, now, true).Count == 0 &&
+                mutedLedger.FreshWatchdog, "muted watchdog wakes HUD at threshold");
+            Check(mutedLedger.Update(mutedSnapshot, ServerMode.Running, 0, now, true).Count == 0 &&
+                !mutedLedger.FreshWatchdog, "muted watchdog wakes HUD once per lane");
+            mutedSnapshot.Agents.Add(new AgentRow("second", "Fixture", "Sonnet", "Đang xử lý", "claude", now.AddSeconds(-300)));
+            Check(mutedLedger.Update(mutedSnapshot, ServerMode.Running, 0, now, true, stale: true).Count == 0 &&
+                !mutedLedger.FreshWatchdog, "stale telemetry cannot wake HUD");
+            Check(mutedLedger.Update(mutedSnapshot, ServerMode.Running, 0, now, true).Count == 0 &&
+                mutedLedger.FreshWatchdog, "another muted watchdog wakes HUD");
+            mutedLedger.Update(null, ServerMode.Running, 0, now, true);
+            Check(!mutedLedger.FreshWatchdog, "missing telemetry resets the fresh watchdog signal");
             var conflicts = new AlertLedger();
             Check(conflicts.Update(null, ServerMode.Occupied, 0, now, false).Count == 1, "occupied alert");
             Check(conflicts.Update(null, ServerMode.Occupied, 0, now, false).Count == 0, "occupied deduplication");
@@ -2848,7 +2984,10 @@ internal static class SelfTest
             all.Length - visible.Count == 1, "HUD visible rows");
         Check(MiniHud.SelectVisibleRows(new[] { sonnet }, now, MiniHud.MaxRows).Single() == sonnet, "HUD short list");
 
-        using (var hud = new MiniHud(delegate { }, delegate { }, delegate { }, delegate { }))
+        long monotonicMs = 0;
+        bool hovered = false;
+        using (var hud = new MiniHud(delegate { }, delegate { }, delegate { }, delegate { },
+            () => monotonicMs, () => hovered))
         {
             Check(hud.ActivationSuppressed, "HUD shows without activation");
             Check(Native.SendMessage(hud.Handle, 0x0021, IntPtr.Zero, IntPtr.Zero) == (IntPtr)3, "HUD refuses mouse activation");
@@ -2897,8 +3036,71 @@ internal static class SelfTest
             hud.Expanded = true;
             hud.Place(work);
             hud.Show();
+
+            Action<long> tick = at =>
+            {
+                monotonicMs = at;
+                hud.Render(ServerMode.Running, observed, now, true);
+                hud.Place(work);
+            };
+            Func<double, bool> hasOpacity = value => Math.Abs(hud.Opacity - value) < 0.00001;
+            Func<bool> atRest = () => !hud.IsDimmed && hasOpacity(0.88) && hud.FlowAnimationActive;
+            Check(hud.AutoDimEnabled && atRest() && hud.AutoDimTimersActive, "HUD awake at 0ms");
+            tick(29999);
+            Check(atRest(), "HUD awake at 29999ms");
+            tick(30000);
+            Check(hud.IsDimmed && hasOpacity(0.88) && !hud.FlowAnimationActive && hud.AutoDimTimersActive,
+                "HUD starts fade and pauses flow at 30000ms");
+            for (int elapsed = 33; elapsed <= 297; elapsed += 33)
+            {
+                double previous = hud.Opacity;
+                tick(30000 + elapsed);
+                Check(hasOpacity(previous), "HUD ticks leave the fade to its timer");
+                hud.AdvanceFade();
+                Check(hud.Opacity < previous && (elapsed < 280 ? hud.Opacity > 0.15 : hasOpacity(0.15)),
+                    "HUD fades monotonically to 0.15");
+            }
+            tick(35000);
+            Check(hud.IsDimmed && hasOpacity(0.15) && !hud.FlowAnimationActive && !hud.AutoDimTimersActive,
+                "HUD holds dim opacity across render and place");
+            hud.Wake();
+            Check(atRest(), "HUD watchdog wakes immediately at rest opacity");
+            tick(64999);
+            Check(atRest(), "HUD watchdog resets the full countdown");
+            tick(65000);
+            Check(hud.IsDimmed, "HUD dims again 30s after watchdog wake");
+            hud.AutoDimEnabled = false;
+            Check(atRest() && !hud.AutoDimTimersActive, "disabling auto-dim cancels the fade and resumes flow");
+            tick(96000);
+            Check(atRest(), "HUD stays awake when auto-dim is disabled");
+
+            hud.AutoDimEnabled = true;
+            tick(126000);
+            hovered = true;
+            hud.Place(work);
+            Check(!hud.IsDimmed && hasOpacity(1.0) && hud.FlowAnimationActive, "hover cancels dimming immediately");
+            tick(157000);
+            Check(!hud.IsDimmed && hasOpacity(1.0), "HUD stays awake while hovered");
+            hovered = false;
+            hud.Place(work);
+            Check(atRest(), "leaving hover restores rest opacity");
+            tick(186999);
+            Check(atRest(), "leaving hover starts a full countdown");
+            hud.MenuOpen = true;
+            tick(218000);
+            Check(atRest() && !hud.AutoDimTimersActive, "HUD stays awake while its menu is open");
+            hud.MenuOpen = false;
+            tick(248000);
+            Check(hud.IsDimmed && hud.AutoDimTimersActive, "closing HUD menu rearms dimming");
+            hud.Hide();
+            Check(!hud.IsDimmed && !hud.AutoDimTimersActive && !hud.FlowAnimationActive, "hiding cancels dimming and stops timers");
+            tick(280000);
+            hud.Show();
+            Check(atRest() && hud.AutoDimTimersActive, "showing HUD starts awake with a fresh countdown");
+            tick(310000);
+            Check(hud.IsDimmed && hud.AutoDimTimersActive, "HUD has an active fade before disposal");
             hud.Dispose();
-            Check(hud.IsDisposed && !hud.FlowAnimationActive, "HUD dispose stops animation");
+            Check(hud.IsDisposed && !hud.FlowAnimationActive && !hud.AutoDimTimersActive, "HUD dispose stops all timers");
         }
     }
 
@@ -2912,23 +3114,31 @@ internal static class SelfTest
         try
         {
             var missing = TrayState.ReadPreferences(state);
-            Check(!missing.Muted && !missing.HudPinned && !missing.HudExpanded && missing.HudX == null && missing.HudY == null,
-                "HUD defaults");
-            TrayState.Write(state, new TrayPreferences { HudPinned = true, HudExpanded = true, HudX = -1500, HudY = 20 });
+            Check(!missing.Muted && !missing.HudPinned && !missing.HudExpanded && missing.HudAutoDim &&
+                missing.HudX == null && missing.HudY == null, "HUD defaults");
+            TrayState.Write(state, new TrayPreferences
+                { HudPinned = true, HudExpanded = true, HudAutoDim = false, HudX = -1500, HudY = 20 });
             TrayState.Write(state, true);
             var saved = TrayState.ReadPreferences(state);
-            Check(saved.Muted && saved.HudPinned && saved.HudExpanded && saved.HudX == -1500 && saved.HudY == 20 &&
-                !File.Exists(state + ".tmp"), "HUD preferences round-trip");
+            Check(saved.Muted && saved.HudPinned && saved.HudExpanded && !saved.HudAutoDim &&
+                saved.HudX == -1500 && saved.HudY == 20 && !File.Exists(state + ".tmp"), "HUD preferences round-trip with auto-dim off");
+            saved.HudAutoDim = true;
+            TrayState.Write(state, saved);
+            Check(TrayState.ReadPreferences(state).HudAutoDim && File.ReadAllText(state).Contains("\"hudAutoDim\":true"),
+                "HUD preferences round-trip with auto-dim on");
             using (var signal = new EventWaitHandle(true, EventResetMode.AutoReset))
             using (var app = new TrayApp(repo, signal, false, delegate { return new Listener(ServerMode.Off); }))
                 Check(!signal.WaitOne(0) && !app.PopupVisible && !app.HudVisible,
                     "headless app consumes the show signal and keeps the popup and pinned HUD hidden");
             File.WriteAllText(state, "{\"muted\":true}");
             var legacy = TrayState.ReadPreferences(state);
-            Check(legacy.Muted && !legacy.HudPinned && !legacy.HudExpanded && legacy.HudX == null, "legacy tray state");
+            Check(legacy.Muted && !legacy.HudPinned && !legacy.HudExpanded && legacy.HudAutoDim && legacy.HudX == null,
+                "legacy tray state");
+            File.WriteAllText(state, "{\"hudAutoDim\":\"false\"}");
+            Check(TrayState.ReadPreferences(state).HudAutoDim, "invalid auto-dim value defaults to on");
             File.WriteAllText(state, "{");
             var corrupt = TrayState.ReadPreferences(state);
-            Check(!corrupt.Muted && !corrupt.HudPinned, "corrupt tray state");
+            Check(!corrupt.Muted && !corrupt.HudPinned && corrupt.HudAutoDim, "corrupt tray state");
         }
         finally
         {
